@@ -14,6 +14,8 @@ pub struct Size { pub w: u64, pub h: u64 = 1, pub d: u64 = 1 }
 
 /// The C and Objective-C calls. Only this namespace makes them.
 pub shareable extern service Sys {
+    priv fn map(at: u64, bytes: u64, access: i32, kind: i32, file: i32, offset: u64) -> u64 = "mmap"
+    priv fn unmap(at: u64, bytes: u64) -> i32 fails { std.os.Errno } = "munmap"
     priv fn pool_push() -> Pool = "objc_autoreleasePoolPush"
     priv fn pool_pop(p: Pool) = "objc_autoreleasePoolPop"
     priv fn retain(o: Obj) -> Obj = "objc_retain"
@@ -44,7 +46,7 @@ pub shareable extern service Sys {
     @objc("newComputePipelineStateWithFunction:error:") priv fn pipeline(d: Obj, f: Obj, mut err: Option<Obj>) -> Option<Obj>
     @objc("maxTotalThreadsPerThreadgroup") priv fn most_threads(p: Obj) -> u64
     @objc("newBufferWithLength:options:") priv fn buffer(d: Obj, len: u64, options: u64) -> Option<Obj>
-    @objc("newBufferWithBytesNoCopy:length:options:deallocator:") priv fn wrap(d: Obj, @ptr bytes: [u8], len: u64, options: u64, free: Option<Obj>) -> Option<Obj>
+    @objc("newBufferWithBytesNoCopy:length:options:deallocator:") priv fn wrap(d: Obj, bytes: u64, len: u64, options: u64, free: Option<Obj>) -> Option<Obj>
     @objc("contents") priv fn contents(b: Obj) -> std.ffi.MutPtr<u8>
 
     @objc("newCommandQueue") priv fn queue(d: Obj) -> Option<Obj>
@@ -191,11 +193,24 @@ pub fn Gpu.buffer(g: Gpu, len: u64, memory: Memory) -> Buffer needs { Sys } fail
     Buffer { obj: g.hand_over(obj), len }
 }
 
+pub linear struct Mapping { priv at: u64, priv len: u64 }
+
+pub fn Mapping.open(file: std.os.Fd, bytes: u64) -> Mapping needs { Sys } fails { Error } {
+    let at = Sys.map(0, bytes, 1, 1, file.borrow().raw_fd(), 0)
+    if at == std.u64.MAX { fail Error { what: "cannot map $bytes bytes for the GPU" } }
+    Mapping { at, len: bytes }
+}
+
+pub fn Mapping.close(move m: Mapping) needs { Sys } fails { std.os.Errno } {
+    let Mapping { at, len } = m
+    let _ = Sys.unmap(at, len)?
+}
+
 /// A buffer over a file mapping, without copying it. Metal does not keep the mapping alive: its owner must outlive the
 /// last command that reads the buffer.
-pub fn Gpu.wrap(g: Gpu, mapping: [u8]) -> Buffer needs { Sys } fails { Error } {
-    let len = (mapping.len() + PAGE - 1) / PAGE * PAGE
-    let .Some(obj) = Sys.wrap(g.device, mapping, len, 0, .None) else { fail Error { what: "cannot map $len bytes for the GPU" } }
+pub fn Gpu.wrap(g: Gpu, m: Mapping) -> Buffer needs { Sys } fails { Error } {
+    let len = (m.len + PAGE - 1) / PAGE * PAGE
+    let .Some(obj) = Sys.wrap(g.device, m.at, len, 0, .None) else { fail Error { what: "cannot map $len bytes for the GPU" } }
     Buffer { obj: g.hand_over(obj), len }
 }
 

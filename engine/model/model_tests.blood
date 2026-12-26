@@ -2,7 +2,7 @@ namespace model
 
 /// Opens a folder holding `tensors` as its index over 256 bytes of weights, byte `i` being `i`.
 priv fn open_with(dir: std.r#test.TempDir, tensors: str) -> Model
-    needs { std.sys.Fs } fails { Error, std.sys.IoError }
+    needs { std.sys.Fs, metal.Sys } fails { Error, std.sys.IoError }
 {
     let bytes: Vec<u8> = [i.to_u8() for i in 0u64..256]
     std.sys.Fs.write(dir.join("weights.bin"), bytes)?
@@ -17,7 +17,7 @@ priv const TENSORS: str = """
     """
 
 test "a matrix comes with the place of its scales" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, metal.Sys } {
         let dir = std.r#test.TempDir.with_prefix("vein-model")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let m = open_with(dir, TENSORS)?
@@ -34,7 +34,7 @@ test "a matrix comes with the place of its scales" {
 
 /// What a model without a usable matrix of that name is refused for.
 priv fn refusal(tensors: str, name: str) -> str
-    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.os.Errno }
+    needs { std.sys.Fs, std.sys.Env, metal.Sys } fails { std.sys.IoError, std.os.Errno }
 {
     let dir = std.r#test.TempDir.with_prefix("vein-model")?
     defer std.r#test.TempDir.close_quiet(move dir)
@@ -50,7 +50,7 @@ priv fn refusal(tensors: str, name: str) -> str
 }
 
 test "a bundle this engine cannot read is refused by name" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, metal.Sys } {
         assert refusal(TENSORS, "absent")?.contains("absent")
         assert refusal("\"short\": {\"offset\": 0, \"shape\": [2, 3], \"dtype\": \"f16\"}", "short")?.contains("short")
         assert refusal("\"bare\": {\"offset\": 0, \"shape\": [2, 32], \"dtype\": \"i8\"}", "bare")?.contains("bare.s")

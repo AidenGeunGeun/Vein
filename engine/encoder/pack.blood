@@ -39,7 +39,7 @@ pub fn pack(gpu: metal.Gpu, m: model.Model, weights: metal.Buffer, write: |model
 pub fn Weights.open(gpu: metal.Gpu, m: model.Model, multiply: Multiply) -> Weights
     needs { metal.Sys, std.Unsafe } fails { metal.Error, model.Error }
 {
-    let file = gpu.wrap(m.weights())?
+    let file = gpu.wrap(m.shared)?
     if multiply == .Simdgroups { return Weights { buffer: file, multiply } }
     let (copy, unpack) = (gpu.pipeline("encoder_copy", [])?, gpu.pipeline("encoder_unpack", [])?)
     let packed: Vec<(model.Matrix, u64)> = []

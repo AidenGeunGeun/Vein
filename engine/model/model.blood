@@ -39,7 +39,7 @@ pub struct Packed {
 @derive(Eq, Show) pub struct Error { pub what: str }
 
 /// An open model. Linear, so that the mapping lives until [[Model.close]] however long the GPU reads it.
-pub linear struct Model { priv map: std.ReadMap, priv index: Index }
+pub linear struct Model { priv map: std.ReadMap, priv index: Index, pub shared: metal.Mapping }
 
 /// What `index.json` says. `prompts` goes by language and mode, as in `ko verbatim`.
 priv struct Index { priv tensors: Map<str, Tensor>, priv prompts: Map<str, Vec<u32>>, priv end: u32 }
@@ -55,21 +55,25 @@ pub fn Kind.name(k: Kind) -> str { match k { .F32 => "f32", .F16 => "f16", .I8 =
 
 priv fn Kind.bits(k: Kind) -> u64 { match k { .F32 => 32, .F16 => 16, .I8 => 8, .Q4 => 4 } }
 
-pub fn Model.open(folder: str) -> Model needs { std.sys.Fs } fails { Error } {
-    let path = std.path.OsPath.from_str(std.path.join(folder, "weights.bin"))
-    let size = (std.sys.Fs.stat_follow_os(path) catch { std.sys.IoError { .. } => fail Error { what: "no weights.bin in $folder" } }).len
-    let index = read_index(folder, size)?
-    let map = std.sys.Fs.mmap_ro_os(path) catch { std.sys.IoError { .. } => fail Error { what: "cannot map weights.bin in $folder" } }
-    Model { map, index }
+pub fn Model.open(folder: str) -> Model needs { std.sys.Fs, metal.Sys } fails { Error } {
+    let file = std.sys.Fs.open(std.path.join(folder, "weights.bin"), .Read) catch { std.sys.IoError { .. } => fail Error { what: "no weights.bin in $folder" } }
+    defer std.sys.Fs.close_quiet(move file)
+    let map = std.sys.Fs.mmap_ro_fd(file) catch { std.sys.IoError { .. } => fail Error { what: "cannot map weights.bin in $folder" } }
+    errdefer std.ReadMap.close(move map) ?? ()
+    let index = read_index(folder, map.len())?
+    // Blood slices need a ReadMap (MAP_PRIVATE). Metal takes the same pages into reach much faster through MAP_SHARED.
+    let shared = metal.Mapping.open(file, map.len()) catch { metal.Error { what } => fail Error { what } }
+    Model { map, index, shared }
 }
 
 /// Unmaps the weights. Everything that reads them must have finished.
-pub fn Model.close(move m: Model) fails { std.os.Errno } {
-    let Model { map, .. } = m
-    std.ReadMap.close(move map)?
+pub fn Model.close(move m: Model) needs { metal.Sys } fails { std.os.Errno } {
+    let Model { map, shared, .. } = m
+    defer std.ReadMap.close(move map)?
+    shared.close()?
 }
 
-/// The mapped weights, to wrap in a GPU buffer; offsets in this module count from here.
+/// The mapped weights for the CPU; offsets in this module count from here.
 pub fn Model.weights(m: Model) -> [u8] { m.map.view_of() }
 
 /// Hands `take` every tensor as it is stored: its name, kind, shape and bytes.

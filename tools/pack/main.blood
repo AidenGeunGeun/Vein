@@ -44,7 +44,7 @@ priv fn run(source: str, folder: str) needs { metal.Sys, std.Unsafe, std.sys.Hos
     defer std.sys.Fs.close(move file)?
     let b = Bundle { size: 0, entries: [] }
     m.each(|name, kind, shape, bytes| { if is_read(name, kind) { b.add(file, name, kind, shape, bytes)? } })?
-    let weights = gpu.wrap(m.weights())?
+    let weights = gpu.wrap(m.shared)?
     encoder.pack(gpu, m, weights, |p| b.add_packed(file, p)?)?
     decoder.pack(gpu, m, weights, |p| b.add_packed(file, p)?)?
     std.sys.Fs.write(std.path.join(folder, "vocab.json"), std.sys.Fs.read(std.path.join(source, "vocab.json"))?)?

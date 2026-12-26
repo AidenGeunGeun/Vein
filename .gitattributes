@@ -1,1 +1,4 @@
 * text=auto eol=lf
+# GitHub does not know Blood yet (https://github.com/github-linguist/linguist/pull/8427), so it would name Vein after its Python tools.
+bench/** linguist-detectable=false
+tools/** linguist-detectable=false

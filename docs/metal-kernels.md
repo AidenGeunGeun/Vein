@@ -259,7 +259,7 @@ The finished encoder took the 10.7 s of the first line. The second line would sa
 
 ## Running the comparison again
 
-This runs the protocol behind the README's chart with the Vein of your checkout. You need a Mac with an M1 to M5, Xcode, cmake, ffmpeg, uv and
+This runs the Vein of your checkout against the two engines that come closest. You need a Mac with an M1 to M5, Xcode, cmake, ffmpeg, uv and
 [`blood` on your PATH](../CONTRIBUTING.md#building). Open Vein once and leave it open until it has loaded everything: its
 models for the Neural Engine come after the model itself, and `setup.sh` says so if they are missing.
 
@@ -283,15 +283,15 @@ each run. Any other name in `bench/engines.py` works in the same way.
 
 `bench/` timed cohere-metal, cohere-asr.c, cohere-transcribe-mlx, mlx-audio, MLX Turbo, transcribe.cpp, CrispASR and transcribe2kr.cpp over the
 same audio, in turns with Vein; [evidence.md](evidence.md) has their precisions and times. Not measured are the 8-bit weights of mlx-audio, MLX Turbo,
-transcribe.cpp and CrispASR, and transcribe2kr.cpp with its encoder on the GPU, so a better row than theirs may exist.
+transcribe.cpp and CrispASR, and transcribe2kr.cpp with its encoder on the GPU, so a better row than theirs may exist. utawaku-asr-cohere-fast and
+tsplash were timed outside `bench/`.
 
 These engines start at most 6 CPU threads, a limit set for the whole comparison, and their rows say so. transcribe2kr.cpp,
 transcribe.cpp and CrispASR would take 8, but only for their mel features.
 
 Not covered, though they may be fast:
 
-- TranscribeKit: its licence restricts with which tools one may use it. It publishes 91 to 125 times real time on an
-  M5 Pro.
+- TranscribeKit: its licence restricts with which tools one may use it. It publishes 91 to 125 times real time on an M5 Pro.
 - cohere-transcribe-rs (tyrchen): its licence binds derivative work, which conflicts with ours.
 - FlashASR: only its weights are public, not its program. transcribe2kr.cpp divides the work in the same way.
 - TypeWhisper's Metal engine, Glade and Argmax's CohereKit Pro: no program that can be had without an account.

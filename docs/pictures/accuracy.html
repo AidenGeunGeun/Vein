@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- How accurate, in the README: the average word error rate of every model on the Open ASR Leaderboard v1.21.0, 23 December 2026,
+     https://huggingface.co/spaces/hf-audio/open_asr_leaderboard. ./take.sh makes the pictures. -->
+<link rel="stylesheet" href="chart.css">
+<style>
+i, span { position: absolute; left: 0 }
+i { height: 4px; background: var(--line) }
+i.known { background: var(--known) }
+i.vein { height: 7px; margin-top: -1.5px; background: #dc1f3a }
+span { transform: translateY(-50%); white-space: nowrap }
+</style>
+<svg><filter id="torn" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="7" result="bumps"/><feDisplacementMap in="SourceGraphic" in2="bumps" scale="5" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+<script>
+document.body.className = location.hash.slice(1)
+const board = [
+  [4.47, "yoob-asr-pro-v1"], [4.70, "aispeech-ASR-pro-1212-hf"], [4.80, "sophea-asr-k2"], [4.86, "oruk-flagship"], [4.87, "scribe_v2.1_pro"],
+  [4.96, "odesa-1-pro"], [4.97, "cohere-transcribe-2.0"], [4.98, "one-percent_cohere-transcribe-2.0"], [5.02, "ishiki-asr-1.0"], [5.07, "nur-v1"],
+  [5.21, "speech-v3.1"], [5.30, "aispeech-ASR-1206-hf"], [5.37, "audrey-1"], [5.40, "bessel-consensus3-r1"], [5.41, "assemblyai-stt-3-7"],
+  [5.49, "KrokoMusci"], [5.50, "azure-speech-09-2026"], [5.52, "oruk-fourier-2b"], [5.53, "odesa-1-mini"], [5.57, "velma-2-stt-batch"],
+  [5.65, "thewhisper-large-v3-turbo"], [5.67, "skim-0.5_cohere-transcribe-2.0-nano"], [5.67, "steno-v1-preview"], [5.70, "Musci-ASR-qwen-1019-hf"],
+  [5.77, "cohere-transcribe-2.0-nano"], [5.83, "odesa-1-fast"], [5.88, "TranscribePsy2-0.6B"], [5.89, "voxtral-small-transcribe-3"],
+  [5.92, "ribbon-1"], [5.93, "voxtral-mini-transcribe-3"], [5.93, "scribe_v2"], [5.95, "rumble-2"], [5.96, "SOV-Transcribe-1"],
+  [5.97, "Hojo-ASR-V1.5"], [5.98, "gabsy-ear"], [6.01, "TranscribePsy2-0.6B (fast-gpu-asr)"], [6.06, "fluid-speech-pro"],
+  [6.12, "NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-FP8"], [6.13, "NVIDIA-Nemotron-3.5-Transcribe-30B-A4B"], [6.15, "Qwen3-ASR-1.7B-hf"],
+  [6.24, "omi-medical-2"], [6.56, "parakeet-ultra"], [6.57, "pulse"], [6.59, "Kroko-ASR-XL-EN-Offline (fast-gpu-asr)"], [6.59, "gemini-transcribe-1"],
+  [6.60, "Rumble-2-Flash"], [6.68, "granite-speech-5.0-2b"], [6.75, "ARK-ASR-0.6B"], [6.80, "gpt-transcribe"], [6.85, "symphony"],
+  [6.86, "solaria-3"], [6.86, "melia-1"], [6.91, "MOSS-Transcribe-Diarize"], [6.91, "parakeet-tdt-0.6b-v2 (fast-gpu-asr)"],
+  [6.93, "parakeet-tdt-0.6b-v2"], [6.95, "parakeet-tdt-0.6b-v3 (fast-gpu-asr)"], [6.98, "granite-speech-5.0-470m-turboctc-nc"],
+  [7.00, "muse-voice-transcribe"], [7.03, "granite-speech-4.1-2b"], [7.04, "parakeet-tdt-0.6b-v3"], [7.05, "kapture-v3"],
+  [7.05, "Phonon-2.5-English"], [7.07, "Qwen3-ASR-0.6B-hf"], [7.12, "enhanced"], [7.16, "granite-speech-4.1-2b-nar"], [7.16, "Phonon-2.5"],
+  [7.38, "SpeedASR-v1-65M"], [7.41, "granite-speech-5.0-470m-turboctc"], [7.44, "GigaAM-Multilingual-v2"], [7.44, "Voxtral-Small-24B-2507"],
+  [7.47, "nemotron-speech-streaming-en-0.6b"], [7.85, "TranscribePsy2-250M-EU-sub"], [7.86, "TranscribePsy2-250M-EU-sub (fast-gpu-asr)"],
+  [8.07, "Zipformer-cr-ctc-transducer-XL-290M (fast-gpu-asr, transducer_modified_beam_search)"], [8.16, "Whisper-Large-v3-DOT-Cuckoo"],
+  [8.24, "whisper-large-v3"], [8.32, "Voxtral-Mini-3B-2507"], [8.38, "VoxNexus-ASR-en-24M-v1"], [8.43, "canary-1b-v2"],
+  [8.73, "Luciole-8B-Audio-1.0"], [8.75, "whisper-large-v3-turbo"], [9.22, "conv-2.0"], [9.26, "owsm_ctc_v4_1B"], [9.26, "streaming-transcription-1"],
+  [9.41, "VoxNexus-ASR-en-24M-v1-streaming"], [9.51, "omniasr-llm-7b-v2"], [9.54, "VibeVoice-ASR-HF"], [9.72, "Voxtral-Mini-4B-Realtime-2602"],
+  [11.09, "nemotron-3.5-asr-streaming-0.6b"], [13.20, "gemma-4-E4B-it"], [15.07, "TinyASR"],
+]
+const known = {
+  "cohere-transcribe-2.0": "<mark>Vein's model</mark>",
+  "azure-speech-09-2026": "Microsoft Azure Speech",
+  "scribe_v2": "ElevenLabs Scribe v2",
+  "gemini-transcribe-1": "Google Gemini Transcribe",
+  "gpt-transcribe": "OpenAI gpt-transcribe",
+  "parakeet-tdt-0.6b-v3": "NVIDIA Parakeet v3",
+  "whisper-large-v3": "Whisper large-v3",
+}
+board.forEach(([errors, model], place) => {
+  const top = 12 + place * 7, width = errors * 79, name = known[model]
+  document.body.insertAdjacentHTML("beforeend", `<i class="${name ? name[0] == "<" ? "vein" : "known" : ""}" style="top:${top}px;width:${width}px"></i>` +
+    (name ? `<span style="top:${top + 2}px;left:${width + 18}px"><b>${errors.toFixed(2)}</b>${name}</span>` : ""))
+})
+</script>

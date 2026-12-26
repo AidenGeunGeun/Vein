@@ -18,10 +18,10 @@ source and not reproduced. Engines for this model change weekly, so check for ne
 
 ### Speed against the closest opponents, 2026-12-24
 
-**With both units Vein needs 10.3 s for a class of 55 minutes. transcribe2kr.cpp takes 2.5 times as long and cohere-metal 4.5
-times. On the GPU alone cohere-metal takes 49% longer than Vein, but transcribe2kr.cpp 16% less, because its encoder runs on the
-Neural Engine.** For the English call these are 2.5 times, 4.5 times, 44% and 19%. One command ran all four in turns, from audio
-in memory to text, loaded. Clips are medians of 10. Others held the GPU for 9 to 18% of the time, and 7 to 10 of the 12 CPU cores.
+**With both units Vein needs 10.3 s for a class of 55 minutes. transcribe2kr.cpp takes 2.5 times as long and cohere-metal 4.5 times. On the GPU alone
+cohere-metal takes 49% longer than Vein, but transcribe2kr.cpp 16% less, because its encoder runs on the Neural Engine.** For the English call these
+are 2.5 times, 4.5 times, 44% and 19%. One command ran all four in turns, from audio in memory to text, loaded. Clips are medians of 10. Others held
+the GPU for 9 to 18% of the time, and 7 to 10 of the 12 CPU cores.
 
 | | Encoder / decoder | Korean 5 s | Korean 35 s | Korean class, 55 min | English call, 55 min | Memory |
 |---|---|---|---|---|---|---|
@@ -30,23 +30,21 @@ in memory to text, loaded. Clips are medians of 10. Others held the GPU for 9 to
 | Vein, GPU alone | 8 / 4 | 62 ms | 418 ms | 31.1 s, 31.2 s | 30.6 s, 30.6 s | 0.8 GB |
 | cohere-metal, tuned tiles | 8 / 4 | 75 ms | 493 ms | 46.5 s, 46.5 s | 43.9 s, 44.2 s | 0.4 GB |
 
-- Vein is engine 53bdf9c with 36 of the 48 encoder layers on the Neural Engine; at 5 s it leaves that unit out. The opponents'
-  revisions are in `bench/setup.sh`, every sample in `bench/results.jsonl` (the turns of "12-24 12:56:34"). The language was given and
-  the mode `verbatim`. With the app's settings, `auto` and `clean`, Vein took 10.6 s in another command.
-- Error rates, Korean CER and English WER: Vein 12.99 and 5.87 on the GPU, 12.88 and 5.84 with both units; transcribe2kr.cpp
-  12.69 and 5.89, cohere-metal 12.80 and 5.90.
-- Encoder and decoder at 35 s: Vein 162 and 125 ms with both units, 290 and 125 on the GPU; transcribe2kr.cpp 192 and 242;
-  cohere-metal 367 and 125. Only Vein's decoder time includes the keys and values for the encoder's output. On the class
-  cohere-metal's decoder takes 10.8 s, because it does not batch the parts, and Vein's on the GPU at most 6.4, partly beside the encoder.
+- Vein is engine 53bdf9c with 36 of the 48 encoder layers on the Neural Engine; at 5 s it leaves that unit out. The opponents' revisions are in
+  `bench/setup.sh`, every sample in `bench/results.jsonl` (the turns of "12-24 12:56:34"). The language was given and the mode `verbatim`. With the
+  app's settings, `auto` and `clean`, Vein took 10.6 s in another command.
+- Error rates, Korean CER and English WER: Vein 12.99 and 5.87 on the GPU, 12.88 and 5.84 with both units; transcribe2kr.cpp 12.69 and 5.89,
+  cohere-metal 12.80 and 5.90.
+- Encoder and decoder at 35 s: Vein 162 and 125 ms with both units, 290 and 125 on the GPU; transcribe2kr.cpp 192 and 242; cohere-metal 367 and 125.
+  Only Vein's decoder time includes the keys and values for the encoder's output. On the class cohere-metal's decoder takes 10.8 s, because it does
+  not batch the parts, and Vein's on the GPU at most 6.4, partly beside the encoder.
 - Memory is what the process itself held at most, without the mapped weights, 2.2 GB for Vein, and what Core ML keeps outside it.
-- **The others are slower still.** Against Vein's GPU route of 2026-12-23, 30.5 to 34.1 s on the class, they took longer by 47% (cohere-transcribe-mlx,
-  8 / 8), 73% (MLX Turbo, 4 / 8), 91% (CrispASR, 4 / 4), 96% (mlx-audio, 4 / 4), 130% (transcribe.cpp, 4 / 4) and 255% (cohere-asr.c, fp16 / fp16).
-
-### Both units, 2026-12-24, while other programs also used the Mac
-
-**With 36 of the 48 encoder layers on the Neural Engine a class of 55 minutes takes a third of the time and of the energy that the GPU needs alone:**
-10.7 s against 31.4 and 32.5, and 205 J on the GPU with 60 on the Neural Engine against 764, by the chip's own counters. The error rates moved by
-0.02 points at most. 36 layers take 90 ms for a part of up to 35 s, and the GPU needs 297 ms for all 48.
+- **Both units also need a third of the energy:** for the class 205 J on the GPU and 60 on the Neural Engine, against 764 on the GPU alone.
+- **Six others are slower still.** One run each on the class, in the night before: cohere-transcribe-mlx 44.7 s (8 / 8), MLX Turbo 58.2 (4 / 8),
+  CrispASR 63.9 (4 / 4), mlx-audio 65.7 (4 / 4), transcribe.cpp 75.2 (4 / 4), cohere-asr.c 115.4 (fp16 / fp16). Vein took 30.5 to 33.6 on the GPU then.
+- **So are two that came out later.** In turns with Vein on 2026-12-26, through their own libraries, each with its fastest settings on this Mac:
+  [utawaku-asr-cohere-fast](https://github.com/gcnwm/utawaku-asr-cohere-fast) 797ee42 (bf16 / 8, 8 parts at once, no word times) 41.4 and 41.7 s,
+  [tsplash](https://github.com/pycxxx/tsplash) 6ee66a7 (8 / 8, 32 parts at once, no draft model) 44.5 and 44.3, Vein 10.4 twice. Both state speeds only for an M5 Pro.
 
 ### When a word is said, 2026-12-26
 
@@ -113,6 +111,10 @@ used the GPU during most of these six runs.
 - **Since 2026-12-24 Vein's model is made from Cohere's original by `tools/convert`,** the Neural Engine's encoder too. 0.03% of its numbers differ
   by one level from the published bundle's. On the GPU it scores FLEURS Korean CER 3.98, English WER 4.48, HiKE MER 13.84, lecture parts CER
   20.11. Made again in a clean home, weights, graph and clip are the same bytes.
+- Measured by others: on 5,010 clips the WER is 4.98 for fp32, Q8_0 (2.15 GiB) and Q5_K, and 5.00 for Q4_K (1.17 GiB); 4,959, 4,750 and 4,467 of the texts
+  equal those of fp32 ([cstr GGUF card](https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF)).
+- Q8_0 stays within 0.03 points of fp32 in every FLEURS language, Korean included
+  ([transcribe.cpp](https://github.com/handy-computer/transcribe.cpp/blob/HEAD/docs/models/cohere-transcribe-2.0.md)).
 
 ### Fourteen languages
 
@@ -242,15 +244,12 @@ The published bundle, verbatim, `auto` instead of the language itself:
 
 - In Korean speech more English terms come out in English. In English sentences the Korean words are romanized or translated.
 
-## Accuracy when quantized, measured by others
+## Accuracy of the model itself
 
-- On 5,010 clips the WER is 4.98 for fp32, Q8_0 (2.15 GiB) and Q5_K, and 5.00 for Q4_K (1.17 GiB); 4,959, 4,750 and 4,467 of the texts
-  equal those of fp32 ([cstr GGUF card](https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF)).
-- Q8_0 stays within 0.03 points of fp32 in every FLEURS language, Korean included
-  ([transcribe.cpp](https://github.com/handy-computer/transcribe.cpp/blob/HEAD/docs/models/cohere-transcribe-2.0.md)).
-
-## Korean accuracy of the model itself
-
+- [Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard) v1.21.0, 2026-12-23, Cohere's own weights: 4.97% WER on average
+  over nine English sets, 7th of 91 and first of the open models that are not several in one. Over whole recordings 9.00, 3rd of 19 behind Otter
+  (8.19) and ElevenLabs (8.45). Korean CER 3.79, 2nd of 40 behind Microsoft (3.75). What Vein's smaller weights change is
+  [above](#what-8-bit-and-4-bit-do-to-the-words).
 - Spontaneous Korean, 3,000 KsponSpeech clips: Cohere Transcribe 2 8.9% CER, Qwen3-ASR-1.7B 9.6%, Cohere Nano 11.1%,
   Whisper large-v3-turbo 11.7% ([Baryon Labs](https://huggingface.co/spaces/baryonlabs/open-ko-s2s-leaderboard)).
 - The model takes no vocabulary hints and has no speaker labels. Its clean mode does not remove Korean fillers
@@ -261,7 +260,8 @@ The published bundle, verbatim, `auto` instead of the language itself:
 Seconds of sound in a second. Only rows of one source on one machine compare.
 
 - M5 Pro: [cohere-metal](https://github.com/BradleyFarquharson/cohere-metal) 152 on LibriSpeech with an 8-bit encoder and a 4-bit decoder,
-  [mlx-audio](https://github.com/pratikgx/local-ai-field-notes/blob/main/notes/2026-12-07-cohere-transcribe-2.md) 100 at 8-bit and 113 at 4-bit on an hour.
+  [mlx-audio](https://github.com/pratikgx/local-ai-field-notes/blob/main/notes/2026-12-07-cohere-transcribe-2.md) 100 at 8-bit and 113 at 4-bit on an hour,
+  utawaku-asr-cohere-fast 295 on ten minutes, tsplash 342 on eight clips of 31 s at once.
   M5 Max: [cohere-asr.c](https://github.com/antirez/cohere-asr.c) 74 at fp16.
 - M3 Max on 2.5 hours at 8-bit: [illusion77 MLX](https://github.com/illusion77/cohere-transcribe-mlx) 167, CrispASR 99, transcribe.cpp 75. M2 Max at 8-bit:
   [FlashASR](https://huggingface.co/k41ch3n/cohere-transcribe-2.0-GGUF-ANE) 156 with Metal and the Neural Engine, 79 with Metal only.

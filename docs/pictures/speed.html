@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- How fast, in the README: seconds for a class of 55 minutes, from docs/evidence.md. ./take.sh makes the pictures. -->
+<link rel="stylesheet" href="chart.css">
+<style>
+p { display: flex; align-items: center; height: 46px; white-space: nowrap }
+i { width: calc(var(--s) * 7.2px); height: 24px; margin-right: 18px }
+p:first-of-type i { background: #dc1f3a }
+</style>
+<svg><filter id="torn" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="7" result="bumps"/><feDisplacementMap in="SourceGraphic" in2="bumps" scale="5" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+<script>
+document.body.className = location.hash.slice(1)
+const seconds = [
+  [10.3, "<mark>Vein</mark>"], [26.0, "transcribe2kr.cpp"], [41.6, "utawaku-asr-cohere-fast"], [44.4, "tsplash"], [44.7, "cohere-transcribe-mlx"],
+  [46.5, "cohere-metal"], [58.2, "MLX Turbo"], [63.9, "CrispASR"], [65.7, "mlx-audio"], [75.2, "transcribe.cpp"], [115.4, "cohere-asr.c"],
+]
+for (const [s, name] of seconds)
+  document.body.insertAdjacentHTML("beforeend", `<p><i style="--s:${s}"></i><b>${s.toFixed(1)} s</b>${name}</p>`)
+</script>

@@ -1,6 +1,6 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/banner-dark.png">
-  <img src="docs/pictures/banner-light.png" alt="Vein, a stupidly fast transcriber for your Mac. A 55-minute class in 11 seconds. Nothing leaves your Mac. Written in Blood.">
+  <img src="docs/pictures/banner-light.png" alt="Vein, a stupidly fast transcriber for your Mac. A 55-minute class in 10 seconds. Nothing leaves your Mac. Written in Blood.">
 </picture>
 
 Vein turns hours of recordings into text you can read, search and listen along to. Give it a lecture, a call or a voice memo, or record one.
@@ -30,6 +30,28 @@ Requires Apple Silicon, macOS 26 or newer and 7 GB of free disk. 8 GB Macs have 
 
 No live transcription, no speaker labels and no summaries.
 
+## How fast
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/speed-dark.png">
+  <img src="docs/pictures/speed-light.png" alt="Vein 10.3 s, transcribe2kr.cpp 26.0 s, nine other engines 41 to 115 s">
+</picture>
+
+A 55-minute class on an M4 Pro. Every engine runs the same model, [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0).
+See [how it was measured](docs/evidence.md#speed-against-the-closest-opponents-2026-12-24) or [run it again](docs/metal-kernels.md#running-the-comparison-again).
+
+**How fast is it on your Mac?** [Run one command and add a line.](CONTRIBUTING.md#everybody-how-fast-is-your-mac)
+
+## How accurate
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/accuracy-dark.png">
+  <img src="docs/pictures/accuracy-light.png" alt="Vein's model 4.97%, Microsoft 5.50%, ElevenLabs 5.93%, Google 6.59%, OpenAI 6.80%, Parakeet 7.04%, Whisper 8.24%">
+</picture>
+
+Word errors in percent, all 91 models of the [Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard) on 23 December 2026.
+Vein's model is the most accurate single open one there, and [second of 40 in Korean](docs/evidence.md#accuracy-of-the-model-itself).
+
 ## Good to know
 
 - **Vein records this Mac's sound and your microphone** until you turn one of them off, with the two buttons beside the record button.
@@ -43,25 +65,6 @@ No live transcription, no speaker labels and no summaries.
 - **An interrupted download goes on by itself,** also after you quit Vein and open it again.
 - **Your transcripts are in `~/Vein`.** The model is in `~/Library/Application Support/Vein`, in the folders `model` and `encoder`
   (`encoder-fp16` on an M1 to M3). Leave `recordings` beside them alone: it holds recordings that have no transcript yet.
-
-## How fast
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/bars-dark.png">
-  <img src="docs/pictures/bars-light.png" alt="Vein 10.3 s, transcribe2kr.cpp 26.0 s, cohere-metal 46.5 s">
-</picture>
-
-A 55-minute Korean class takes Vein 10.3 s, [transcribe2kr.cpp](https://github.com/jayl930/transcribe2kr.cpp) 26.0 s and
-[cohere-metal](https://github.com/BradleyFarquharson/cohere-metal) 46.5 s. Character error rate is 12.7 to 12.9% for all three. They run the
-same model, [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0), in alternating turns on one Mac (M4 Pro, 16 GPU
-cores, 48 GB), model loaded and language given, from audio in memory to text. With the app's settings, where the model detects the
-language and tidies the text, Vein took 10.6 s.
-
-Vein and transcribe2kr.cpp use the Neural Engine and the GPU; cohere-metal uses only the GPU, where Vein takes 31 s.
-[docs/evidence.md](docs/evidence.md) has the settings and six more engines, all slower than Vein, and
-[docs/metal-kernels.md](docs/metal-kernels.md#running-the-comparison-again) how to run it again.
-
-**How fast is it on your Mac?** [Run one command and add a line.](CONTRIBUTING.md#everybody-how-fast-is-your-mac)
 
 ## For agents
 

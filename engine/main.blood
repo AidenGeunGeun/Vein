@@ -99,10 +99,15 @@ priv fn transcribe(files: [str], language: Option<str>, mode: model.Mode, folder
 {
     let pool = metal.Pool.open()
     defer metal.Pool.close(move pool)
-    let gpu = metal.Gpu.open(metallib()?)?
     let m = model.Model.open(folder)?
     defer model.Model.close(move m)?
-    let engine = Engine.load(gpu, m, folder, multiply)?
+    let (gpu, engine, first) = scope {
+        let reading = fork { provide { std.sys.SystemFs } { if files.is_empty() { [] } else { audio.read(files[0])? } } }
+        errdefer std.tasks.Task.cancel(move reading)
+        let gpu = metal.Gpu.open(metallib()?)?
+        let engine = Engine.load(gpu, m, folder, multiply)?
+        (gpu, engine, std.tasks.Task.join(move reading))
+    }
     defer Engine.close(move engine)
     let settings = schedule.Settings { layers, multiply, ..chips.Chip.this().start() }
     let encoder: Option<neural.Encoder> = .None
@@ -113,7 +118,8 @@ priv fn transcribe(files: [str], language: Option<str>, mode: model.Mode, folder
     }
     if !files.is_empty() {
         let spoken = language ?? "auto"
-        for file in files { answer(mut engine, m, Request { file: file.clone(), language: spoken.clone(), mode }, settings, encoder, timing)? }
+        answer(mut engine, m, Request { file: files[0].clone(), language: spoken.clone(), mode }, first?, settings, encoder, timing)?
+        for file in files[1..] { answer(mut engine, m, Request { file: file.clone(), language: spoken.clone(), mode }, audio.read(file)?, settings, encoder, timing)? }
         return
     }
     let used = std.sync.Channel.new<()>(1)
@@ -135,18 +141,18 @@ priv fn answer_lines(mut engine: Engine, m: model.Model, settings: schedule.Sett
     let lines = std.io.StdinLineReader.new(std.io.Options {})
     let _ = used.try_send(())
     while lines.next_line()? is .Some(line) {
-        answer(mut engine, m, Request.parse(line)?, settings, encoder, timing)?
+        let r = Request.parse(line)?
+        answer(mut engine, m, r, audio.read(r.file)?, settings, encoder, timing)?
         let _ = used.try_send(())
     }
 }
 
 /// Prints the text of one file, and a warning if the decoder had no room for all of it.
-priv fn answer(mut engine: Engine, m: model.Model, r: Request, settings: schedule.Settings, encoder: Option<neural.Encoder>, timing: bool)
+priv fn answer(mut engine: Engine, m: model.Model, r: Request, samples: [f32], settings: schedule.Settings, encoder: Option<neural.Encoder>, timing: bool)
     needs { neural.Sys, metal.Sys, audio.Sys, std.sys.Host, std.Unsafe, std.tasks.Tasks }
-    fails { neural.Error, metal.Error, model.Error, audio.Error, std.sys.IoError }
+    fails { neural.Error, metal.Error, model.Error, std.sys.IoError }
 {
     let prompt = m.prompt(r.language, r.mode)?
-    let samples = audio.read(r.file)?
     let start = std.perf.now_ns()
     // Nobody else holds the progress, so nobody stops it.
     let heard = engine.hear(settings, encoder, samples, audio.split(samples), prompt, schedule.Progress.new()) catch { Stopped {} => return, _ => ? }

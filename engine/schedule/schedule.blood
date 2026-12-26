@@ -28,11 +28,10 @@ pub struct Gpu {
 }
 
 /// `m` must stay open until `owner` has released what this makes.
-pub fn Gpu.load(device: metal.Gpu, owner: metal.Owner, m: model.Model, multiply: encoder.Multiply) -> Gpu
+pub fn Gpu.load(device: metal.Gpu, owner: metal.Owner, m: model.Model, weights: encoder.Weights) -> Gpu
     needs { metal.Sys, std.Unsafe } fails { metal.Error, model.Error }
 {
     let own = device.owned_by(owner)
-    let weights = encoder.Weights.open(own, m, multiply)?
     Gpu {
         device
         encoder: encoder.Encoder.load(own, m, weights)?

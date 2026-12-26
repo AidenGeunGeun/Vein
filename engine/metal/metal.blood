@@ -257,9 +257,14 @@ pub fn Gpu.reach(g: Gpu, buffers: [Buffer]) -> Reach needs { Sys } fails { Error
     defer Sys.release(how)
     let err: Option<Obj> = .None
     let .Some(set) = Sys.residency(g.device, how, mut err) else { fail refused("no residency set", err) }
-    for b in buffers { Sys.add(set, b.obj) }
-    Sys.commit(set)
-    Reach { set: g.hand_over(set) }
+    let reach = Reach { set: g.hand_over(set) }
+    reach.include(buffers)
+    reach
+}
+
+pub fn Reach.include(r: Reach, buffers: [Buffer]) needs { Sys } {
+    for b in buffers { Sys.add(r.set, b.obj) }
+    Sys.commit(r.set)
 }
 
 /// Keeps the buffers for about a second: macOS 27 lets go after that, whatever its documentation says. Ask again before.

@@ -106,7 +106,7 @@ priv fn transcribe_all(progress: schedule.Progress, device: metal.Gpu, m: model.
             let encoder: Option<neural.Encoder> = if settings.layers > 0 { neural_encoder() } else { .None }
             let named = Job { language: .Some(job.language.clone() ?? chosen_language()), ..job.clone() }
             end_job(job, transcribe(progress, mut engine, m, settings, encoder, named)?)
-            if roomy { let _ = used.try_send(()) }
+            if roomy { let _ = used.try_send(()) } else { memory.let_go() }
             activity.end()
             work = next_work(progress)
             activity = record.Activity.begin("transcribing")

@@ -28,16 +28,22 @@ pub struct Heard { pub said: Vec<Said>, pub tokens: u64, pub trace: schedule.Tra
 
 /// `m`, opened from `folder`, must stay open until the engine is closed.
 pub fn Engine.load(device: metal.Gpu, m: model.Model, folder: str, multiply: encoder.Multiply) -> Engine
-    needs { metal.Sys, audio.Sys, std.sys.Fs, std.Unsafe } fails { metal.Error, model.Error, audio.Error }
+    needs { metal.Sys, audio.Sys, std.sys.Fs, std.Unsafe, std.tasks.Tasks } fails { metal.Error, model.Error, audio.Error }
 {
-    let mel = audio.Mel.new(m.floats("mel.window", [400])?, m.floats("mel.filters", [audio.BINS, 257])?)?
-    let vocabulary = decoder.Vocabulary.open(folder)?
-    let aligner = align.Aligner.open(folder)?
-    errdefer align.Aligner.close(move aligner)
     let owner = metal.Owner.new()
     errdefer metal.Owner.release(move owner)
-    let gpu = schedule.Gpu.load(device, owner, m, multiply)?
-    let memory = device.owned_by(owner).reach(gpu.memory())?
+    let own = device.owned_by(owner)
+    let weights = encoder.Weights.open(own, m, multiply)?
+    let memory = own.reach([weights.buffer])?
+    let (mel, vocabulary, aligner, gpu) = scope {
+        let ready = fork { memory.hold() }
+        defer std.tasks.Task.join_ok(move ready)
+        let mel = audio.Mel.new(m.floats("mel.window", [400])?, m.floats("mel.filters", [audio.BINS, 257])?)?
+        let vocabulary = decoder.Vocabulary.open(folder)?
+        let gpu = schedule.Gpu.load(device, owner, m, weights)?
+        (mel, vocabulary, align.Aligner.open(folder)?, gpu)
+    }
+    memory.include(gpu.memory())
     Engine { multiply, owner, memory, gpu, mel, vocabulary, aligner, end: m.end() }
 }
 

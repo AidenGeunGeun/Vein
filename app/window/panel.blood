@@ -74,7 +74,7 @@ fn Window.say_speed(w: Window) needs { Sys } {
     let .Some(p) = w.panel else { return }
     let known = w.settings.speed is .Some(_)
     let words = if w.foot.coming is .Some(c) { c.text.clone() } else { "" }
-    let (number, below) = w.settings.speed ?? ("", if words.is_empty() { WORDS.getting_ready.clone() } else { words })
+    let (number, below) = w.settings.speed.clone() ?? ("", if words.is_empty() { WORDS.getting_ready.clone() } else { words })
     Sys.set_content_size(p.frame, Size { w: PANEL_WIDE, h: tall() - if known { 0.0 } else { LOWER } })
     write(p.speed, WORDS.speed, NAMES - size(p.speed).w, SPEED_ROW)
     write(p.number, number, THERE, SPEED_ROW)

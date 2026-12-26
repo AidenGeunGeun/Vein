@@ -453,7 +453,7 @@ test "the Mac's sound goes on without a gap when a headset's output changes its 
 test "a device that changes its own rate is heard at the right speed before and after, with one gap between" {
     for (source, device) in [(Source.Mac, CALL), (Source.Microphone, OWN)] {
         provide { Lab } {
-            World.set(Speaker { rate: 24000.0, ..device }, 4.0)
+            World.set(Speaker { rate: 24000.0, ..device.clone() }, 4.0)
             let r = recorded(source, 8.0)?
             assert r.f.gaps.len() == 1 && r.f.gaps[0].side is .None
             let (from, until) = (r.f.gaps[0].at, r.f.gaps[0].at + r.f.gaps[0].seconds)
@@ -492,7 +492,7 @@ test "a side that goes on hears what the other misses, and the gap has its side"
 test "no side waits for one that macOS holds up, at the start, while it is opened, or at the end" {
     for (device, other, after) in [(OWN, CALL, 0.0f64), (CALL, OWN, 0.0), (OUT, OWN, 0.0), (OWN, CALL, 4.0), (CALL, OWN, 4.0), (OUT, OWN, 4.0)] {
         provide { Lab } {
-            World.set(Speaker { held: World.now() + 60 * SECOND, ..device }, after)
+            World.set(Speaker { held: World.now() + 60 * SECOND, ..device.clone() }, after)
             let r = recorded(.Both, 10.0, 8.0)?
             assert r.seen.started < 1.0 && r.seen.stopped < 3.1 && r.f.seconds < 10.1
             assert r.seen.state is .Recording { first, second, .. } && second is .Some(own)
@@ -504,7 +504,7 @@ test "no side waits for one that macOS holds up, at the start, while it is opene
         }
     }
     provide { Lab } {
-        for device in [CALL, OWN] { World.set(Speaker { held: World.now() + 60 * SECOND, ..device }, 0.0) }
+        for device in [CALL, OWN] { World.set(Speaker { held: World.now() + 60 * SECOND, ..device.clone() }, 0.0) }
         let r = recorded(.Both, 10.0)?
         assert r.seen.started < 3.1 && r.seen.stopped < 1.0 && r.read.all({ x => x == 0.0 })
     }
@@ -628,7 +628,7 @@ test "a recording begins without a microphone, and only after the first one was 
 test "a microphone that does not open or brings nothing at all counts as gone" {
     for (chosen, gap) in [(Speaker { broken: true, ..HEADSET }, false), (Speaker { drops: true, ..HEADSET }, true)] {
         provide { Lab } {
-            World.set(Speaker { there: true, ..chosen }, 0.0)
+            World.set(Speaker { there: true, ..chosen.clone() }, 0.0)
             // Meanwhile the recording must not count as refused.
             World.set(Speaker { start_up: 0.3, ..OWN }, 0.0)
             pick(HEADSET.id)
@@ -748,7 +748,7 @@ test "what a device brings after the end changes nothing, and none is opened any
 
 test "sleep ends a recording also while none of its devices is heard" {
     provide { Lab } {
-        for device in [CALL, OWN] { World.set(Speaker { rate: 24000.0, ..device }, 4.0) }
+        for device in [CALL, OWN] { World.set(Speaker { rate: 24000.0, ..device.clone() }, 4.0) }
         World.close_the_lid(4.5)
         let r = recorded(.Both, 15.0, 12.0)?
         assert r.seen.state is .Idle && r.f.seconds > 4.4 && r.f.seconds < 4.7
@@ -852,7 +852,7 @@ test "the only device that sound comes from stays on until sound comes from the 
 @tag("slow")
 test "what a side loses while it is on is told, and is a gap of everything while the other is off" {
     provide { Lab } {
-        for (speaker, drops, after) in [(OWN, true, 5.0f64), (OWN, false, 11.0), (CALL, true, 13.0), (CALL, false, 16.0)] { World.set(Speaker { drops, ..speaker }, after) }
+        for (speaker, drops, after) in [(OWN, true, 5.0f64), (OWN, false, 11.0), (CALL, true, 13.0), (CALL, false, 16.0)] { World.set(Speaker { drops, ..speaker.clone() }, after) }
         let clicks: [Click; 4] = [
             Click { at: 6.0, device: .Microphone, on: false }, Click { at: 7.0, device: .Microphone, on: true }
             Click { at: 14.0, device: .Microphone, on: false }, Click { at: 15.0, device: .Microphone, on: true }
@@ -935,7 +935,7 @@ test "a side that macOS refuses is named before anything begins, and one that do
     }
     for (device, source) in [(OWN, Source.Microphone), (CALL, Source.Mac)] {
         provide { Lab } {
-            World.set(Speaker { broken: true, ..device }, 0.0)
+            World.set(Speaker { broken: true, ..device.clone() }, 0.0)
             let r = recorded(.Both, 5.0)?
             let (levels, side, loud): (Vec<f64>, Device, f64) = if source is .Microphone { (r.call, .Microphone, 0.4) } else { (r.own, .Mac, 0.3) }
             assert r.f.gaps.len() == 1 && r.f.gaps[0].side == .Some(side) && r.f.gaps[0].seconds == r.f.seconds

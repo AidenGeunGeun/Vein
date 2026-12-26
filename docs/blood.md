@@ -148,7 +148,7 @@ What AppKit did that we did not expect (macOS 26 and 27, 2026-12-24):
 - `std.sys.Env` and `std.sys.Unix` are not shareable, and `std.sys.Host` may be provided in `main` only. A `fork` provides its
   own bundle of layers, `Machine` in `app/main.blood`, with `std.sys.Env.Snapshot` for the environment.
 - Whatever can wait for hours waits on a `std.sync.Channel`, not on a `Semaphore` or `Barrier`: Blood wakes whoever waits on those 20 times a
-  second, on purpose (`SEM_WRAP_SLICE_NS`, our issue #3621; the same in 0.0.23). With four such tasks Vein woke 84 to 89 times a second while it did nothing,
+  second, on purpose (`SEM_WRAP_SLICE_NS`, our issue #3621; the same in 0.0.24). With four such tasks Vein woke 84 to 89 times a second while it did nothing,
   and with channels 6 to 11 times (0.0.21, 2026-12-24). With the window closed, what is left is Blood's watch over its own threads, every 230 ms;
   an open window adds a few. By its source 0.0.22 looks less and less often, down to once in 5 s.
 - A caught failure without a type name, `problem => ...`, takes whatever is left. It has to be the last arm.
@@ -158,7 +158,7 @@ What AppKit did that we did not expect (macOS 26 and 27, 2026-12-24):
 - `@derive(cli.Command)` on an enum gives subcommands, options, checks between options and help; see `engine/main.blood`.
 - `blood build` optimizes unless told `--dev`; `blood test` does not unless told `--release`.
 - What Blood keeps of a checkout lies in `~/.cache/blood/v1/ws/<key>`, about 350 MB for Vein, with the checkout's path in `origin`. It stays
-  when a worktree is removed, so delete it too, until Blood does (planned for 0.0.24).
+  when a worktree is removed, so delete it too, until Blood does (not yet in 0.0.24).
 - `priv fn T.method` is visible in its own file only, and a call from elsewhere says there is no such method. A plain `fn`
   is visible in the package.
 - One program is both the app and the command `vein`: macOS starts it by its path inside the bundle, everybody else through a
@@ -166,6 +166,6 @@ What AppKit did that we did not expect (macOS 26 and 27, 2026-12-24):
 
 ## Compiler faults to work around
 
-- C reads freed memory if the Blood owner had its last use earlier (#717; tried again on 0.0.23).
-- `x += f(mut x)` loses writes (#1215; tried again on 0.0.23).
+- C reads freed memory if the Blood owner had its last use earlier (#717; tried again on 0.0.24).
+- `x += f(mut x)` loses writes (#1215; tried again on 0.0.24).
 - `check` passes some code that `build` refuses (#859, #1139).

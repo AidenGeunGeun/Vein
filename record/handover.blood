@@ -1,0 +1,167 @@
+/// The way of the sound from Core Audio's realtime thread to the thread that writes it down.
+///
+/// Core Audio drops the sound of a callback that is late, and after several macOS may hand out silence until the
+/// recording ends. So ours waits for nothing and asks the system for nothing: it adds up all channels in memory that was
+/// set aside before, and counts what finds no room.
+namespace record
+
+/// Everything the callback may call: C functions that take no lock and call nothing themselves.
+pub shareable extern service Realtime {
+    priv fn look(mut to: Buffer, from: u64, bytes: u64) -> u64 = "memcpy"
+    priv fn describe(to: u64, block: Block, bytes: u64) -> u64 = "memcpy"
+    priv fn clear(at: u64, bytes: u64) = "bzero"
+    priv fn add_sound(a: u64, a_step: i64, b: u64, b_step: i64, to: u64, step: i64, n: u64) = "vDSP_vadd"
+    priv fn load(at: u64, order: i32) -> u64 = "__atomic_load_8"
+    priv fn store(at: u64, value: u64, order: i32) = "__atomic_store_8"
+    priv fn add(at: u64, value: u64, order: i32) -> u64 = "__atomic_fetch_add_8"
+}
+
+pub shareable extern service Memory {
+    priv fn map(hint: u64, bytes: u64, access: i32, kind: i32, file: i32, at: u64) -> u64 = "mmap"
+    priv fn keep(at: u64, bytes: u64) -> i32 fails { std.os.Errno } = "mlock"
+    priv fn unmap(at: u64, bytes: u64) -> i32 = "munmap"
+    priv fn describe(to: u64, places: Places, bytes: u64) -> u64 = "memcpy"
+    priv fn take_block(mut to: Block, from: u64, bytes: u64) -> u64 = "memcpy"
+    priv fn take_sound(@ptr mut to: [f32], from: u64, bytes: u64) -> u64 = "memcpy"
+    @c_symbol("vein_sound_arrived") priv fn callback() -> std.ffi.CFn<u64>
+}
+
+/// When the first sample of a block was taken. The start of `AudioTimeStamp`.
+@derive(Copy, Eq, Show) @repr(C)
+priv struct Moment {
+    /// Counted by the device, on through sound that never reached us.
+    sample: f64
+    host: u64
+}
+
+/// What one callback brought. In memory its sound follows it, the sum of `channels` channels.
+@derive(Copy, Eq, Show) @repr(C)
+priv struct Block { at: Moment, channels: u64, frames: u64 }
+
+/// `AudioBuffer`: the interleaved channels of one stream of the device. An `AudioBufferList` has one for each stream, after their
+/// number.
+@derive(Copy) @repr(C)
+priv struct Buffer { priv channels: u32, priv bytes: u32, priv sound: u64 }
+
+/// Where both threads find everything, as numbers: pointers would need `std.Unsafe`, which the callback cannot have.
+@derive(Copy) @repr(C)
+priv struct Places {
+    /// Addresses of three counters that only ever grow.
+    priv arrived: u64
+    priv taken: u64
+    priv lost: u64
+    priv slots: u64
+    /// The number of slots, a power of two, less one.
+    priv last: u64
+    /// Frames that fit into a slot.
+    priv room: u64
+}
+
+priv const COUNTERS: u64 = 24
+priv const PLACES: u64 = 48
+priv const BLOCK: u64 = 32
+priv const BUFFER: u64 = 16
+priv const FRAME: u64 = 4
+priv const RELAXED: i32 = 0
+priv const ACQUIRE: i32 = 2
+priv const RELEASE: i32 = 3
+priv const READ_AND_WRITE: i32 = 3
+priv const PRIVATE_AND_EMPTY: i32 = 0x1002
+priv const REFUSED: u64 = std.u64.MAX
+
+@overflow(wrap)
+priv fn Places.slot(m: Places, n: u64) -> u64 { m.slots + (n & m.last) * (BLOCK + m.room * FRAME) }
+
+/// An `AudioDeviceIOProc`. `signal_safe` keeps Blood's runtime out of this function, but nobody checks the functions it
+/// calls: `slot` can neither allocate nor trap.
+@c_fn("vein_sound_arrived", signal_safe: true)
+@overflow(wrap)
+fn sound_arrived(_device: u32, _now: u64, input: u64, at: Moment, _output: u64, _output_at: u64, m: Places) -> i32
+    needs { Realtime }
+{
+    let arrived = Realtime.load(m.arrived, RELAXED)
+    let slot = m.slot(arrived)
+    let block = Block { at, channels: 0, frames: 0 }
+    if arrived - Realtime.load(m.taken, ACQUIRE) <= m.last {
+        Realtime.clear(slot + BLOCK, m.room * FRAME)
+        let buffer = Buffer { channels: 0, bytes: 0, sound: 0 }
+        let _ = Realtime.look(mut buffer, input, BUFFER)
+        // The number of streams lies where a buffer has its channels.
+        let end = input + 8 + buffer.channels.to_u64() * BUFFER
+        let next = input + 8
+        while next < end {
+            let _ = Realtime.look(mut buffer, next, BUFFER)
+            next += BUFFER
+            let channels = buffer.channels.to_u64()
+            // Core Audio marks a stream that is switched off by the address 0.
+            if buffer.sound == 0 || channels == 0 { continue }
+            let frames = buffer.bytes.to_u64() / FRAME / channels
+            if frames > m.room { continue }
+            for c in 0..channels { Realtime.add_sound(buffer.sound + c * FRAME, buffer.channels.to_i64(), slot + BLOCK, 1, slot + BLOCK, 1, frames) }
+            block.channels += channels
+            block.frames = frames
+        }
+    }
+    if block.frames == 0 {
+        let _ = Realtime.add(m.lost, 1, RELAXED)
+        return 0
+    }
+    let _ = Realtime.describe(slot, block, BLOCK)
+    Realtime.store(m.arrived, arrived + 1, RELEASE)
+    0
+}
+
+/// The memory between the two threads. Close it after Core Audio has let go of the callback.
+linear struct Handover { priv memory: u64, priv bytes: u64, priv places: Places }
+
+/// Room for at least `blocks` callbacks of up to `room` frames each.
+fn Handover.open(blocks: u64, room: u64) -> Handover needs { Memory } fails { std.os.Errno }
+    requires blocks > 0 && room % 2 == 0
+{
+    let slots: u64 = 1
+    while slots < blocks { slots *= 2 }
+    let bytes = PLACES + COUNTERS + slots * (BLOCK + room * FRAME)
+    let memory = Memory.map(0, bytes, READ_AND_WRITE, PRIVATE_AND_EMPTY, -1, 0)
+    if memory == REFUSED { fail std.os.Errno { code: std.os.ENOMEM } }
+    errdefer Memory.unmap(memory, bytes)
+    // Memory that macOS had taken away would make the callback wait for it.
+    let _ = Memory.keep(memory, bytes)?
+    let counters = memory + PLACES
+    let places = Places {
+        arrived: counters, taken: counters + 8, lost: counters + 16, slots: counters + COUNTERS, last: slots - 1, room
+    }
+    let _ = Memory.describe(memory, places, PLACES)
+    Handover { memory, bytes, places }
+}
+
+fn Handover.close(move h: Handover) needs { Memory } {
+    let Handover { memory, bytes, .. } = h
+    let _ = Memory.unmap(memory, bytes)
+}
+
+/// Takes the oldest block, as [[peek]] shows it.
+fn Handover.take(h: Handover, mut sound: [f32]) -> Option<Block> needs { Realtime, Memory }
+    requires sound.len() >= h.places.room
+{
+    let block = h.peek(mut sound)
+    if block is .Some(_) { Realtime.store(h.places.taken, Realtime.load(h.places.taken, RELAXED) + 1, RELEASE) }
+    block
+}
+
+/// The oldest block not taken yet, its sound at the start of `sound`: the mean of all channels.
+fn Handover.peek(h: Handover, mut sound: [f32]) -> Option<Block> needs { Realtime, Memory }
+    requires sound.len() >= h.places.room
+{
+    let m = h.places
+    let taken = Realtime.load(m.taken, RELAXED)
+    if taken == Realtime.load(m.arrived, ACQUIRE) { return .None }
+    let slot = m.slot(taken)
+    let block = Block { at: Moment { sample: 0.0, host: 0 }, channels: 0, frames: 0 }
+    let _ = Memory.take_block(mut block, slot, BLOCK)
+    let _ = Memory.take_sound(mut sound, slot + BLOCK, block.frames * FRAME)
+    for i in 0..block.frames { sound[i] /= block.channels.to_f32() }
+    .Some(block)
+}
+
+/// Callbacks whose sound found no room.
+fn Handover.lost(h: Handover) -> u64 needs { Realtime } { Realtime.load(h.places.lost, RELAXED) }

@@ -1,0 +1,266 @@
+/// The show: how fast this Mac transcribes, played from speeds that were measured before. All of it is a function of the time since it began, worked out for every moment before the first and handed to macOS's window
+/// server, so that nothing is drawn or laid out while it runs. Its views are made when it begins and thrown away when it has ended.
+namespace window
+
+/// What it shows. `steps` are one or two speeds, each with what reached it. `spoken` is all that VoiceOver hears, and `text` pours through the window.
+pub struct Show { pub title: str, pub steps: Vec<(str, f64)>, pub hour: str, pub spoken: str, pub invitation: Option<Invitation>, pub text: Vec<str>, pub heard: bool }
+
+/// For whoever can make Vein faster on a chip that nobody has tuned.
+pub struct Invitation { pub sentence: str, pub prompt: str }
+
+/// The show on the stage. The first `beats` have been heard, and `rests` is since when it stands still.
+struct Film { show: Show, pill: Option<Pill>, score: Score, cues: Cues, beats: u64, rests: f64 }
+
+/// The two speeds, which are the same where there is one, and the seconds at which something begins: the line, the name of the Mac, each speed, the
+/// silence, the number alone, what it `asks`, and the end.
+struct Cues { from: f64, to: f64, asks: bool, line: f64 = 0.35, name: f64 = 0.75, first: f64 = 1.9, second: f64 = 4.5, stop: f64, big: f64, ask: f64, end: f64 }
+fn Cues.of(s: Show) -> Cues {
+    let stop = if s.steps.len() > 1 { 6.4 } else { 4.5 }
+    Cues { from: s.steps[0].1.round(), to: s.steps[s.steps.len() - 1].1.round(), asks: s.invitation is .Some(_), stop, big: stop + 0.55, ask: stop + 2.9, end: stop + 4.0 }
+}
+
+/// How many seconds of speech have become text.
+priv fn Cues.said(c: Cues, t: f64) -> f64 { c.from * std.num.clamp(t - c.first, 0.0, c.second - c.first) + c.to * std.num.clamp(t - c.second, 0.0, c.stop - c.second) }
+
+/// The number that one sees.
+priv fn Cues.count(c: Cues, t: f64) -> u64 {
+    let n = if t < c.second { c.from * out((t - c.first) / 1.1) } else { mix(c.from, c.to, out((t - c.second) / 0.55)) }
+    (if t < c.stop { n } else { c.to }).round().to_u64()
+}
+
+/// How far the number has gone up, to make room for the words.
+priv fn Cues.up(c: Cues, t: f64) -> f64 { if c.asks { glide((t - c.ask) / 0.7) } else { 0.0 } }
+
+/// When the heart beats and how strongly.
+priv fn Cues.beats(c: Cues) -> Vec<(f64, f64)> {
+    let all: Vec<(f64, f64)> = [(c.line + 0.25, 0.6), (1.9, 0.45), (2.77, 0.45), (3.64, 0.45), (4.5, 0.8), (4.93, 0.6), (5.36, 0.65), (5.79, 0.7), (6.2, 0.75)]
+    all.retain { b => b.0 < c.stop }
+    all.push((c.big, STRONGEST))
+    all
+}
+priv const STRONGEST: f64 = 1.3
+
+/// From now on the person knows how fast this Mac is, or does not want to.
+fn met_speed() needs { Sys } { Sys.set_on(Sys.defaults(Sys.defaults_class()), true, string(SHOWN)) }
+
+/// Whether nobody has seen it on this Mac.
+pub fn first_show() -> bool needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    !Sys.is_set(Sys.defaults(Sys.defaults_class()), string(SHOWN))
+}
+priv const SHOWN: str = "SpeedShown"
+
+/// Plays the show from its beginning.
+pub fn Window.play_show(mut w: Window, show: Show) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    if w.stage is .Some(_) { w.end_stage() }
+    let unheard = w.clear()
+    // Whoever hears it need not wait for what others see.
+    let still = is_awaited()
+    let cover = w.show_film(show, 0.0, still, move unheard)
+    w.arrange()
+    if still {
+        Sys.set_alpha(cover, 0.0)
+        fade(cover, 1.0, APPEAR)
+    }
+    // macOS needs a fifth of a second for the first sound, and the first beat should not wait for that.
+    if show.heard { heartbeat(0.0) }
+}
+
+/// Whether the end has to be there at once.
+priv fn is_awaited() -> bool needs { Sys } { calm() || Sys.has_voice(Sys.workspace(Sys.workspace_class())) }
+
+/// Puts the show on the stage, as it is so many seconds after it began. One that is `still` has come to its end, with the last beat if nobody has heard it.
+fn Window.show_film(mut w: Window, show: Show, at: f64, still: bool, move unheard: Vec<Obj>) -> Obj needs { Sys } {
+    met_speed()
+    announce(show.spoken)
+    let cover = w.lay_film(show, at, still, 0, move unheard)
+    cover
+}
+
+priv fn Window.lay_film(mut w: Window, show: Show, at: f64, still: bool, beats: u64, move unheard: Vec<Obj>) -> Obj needs { Sys } {
+    Sys.end_animations(w.vein.wave)
+    let cover = w.cover()
+    let film = Film.open(show, cover, w.vein, Sys.delegate(w.frame), at, still)
+    film.beats = std.num.max(film.beats, beats)
+    w.stage(cover, move .Film { film }, move unheard)
+    cover
+}
+
+/// Lets the heart beat when its time has come, and lays the show out anew where the window has changed.
+fn Window.go_film(mut w: Window, stage: Stage, film: Film) -> f64 needs { Sys } {
+    if w.has_turned(stage) {
+        let _ = w.lay_film(film.show, 0.0, true, film.beats, stage.unheard.clone())
+        w.arrange()
+    }
+    let .Some(Stage { act: .Film { film: now }, cover, size, light, unheard }) = w.stage.clone() else { return HUGE }
+    let all = now.cues.beats()
+    let at = Sys.time() - now.score.starts
+    let done = now.beats
+    while done < all.len() && all[done].0 <= at + 0.004 {
+        // One that is late, because a menu was open, is left out.
+        if now.show.heard && (now.score.still || at - all[done].0 < 0.1) && !Sys.is_muted(w.player.voice) { heartbeat(((all[done].1 / STRONGEST).ln() * 1.3).exp()) }
+        done += 1
+    }
+    w.stage = .Some(Stage { cover, size, light, unheard, act: .Film { film: Film { beats: done, ..now.clone() } } })
+    if done < all.len() { std.num.clamp(all[done].0 - at, 0.0, 0.25) } else { 0.25 }
+}
+
+/// A click that hits no button: it leads to the end of the show, and from there out of it, unless the window is empty. Returns whether it stays.
+fn Window.click_show(mut w: Window) -> bool needs { Sys } {
+    let .Some(Stage { act: .Film { film }, cover, size, light, unheard }) = w.stage.clone() else { return true }
+    let now = Sys.time()
+    if now >= film.rests { return now < film.rests + PATIENCE || w.rows.is_empty() }
+    for layer in film.score.moving { Sys.end_animations(layer) }
+    for view in [cover, w.vein.room] { dissolve(view) }
+    let end = Film { beats: std.num.max(film.beats, film.cues.beats().len() - 1), rests: now, score: Score { starts: now - film.cues.end, still: true, moving: [] }, ..film.clone() }
+    w.stage = .Some(Stage { cover, size, light, unheard, act: .Film { film: end } })
+    true
+}
+/// Whoever clicks again and again does not leave with the first click at the end.
+priv const PATIENCE: f64 = 1.0
+
+/// Copies the prompt, and the button says so.
+fn Window.copy_prompt(mut w: Window) needs { Sys } {
+    let .Some(Stage { act: .Film { film }, .. }) = w.stage.clone() else { return }
+    let .Some(invitation) = film.show.invitation else { return }
+    let .Some(pill) = film.pill else { return }
+    // It is there from the beginning, but nobody has seen it.
+    if Sys.time() < film.rests + PATIENCE { let _ = w.click_show(); return }
+    copy(invitation.prompt)
+    pill.copied(COPIED_PILL)
+}
+
+@c_fn("vein_click_show")
+fn click_show(_this: Obj, _method: Selector, _event: Obj) { provide { Sys } { post(ON_STAGE) } }
+
+/// Lets a view condense at one time and go into the haze at another.
+priv fn Score.condense(mut s: Score, view: Obj, comes: f64, goes: f64) needs { Sys } {
+    let l = layer(view)
+    let until = if goes < HUGE { goes + LEAVE.seconds } else { comes + APPEAR.seconds }
+    s.play(l, OPACITY, until, false, |t| number(there(t, comes, goes)))
+    if !s.still && blur(l) { s.play(l, RADIUS, until, false, |t| number((1.0 - there(t, comes, goes)) * BLUR)) }
+}
+priv fn there(t: f64, comes: f64, goes: f64) -> f64 { part((t - comes) / APPEAR.seconds) * (1.0 - part((t - goes) / LEAVE.seconds)) }
+
+/// Lays it all out on the cover.
+priv fn Film.open(show: Show, cover: Obj, vein: Vein, delegate: Obj, at: f64, still: bool) -> Film needs { Sys } {
+    let cues = Cues.of(show)
+    let all = Sys.frame(cover).size
+    let p = Plan.of(all)
+    keep_still(true)
+    let score = Score { starts: HUGE, still }
+
+    // Pictures are made first, as sharp as the window is.
+    let figures = Figures.open(cover, p)
+    let text: Vec<str> = if still || at > 0.0 { [] } else { show.text.clone() }
+    let column = Column.open(cover, p, text)
+    // What takes time is done.
+    score.starts = Sys.time() + (if at > 0.0 { -at } else { 0.05 })
+    if !still { score.play(layer(cover), OPACITY, 0.7, false, |t| number(glide((t - 0.1) / 0.6))) }
+
+    column.pour(cover, p, cues, mut score)
+    let name = stand_on(cover, show.title, "Bold", NAME_SIZE * std.num.min(p.scale, 1.0), INK, p.up(NAME_AT))
+    score.condense(name, cues.name, cues.first - 0.2)
+    for i in 0..show.steps.len() {
+        let last = i + 1 == show.steps.len()
+        let step = stand_on(cover, show.steps[i].0, if i == 0 { "Medium" } else { "SemiBold" }, STEP_SIZE, if i == 0 { QUIET } else { INK }, p.below_number(STEP_BELOW))
+        score.condense(step, if i == 0 { cues.first } else { cues.second }, if last { cues.stop } else { cues.second - 0.12 })
+    }
+    count(figures.number(cover, p), p, cues, mut score)
+    let hour = stand_on(cover, show.hour, "SemiBold", HOUR_SIZE, INK, p.below_number(HOUR_BELOW))
+    Sys.set_heard(Sys.cell(hour), true)
+    Sys.set_heard_value(Sys.cell(hour), .Some(string(show.spoken)))
+    score.condense(hour, cues.big + 0.55, HUGE)
+    score.play(layer(hour), "transform.translation.y", cues.end, false, |t| number(cues.up(t) * (p.up(NUMBER_UP) - HOUR_BELOW_UP * p.close() - p.below_number(HOUR_BELOW))))
+    let pill: Option<Pill> = if show.invitation is .Some(invitation) { .Some(invite(cover, delegate, invitation, p, cues, mut score)) } else { .None }
+
+    draw_line(vein, p, cues, mut score)
+    let rests = if still { Sys.time() } else { score.starts + cues.ask }
+    if still { score.starts = Sys.time() - cues.end }
+    // Those before `at` nobody hears any more.
+    let beats = if still { cues.beats().len() - 1 } else { cues.beats().filter({ b => b.0 < at }).len() }
+    Film { show: show.clone(), pill, score, cues, beats, rests }
+}
+
+/// The words of the invitation, and its button.
+priv fn invite(cover: Obj, delegate: Obj, i: Invitation, p: Plan, cues: Cues, mut score: Score) -> Pill needs { Sys } {
+    let w = WORDS
+    let top = p.up(WORDS_AT)
+    let pill = Pill.open(delegate, PROMPT_COMMAND, w.copy_prompt, PILL_SIZE, PILL)
+    let button = pill.button
+    place(button.view, Rect { at: Point { x: ((p.all.w - PILL.w) / 2.0).floor(), y: (top - PILL_BELOW * p.close() - PILL.h / 2.0).round() }, size: PILL }, MIDDLE)
+    Sys.add(cover, button.view)
+    let all = [
+        stand_on(cover, w.only_ours, "Medium", WORDS_SIZE, QUIET, top)
+        stand_on(cover, i.sentence, "SemiBold", WORDS_SIZE, INK, top - SENTENCE_BELOW * p.close())
+        button.view
+        stand_on(cover, w.agents, "Medium", SMALL, QUIET, top - AGENTS_BELOW * p.close())
+        stand_on(cover, w.request, "Medium", SMALL, QUIET, top - REQUEST_BELOW * p.close())
+    ]
+    for k in 0..all.len() { score.condense(all[k], cues.ask + 0.45 + k.to_f64() * 0.06, HUGE) }
+    pill
+}
+
+/// The line draws itself from left to right and beats. Between the beats it moves as long as the text pours. It runs out to the right before the words
+/// come that ask for something, and before the hour goes up through its place.
+priv fn draw_line(vein: Vein, p: Plan, cues: Cues, mut score: Score) needs { Sys } {
+    let long = p.all.w
+    vein.lie(.Some(Rect { at: Point { y: p.up(LINE_AT) }, size: Size { w: long, h: 0.0 } }), 1.0, WIDTH + BELOW + ABOVE)
+    Sys.set_frame(vein.red, Rect { at: Point { y: -HIGHER_RED }, size: Size { w: long, h: 2.0 * (SWING + HIGHER_RED) } })
+    let wave = vein.wave
+    Sys.set_line_width(wave, LINE_WIDTH * std.num.min(p.scale, 1.0))
+    let steps = (long / 3.0).ceil().to_u64()
+    let at: Vec<f64> = [long * i.to_f64() / steps.to_f64() for i in 0..=steps]
+    let shape: Vec<f64> = [icon_at((x - long / 2.0) / (BEAT_LONG * p.scale) + 0.5) for x in at]
+    let beats = cues.beats()
+    score.play(wave, "path", cues.big + 1.7, false, |t| {
+        let high = 0.0
+        for (from, strong) in beats {
+            let since = t - from
+            if since > 0.0 { high += strong * part(since / 0.06) * (-std.num.max(since - 0.06, 0.0) * (if strong == STRONGEST { 3.0 } else { 7.0 })).exp() }
+        }
+        let (fast, wide): (f64, f64) = if t < cues.second { (9.0, 7.0) } else { (24.0, 15.0) }
+        let moves = wide * part((t - cues.first) / 0.3) * part((cues.stop - t) / 0.12)
+        let points: Vec<Point> = [Point {
+            x: at[i]
+            y: SWING + HIGHER_RED + p.scale * (BEAT * high * shape[i] + if moves == 0.0 { 0.0 } else { moves * swell_at(at[i] / long) * (at[i] * 0.021 + t * fast).sin() * (at[i] * 0.0063 - t * 3.1).sin() })
+        } for i in 0..at.len()]
+        let path = Sys.autorelease(Sys.new_path())
+        Sys.add_lines(path, 0, points, points.len())
+        path
+    })
+    score.play(wave, "strokeEnd", cues.line + 0.5, false, |t| number(out((t - cues.line) / 0.5)))
+    score.play(wave, "strokeStart", cues.ask + 0.15, false, |t| number(if cues.asks { glide((t - cues.ask + 0.3) / 0.45) } else { 0.0 }))
+}
+/// The number runs up to the first speed and on to the second, is gone for a moment, and comes back alone.
+priv fn count(n: Number, p: Plan, cues: Cues, mut score: Score) needs { Sys } {
+    n.run(cues.stop + 0.1, mut score, |t| cues.count(t))
+    let all = n.all
+    score.play(all, "transform.scale", cues.end, false, |t| {
+        let since = t - cues.big
+        let size = if t < cues.stop + 0.3 { mix(FIRST_NUMBER, SECOND_NUMBER, out((t - cues.second) / 0.3)) } else { mix(LARGEST, LAST_NUMBER, cues.up(t)) * (1.0 + 0.09 * (-std.num.max(since, 0.0) * 9.0).exp()) }
+        number(size / LARGEST)
+    })
+    score.play(all, "position.y", cues.end, false, |t| number(mix(p.up(NUMBER_AT), p.up(NUMBER_UP), cues.up(t))))
+    score.play(all, OPACITY, cues.big + 0.1, false, |t| {
+        if t >= cues.stop + 0.3 { return number(part((t - cues.big) / 0.04)) }
+        number(part((t - cues.first) / 0.1) * mix(GREY.0, GREY.1, out((t - cues.second) / 0.3)) * (1.0 - part((t - cues.stop) / LEAVE.seconds)))
+    })
+}
+/// How dark a number is before it stands: what the GPU does alone, and with the Neural Engine.
+priv const GREY: (f64, f64) = (0.45, 0.58)
+
+/// Lets the text pour through the window as fast as it was transcribed.
+priv fn Column.pour(c: Column, cover: Obj, p: Plan, cues: Cues, mut score: Score) needs { Sys } {
+    // At the end nothing of it is left.
+    if score.still || c.parts.is_empty() { return }
+    let (room, columns) = c.lay(cover, p, (cues.said(cues.stop) / CLIP_SECONDS).to_u64() + 2)
+    for i in 0..columns.len() {
+        let late = TRAIL * i.to_f64() / TRAIL_PARTS.to_f64()
+        score.play(columns[i], "position.y", cues.stop + TRAIL, false, |t| number(p.newest() + cues.said(t - late) / CLIP_SECONDS * c.high))
+    }
+    score.play(layer(room), OPACITY, cues.big, false, |t| number(part((t - cues.first) / 0.25) * (1.0 - glide((t - cues.stop) / 0.45))))
+}

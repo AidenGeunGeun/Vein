@@ -1,0 +1,35 @@
+/// How loud the sound was over the last moments, so that a window can follow it although it arrives in blocks.
+namespace record
+
+/// The loudest sample of a hundredth of a second, counted on the host's clock.
+@derive(Copy) priv struct Peak { step: u64, loud: f32 }
+
+/// The last peaks. The sound ends at `until` on the host's clock.
+struct Levels { until: u64 = 0, peaks: Vec<Peak> = [] }
+
+priv const STEP_NS: u64 = 10000000
+priv const KEPT: u64 = 64
+/// A block arrives 85 ms after its first sample and waits up to 50 ms to be written, so what is shown lies a little back.
+priv const DELAY_NS: u64 = 160000000
+/// How long a peak stays when the next block is late.
+priv const HELD_STEPS: u64 = 30
+
+/// Adds a block that began at `awake`. A hundredth may lie in two blocks, or in many.
+fn Levels.add(mut l: Levels, awake: u64, samples: [f32], rate: f64) {
+    for i in 0..samples.len() {
+        let step = (awake + (i.to_f64() / rate * 1e9).to_u64()) / STEP_NS
+        let last = l.peaks.len()
+        if last == 0 || l.peaks[last - 1].step < step { l.peaks.push(Peak { step, loud: samples[i].abs() }) }
+        else { l.peaks[last - 1].loud = std.num.max(l.peaks[last - 1].loud, samples[i].abs()) }
+    }
+    l.until = awake + (samples.len().to_f64() / rate * 1e9).to_u64()
+    if l.peaks.len() > KEPT { l.peaks = l.peaks.slice(l.peaks.len() - KEPT, l.peaks.len()) }
+}
+
+/// The level to show at the moment `awake`; 0 where no sound is known.
+fn Levels.at(l: Levels, awake: u64) -> f32 {
+    let shown = (awake - DELAY_NS) / STEP_NS
+    let level: f32 = 0.0
+    for p in l.peaks { if p.step <= shown && shown - p.step <= HELD_STEPS { level = p.loud } }
+    level
+}

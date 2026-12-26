@@ -1,0 +1,94 @@
+namespace app
+
+test "the faster of two tunings holds for one version of macOS, and Vein stops trying after three times" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            std.sys.Fs.make_dir_all(support())?
+            for end in 0..4 { provide { Readiness.Live } {
+                recall()
+                assert Readiness.tuned().due()
+                count_try()
+                // The other times Vein goes down here.
+                if end == 0 { take_back_try() }
+                if end == 1 { count_failure("the engine failed"); take_back_try() }
+            } }
+            provide { Readiness.Live } {
+                recall()
+                assert !Readiness.tuned().due() && Readiness.tuned().settings() is .None
+                keep(Readiness.tuned().with(vein.Tuning { gpu: .Some(100.0), both: .Some(200.0), settings: schedule.Settings { layers: 33, ..chips.M4_PRO } }, false))
+            }
+            // The next start tunes once more. A slower result, as beside a game, changes nothing.
+            provide { Readiness.Live } {
+                recall()
+                assert Readiness.tuned() is .Found { again: true, .. }
+                keep(Readiness.tuned().with(vein.Tuning { gpu: .Some(60.0), both: .Some(150.0), settings: schedule.Settings { layers: 36, ..chips.M4_PRO } }, false))
+                assert Readiness.tuned() is .Found { again: false, .. }
+            }
+            provide { Readiness.Live } {
+                recall()
+                assert !Readiness.tuned().due() && !Readiness.tuned().wrong()
+                assert Readiness.tuned().settings() is .Some(s) && s.layers == 33
+            }
+            // Another version of Vein goes on with that, and then its own result counts, also a slower one.
+            std.sys.write_text(kept(), std.sys.Fs.read_text(kept())?.replace("\"vein\":\"\"", "\"vein\":\"0.0.9\""))?
+            provide { Readiness.Live } {
+                recall()
+                assert Readiness.tuned() is .Found { again: true, tuning, .. } && tuning.settings.layers == 33
+                keep(Readiness.tuned().with(vein.Tuning { gpu: .Some(90.0), both: .Some(180.0), settings: schedule.Settings { layers: 34, ..chips.M4_PRO } }, false))
+            }
+            provide { Readiness.Live } {
+                recall()
+                assert Readiness.tuned() is .Found { again: false, outdated: false, tuning, .. } && tuning.settings.layers == 34
+            }
+            // Settings that somebody kept are where the next tuning begins, also with another macOS.
+            provide { Readiness.Live } { keep(.Found { tuning: vein.Tuning { gpu: .Some(100.0), both: .None, settings: chips.M4_PRO }, by_hand: true }) }
+            std.sys.write_text(kept(), std.sys.Fs.read_text(kept())?.replace(Mac.this().macos, "another"))?
+            provide { Readiness.Live } {
+                recall()
+                assert Readiness.tuned().due()
+                assert Readiness.tuned() is .Not { by_hand: .Some(s), .. } && s == chips.M4_PRO
+            }
+        }
+    }
+}
+
+@tag("slow")
+test "a try still counts while another ends beside it, and when somebody tunes anew" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test, Readiness.Live } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            std.sys.Fs.make_dir_all(support())?
+            count_try()
+            for _ in 0..50 {
+                scope {
+                    let ends = fork { take_back_try() }
+                    count_try()
+                    ends.join_ok()
+                }
+                assert std.sys.Fs.read_text(kept())?.contains("\"tries\":1")
+            }
+            keep(Readiness.tuned().anew())
+            assert std.sys.Fs.read_text(kept())?.contains("\"tries\":1")
+            forget_tries()
+            assert std.sys.Fs.read_text(kept())?.contains("\"tries\":0")
+        }
+    }
+}
+
+test "a tuning after the first is something that Vein does, too" {
+    provide { std.sys.Host, window.Sys } { provide { Desk.Live, Readiness.Live } {
+        Readiness.set_model(.Here)
+        Readiness.set_neural(.Unused)
+        Readiness.set_tuned(.Found { tuning: vein.Tuning { settings: chips.Chip.this().start(), gpu: .Some(100.0), both: .None } })
+        Desk.tune()
+        assert Desk.next(schedule.Progress.new()) is .Tuning
+        assert occupation() is .Some(p) && p.what is .Tuning
+        Desk.end_tuning(true)
+        assert occupation() is .None
+    } }
+}

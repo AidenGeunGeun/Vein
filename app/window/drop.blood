@@ -1,0 +1,119 @@
+/// Files that are dropped on the window. The Finder names files that stay. Other apps promise one and write it after the drop, such as
+/// Voice Memos, or name one that is soon gone, such as a video just recorded from the screen. Those come into the app's inbox, so that
+/// they are there at the next start if Vein ends before.
+namespace window
+
+/// Any file, but no folder. One that Vein cannot read gets a row that says why.
+priv const FILE: str = "public.data"
+/// Marks the [[DROPPED]] event of files that will not stay.
+priv const PASSING: i64 = 1
+
+priv fn wanted() -> (Obj, Obj) needs { Sys } {
+    // Of one thing that is offered as both, the promise: beside a video, Photos names the picture that stands for it.
+    let classes = array([Obj { raw: Sys.promise_class().raw }, Obj { raw: Sys.url_class().raw }])
+    (classes, pairs([
+        (string("NSPasteboardURLReadingFileURLsOnlyKey"), Sys.yes(Sys.number_class(), true))
+        (string("NSPasteboardURLReadingContentsConformToTypesKey"), array([string(FILE)]))
+    ]))
+}
+
+priv fn accept_files(window: Obj) needs { Sys } {
+    let promised = Sys.promise_types(Sys.promise_class())
+    let types = [Sys.item(promised, i) for i in 0..Sys.count(promised)]
+    types.push(string("public.file-url"))
+    Sys.accept_drops(window, array(types))
+}
+
+priv fn carries_files(drag: Obj) -> bool needs { Sys } {
+    let (classes, options) = wanted()
+    Sys.can_read(Sys.dragged(drag), classes, options)
+}
+
+/// Takes what was dropped. The files that are there are on their way to the app when it returns, those that were promised follow
+/// one by one.
+priv fn take_files(drag: Obj, inbox: str) -> bool needs { Sys, std.sys.Fs, std.sys.Clock } {
+    let (classes, options) = wanted()
+    let things = Sys.read_objects(Sys.dragged(drag), classes, options) ?? return false
+    let (staying, passing): (Vec<str>, Vec<str>) = ([], [])
+    // A pasteboard has one place for all that it promises.
+    let promised: Option<Obj> = .None
+    for i in 0..Sys.count(things) {
+        let thing = Sys.item(things, i)
+        if Sys.is_a(thing, Sys.promise_class()) {
+            if promised is .None { promised = new_folder(inbox) }
+            // Nobody says when it is done with, so it is never given back.
+            if promised is .Some(folder) { Sys.receive(Sys.retain(thing), folder, pairs([]), Sys.new(Sys.queue_class()), listener()) }
+        } else if stays(place_of(thing)) { staying.push(place_of(thing)) }
+        else if new_folder(inbox) is .Some(folder) {
+            // At once, because some are gone when the drop is over.
+            let copy = Sys.inside(folder, Sys.name(thing))
+            let _ = Sys.copy(Sys.files(Sys.files_class()), thing, copy, 0)
+            passing.push(place_of(copy))
+        }
+    }
+    if !staying.is_empty() { post(DROPPED, Sys.retain(strings(staying)).raw.to_i64()) }
+    if !passing.is_empty() { post(DROPPED, Sys.retain(strings(passing)).raw.to_i64(), PASSING) }
+    Sys.count(things) > 0
+}
+
+/// A folder of its own in the inbox, because files of one name can come one after the other.
+priv fn new_folder(inbox: str) -> Option<Obj> needs { Sys, std.sys.Fs, std.sys.Clock } {
+    let folder = std.path.join(inbox, "${std.sys.Clock.wall().ns}")
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => return .None }
+    .Some(Sys.url(Sys.url_class(), string(folder)))
+}
+
+/// Whether a file is the person's own, and not one that macOS or another app has put away for itself.
+priv fn stays(path: str) -> bool {
+    let hidden = path.contains("/Library/") && !path.contains("/Library/Mobile Documents/") && !path.contains("/Library/CloudStorage/")
+    !hidden && !path.contains("/var/folders/") && !path.starts_with("/tmp/") && !path.starts_with("/private/tmp/")
+}
+
+/// An Objective-C block, as Clang lays out one that captures nothing.
+@derive(Copy) @repr(C)
+priv struct Listener { priv class: u64, priv flags: u64, priv code: u64, priv shape: u64, priv reserved: u64, priv bytes: u64 }
+priv const GLOBAL: u64 = 1 << 28
+priv const ANY_LIBRARY: u64 = 0xffff_ffff_ffff_fffe
+
+/// The block that hears of a promised file. It is never given back, for the same reason.
+priv fn listener() -> u64 needs { Sys } {
+    let at = Sys.room(1, 48)
+    let _ = Sys.put(at, Listener { class: Sys.address(ANY_LIBRARY, c"_NSConcreteGlobalBlock"), flags: GLOBAL, code: Sys.arrived_code().raw(), shape: at + 32, reserved: 0, bytes: 32 }, 48)
+    at
+}
+
+/// A promised file is there, or will not come. Then nothing is at its place, or macOS names none at all, and it gets a row that
+/// says so. An error is no better sign: after a minute macOS reports one for files that are whole.
+@c_fn("vein_arrived")
+fn arrived(_block: u64, file: Option<Obj>, _why: Option<Obj>) {
+    provide { Sys, std.sys.Host } {
+        let pool = Sys.pool_push()
+        defer Pool.close(move pool)
+        arrive(if file is .Some(url) { place_of(url) } else { "" })
+    }
+}
+
+/// Hands the loop, from any thread, a file that will not stay, once nobody writes it any more.
+pub fn arrive(file: str) needs { Sys, std.sys.Fs, std.sys.Clock } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    while growing(file) { std.sys.Clock.sleep(std.time.millis(1000)) }
+    post(DROPPED, Sys.retain(strings([file.clone()])).raw.to_i64(), PASSING)
+}
+
+/// Whether somebody is still writing a file. Browsers hand it over with the first bytes of a download, which can stand still for a
+/// while, so an app that has it open gets a minute.
+pub fn growing(path: str) -> bool needs { Sys, std.sys.Fs, std.sys.Clock } {
+    let written = (std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? return false).modified
+    let age = (std.sys.Clock.wall().ns - written.ns) / 1_000_000_000
+    age >= 0 && age < 60 && (age < 2 || is_open(path))
+}
+
+/// Whether any app has a file open.
+priv fn is_open(path: str) -> bool needs { Sys } {
+    provide { std.mem.Arena } {
+        let one = [0i32]
+        Sys.opened_by(ALL_PROCESSES, 0, std.ffi.CStr.from_str(path) ?? c"", 0, mut one, 4) > 0
+    }
+}
+priv const ALL_PROCESSES: u32 = 1

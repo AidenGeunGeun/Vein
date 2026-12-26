@@ -1,0 +1,386 @@
+/// What fills the window while nothing else is to be seen in it: the number, the line and the text that pours. How fast this Mac is, is found
+/// out here before the eyes of the person ([[Live]]), and played again for whoever asks ([[Film]]). Both look the same and end the same.
+/// The two buttons that begin something stand below, and work.
+namespace window
+
+/// `size` and `light` are those of the window for which it was laid out. VoiceOver does not hear what is `unheard` until the end.
+struct Stage { cover: Obj, size: Size, light: bool, unheard: Vec<Obj>, act: Act }
+enum Act { Live { live: Live }, Film { film: Film } }
+
+/// Lets everything in the window go but the buttons, and covers it. The keyboard stays where it is.
+fn Window.clear(mut w: Window) -> Vec<Obj> needs { Sys } {
+    keep_still(false)
+    w.leave()
+    let focus = Sys.focused(w.frame)
+    let unheard: Vec<Obj> = []
+    let buttons = w.buttons.views()
+    // All but the glass, the line and what may still go of a stage before.
+    for view in items(Sys.subviews(Sys.content(w.frame)))[2..] {
+        if view.raw == w.vein.room.raw || buttons.any({ b => b.raw == view.raw }) { continue }
+        if Sys.is_a(focus, Sys.view_class()) && Sys.is_within(focus, view) {
+            // One that is hidden would lose the keyboard, also by what was to look after it since a stage before.
+            Sys.forget(Sys.object_class(), Sys.delegate(app()), Sys.selector(SETTLED), view)
+            unheard = items(Sys.as_heard(array([view])))
+            for part in unheard { Sys.set_unheard(part, true) }
+            fade(view, 0.0, LEAVE)
+            if blur(layer(view)) { turn(layer(view), RADIUS, BLUR, LEAVE) }
+        } else { haze(view, false, 0.0, 0.0) }
+    }
+    Sys.set_hidden(w.deck.track, true)
+    unheard
+}
+
+/// The paper under it all, over what still goes.
+fn Window.cover(w: Window) -> Obj needs { Sys } {
+    let content = Sys.content(w.frame)
+    let cover = area(PAPER, Rect { at: Point {}, size: Sys.frame(content).size }, WIDTH + HEIGHT, class_of(c"VeinCover", plate_class(), [(c"mouseDown:", Sys.click_show_code().raw(), c"v@:@")]))
+    Sys.add_below(content, cover, BEHIND, .Some(w.buttons.record.view))
+    Sys.add_below(content, w.vein.room, IN_FRONT, .Some(cover))
+    // It leads back to what is behind.
+    if !w.rows.is_empty() {
+        let leave = Button.symbol(CLOSE_COMMAND, Sys.delegate(w.frame))
+        leave.name("xmark", WORDS.close)
+        let all = Sys.frame(cover).size
+        place(leave.view, square(all.w - INSET - ICON + AROUND, all.h - (TOP + ICON) / 2.0, ICON), LEFT + BELOW)
+        Sys.add(cover, leave.view)
+    }
+    cover
+}
+priv const IN_FRONT: i64 = 1
+
+/// Puts something else on the stage, in the place of what was there.
+fn Window.stage(mut w: Window, cover: Obj, move act: Act, move unheard: Vec<Obj>) needs { Sys } {
+    if w.stage is .Some(old) { Sys.remove(old.cover) }
+    w.stage = .Some(Stage { cover, size: Sys.frame(cover).size, light: is_light(app()), unheard, act })
+    keep_still(false)
+    Sys.flush(Sys.transaction_class())
+}
+
+/// Whether the window has changed since the stage was laid out.
+fn Window.has_turned(w: Window, s: Stage) -> bool needs { Sys } {
+    let size = Sys.frame(Sys.content(w.frame)).size
+    size.w != s.size.w || size.h != s.size.h || is_light(app()) != s.light
+}
+
+pub fn Window.on_stage(w: Window) -> bool { w.stage is .Some(_) }
+
+/// Keeps the stage going. Returns after how many seconds there is something to do again, or nothing where there is no stage.
+pub fn Window.go_on(mut w: Window) -> Option<f64> needs { Sys } {
+    let .Some(stage) = w.stage.clone() else { return .None }
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    match stage.act { .Live { live } => .Some(w.go_live(stage, live)), .Film { film } => .Some(w.go_film(stage, film)) }
+}
+
+/// The person does something else, and is done with the stage. What Vein is getting ready stays in an empty window, which has nothing else.
+fn Window.turn_away(mut w: Window) needs { Sys } { if !(w.rows.is_empty() && w.stage is .Some(Stage { act: .Live { .. }, .. })) { w.end_stage() } }
+
+/// Ends it, and lets everything come back.
+pub fn Window.end_stage(mut w: Window) needs { Sys } {
+    let .Some(stage) = w.stage.clone() else { return }
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    w.stage = .None
+    // Under what comes back, so that it can be clicked at once.
+    Sys.add_below(Sys.content(w.frame), stage.cover, BEHIND, .Some(w.side))
+    haze(stage.cover, false, 0.0, 0.0)
+    Sys.perform(stage.cover, Sys.selector(c"removeFromSuperview"), stage.cover, REST * LEAVE.seconds)
+    let still = Sys.is_still(Sys.transaction_class())
+    keep_still(true)
+    let vein = w.vein
+    Sys.end_animations(vein.wave)
+    if stage.act is .Live { live } { for gap in live.gaps { Sys.remove(gap) } }
+    if stage.act is .Film { film } && film.cues.asks && Sys.time() >= film.rests {
+        // The line has run out of the window. It may not run back.
+        unseen(vein.room)
+        vein.fill(Sys.frame(vein.room).size.w, 0.0, AT_ONCE)
+    }
+    Sys.set_number(vein.wave, number(0.0), string("strokeStart"))
+    vein.rest(THICK)
+    Sys.add_below(Sys.content(w.frame), vein.room, IN_FRONT, .Some(w.page))
+    for part in stage.unheard { Sys.set_unheard(part, false) }
+    keep_still(still)
+    w.arrange()
+}
+
+/// Every length below is for a window as large as [[ROOM]]. In another one the number, the line and the text grow or shrink with it, within limits,
+/// while small letters keep their size. Heights are those of the line that letters stand on, from the top.
+priv const LEAST_SCALE: f64 = 0.65
+priv const MOST_SCALE: f64 = 1.3
+priv const LINE_AT: f64 = 420.0
+priv const UNDER_LINE: f64 = 458.0
+priv const NAME_AT: f64 = 308.0
+priv const READY_AT: f64 = 252.0
+priv const NUMBER_AT: f64 = 308.0
+priv const NUMBER_UP: f64 = 184.0
+/// How far below the number the words stand that belong to it, which leaves them room in a small window too.
+priv const STEP_BELOW: f64 = 42.0
+priv const HOUR_BELOW: f64 = 56.0
+priv const HOUR_BELOW_UP: f64 = 44.0
+priv const WORDS_AT: f64 = 310.0
+/// The middle of the two buttons that begin something, from the bottom.
+priv const DOORS_AT: f64 = 104.0
+/// Below the first line of the words: the second, the middle of the button, and the two lines under it.
+priv const SENTENCE_BELOW: f64 = 29.0
+priv const PILL_BELOW: f64 = 88.0
+priv const AGENTS_BELOW: f64 = 138.0
+priv const REQUEST_BELOW: f64 = 160.0
+priv const PILL: Size = Size { w: 270.0, h: 46.0 }
+priv const COPIED_PILL: f64 = 120.0
+
+/// How large the number is with the first speed, with the second, alone and at the end, and how much smaller the sign behind it is.
+priv const FIRST_NUMBER: f64 = 150.0
+priv const SECOND_NUMBER: f64 = 170.0
+priv const LARGEST: f64 = 210.0
+priv const LAST_NUMBER: f64 = 130.0
+priv const TIMES_SIZE: f64 = 0.66
+/// Between two figures, in parts of their size.
+priv const TIGHT: f64 = -0.045
+priv const NAME_SIZE: f64 = 64.0
+priv const HOUR_SIZE: f64 = 22.0
+priv const WORDS_SIZE: f64 = 19.0
+priv const PILL_SIZE: f64 = 16.0
+priv const STEP_SIZE: f64 = 17.0
+priv const UNDER_SIZE: f64 = 15.0
+priv const READY_SIZE: f64 = 30.0
+
+/// The text that pours: its letters, lines and width, and how far above the red line it ends, and its newest line stands. Its trail is as long as the
+/// way it makes in so many seconds, and has so many parts.
+priv const POURED: f64 = 21.0
+priv const POURED_LINE: f64 = 34.0
+priv const POURED_WIDTH: f64 = 800.0
+priv const POURS_ABOVE: f64 = 16.0
+priv const NEWEST: f64 = 26.0
+priv const TRAIL: f64 = 0.01
+priv const TRAIL_PARTS: u64 = 8
+/// How long one hears the text of the clip.
+priv const CLIP_SECONDS: f64 = 537.0
+
+/// How high the strongest beat goes, how long it is, and how thick the line.
+priv const BEAT: f64 = 110.0
+priv const BEAT_LONG: f64 = 250.0
+priv const LINE_WIDTH: f64 = 3.0
+/// The red of the line is made so much higher on both sides.
+priv const HIGHER_RED: f64 = 100.0
+
+/// So many moments of each second are worked out.
+priv const MOMENTS: f64 = 60.0
+
+/// The window as the show lays it out.
+@derive(Copy) struct Plan { all: Size, scale: f64 }
+fn Plan.of(all: Size) -> Plan { Plan { all, scale: std.num.clamp(std.num.min(all.w / ROOM.w, all.h / ROOM.h), LEAST_SCALE, MOST_SCALE) } }
+/// So far below the top of [[ROOM]], from the bottom of this window.
+fn Plan.up(p: Plan, down: f64) -> f64 { p.all.h / 2.0 + (ROOM.h / 2.0 - down) * p.scale }
+/// Where words stand below the number.
+fn Plan.below_number(p: Plan, down: f64) -> f64 { p.up(NUMBER_AT) - down * p.close() }
+/// How much closer together words stand in a small window. They themselves hardly get smaller.
+fn Plan.close(p: Plan) -> f64 { std.num.clamp(p.scale, 0.85, 1.0) }
+
+/// What moves, and since when. One that is `still` shows only how it ends.
+struct Score { starts: f64, still: bool, moving: Vec<Obj> = [] }
+
+/// Gives a number of a layer its value for the end of the show, and for each moment until `until` the one that it has then. Between two moments
+/// it goes on evenly, or with `jumps` it does not.
+fn Score.play(mut s: Score, layer: Obj, name: str, until: f64, jumps: bool, value: |f64| -> Obj) needs { Sys } {
+    Sys.set_number(layer, value(HUGE), string(name))
+    if s.still { return }
+    let steps = (until * MOMENTS).ceil().to_u64()
+    let values: Vec<Obj> = [value(i.to_f64() / MOMENTS) for i in 0..=steps]
+    let film = Sys.autorelease(Sys.new(Sys.film_class()))
+    Sys.set_key_path(film, string(name))
+    Sys.set_values(film, array(values))
+    if jumps { Sys.set_mode(film, string("discrete")) }
+    Sys.set_duration(film, (if jumps { steps + 1 } else { steps }).to_f64() / MOMENTS)
+    Sys.set_begin(film, s.starts)
+    Sys.set_fill_mode(film, string("backwards"))
+    Sys.add_animation(layer, film, .None)
+    s.moving.push(layer)
+}
+
+/// From 0 to 1 while `x` does, fast at first, or slow at both ends.
+priv fn part(x: f64) -> f64 { std.num.clamp(x, 0.0, 1.0) }
+priv fn out(x: f64) -> f64 { let left = 1.0 - part(x); 1.0 - left * left * left }
+priv fn glide(x: f64) -> f64 { let p = part(x); p * p * (3.0 - 2.0 * p) }
+priv fn mix(from: f64, to: f64, x: f64) -> f64 { from + (to - from) * x }
+
+/// A line of text in the middle of the window, whose letters stand on `up`. VoiceOver does not hear it.
+fn stand_on(room: Obj, text: str, weight: str, size_: f64, tone: str, up: f64) -> Obj needs { Sys } {
+    let l = label(weight, tone)
+    Sys.set_font(l, font(weight, size_))
+    Sys.set_heard(Sys.cell(l), false)
+    place(l, Rect { at: Point { x: Sys.frame(room).size.w / 2.0, y: (up - Sys.below_letters(l)).round() }, size: Size { w: 0.0, h: 0.0 } }, MIDDLE)
+    Sys.add(room, l)
+    restate(l, text)
+    l
+}
+
+/// Gives such a line other words, around the same middle.
+priv fn restate(l: Obj, text: str) needs { Sys } {
+    Sys.set_string(l, string(text))
+    let at = Sys.frame(l)
+    let size = size(l)
+    Sys.set_frame(l, Rect { at: Point { x: (at.at.x + (at.size.w - size.w) / 2.0).floor(), y: at.at.y }, size })
+}
+
+/// The line moves in the middle and lies flat at both ends.
+priv fn swell_at(x: f64) -> f64 { (-(x - 0.5) * (x - 0.5) / 0.1152).exp() }
+
+/// A picture of a view that lies in the window.
+priv fn picture_of(view: Obj) -> Obj needs { Sys } {
+    let whole = Sys.bounds(layer(view))
+    let bits = Sys.bits(view, whole)
+    Sys.draw_into(view, whole, bits)
+    Sys.plain_image(bits)
+}
+
+/// A layer in another one, without a view.
+priv fn layer_in(room: Obj, move at: Rect) -> Obj needs { Sys } {
+    let l = Sys.autorelease(Sys.new(Sys.layer_class()))
+    Sys.set_layer_frame(l, at)
+    Sys.add_layer(room, l)
+    l
+}
+
+/// The ten figures and the sign, side by side in one picture, each in a cell of this size. `wide` is how much room each takes in a number, and `below` how
+/// far under the letters the picture goes.
+struct Figures { picture: Obj, cell: Size, wide: Vec<f64>, below: f64, size: f64 }
+
+/// A number, which `all` moves, and the layers for its figures and the sign.
+struct Number { figures: Figures, all: Obj, places: Vec<Obj> }
+/// The largest that there is room for.
+priv const MOST_FIGURES: u64 = 4
+
+fn Figures.open(room: Obj, p: Plan) -> Figures needs { Sys } {
+    let large = LARGEST * p.scale
+    let cell = Size { w: (large * 0.8).ceil(), h: (large * 1.3).ceil() }
+    let below = (large * 0.3).ceil()
+    let strip = Sys.autorelease(Sys.new(Sys.view_class()))
+    Sys.set_frame(strip, Rect { at: Point {}, size: Size { w: 11.0 * cell.w, h: cell.h } })
+    Sys.add(room, strip)
+    let wide: Vec<f64> = []
+    for i in 0..11 {
+        let size_ = if i < 10 { large } else { large * TIMES_SIZE }
+        let l = label("ExtraBold", INK)
+        // Here each figure is as wide as it is by itself, unlike everywhere else.
+        Sys.set_font(l, Sys.font(Sys.font_class(), string(if i < 10 { "PretendardVariable-ExtraBold" } else { "PretendardVariable-Bold" }), size_) ?? Sys.system_font(Sys.font_class(), size_))
+        Sys.set_string(l, string(if i < 10 { "$i" } else { "×" }))
+        let size = size(l)
+        place(l, Rect { at: Point { x: i.to_f64() * cell.w, y: below - Sys.below_letters(l) }, size }, 0)
+        Sys.add(strip, l)
+        wide.push(size.w - 2.0 * PADDING)
+    }
+    let picture = picture_of(strip)
+    Sys.remove(strip)
+    Figures { picture, cell, wide, below, size: large }
+}
+
+/// A number that stands on its line, and is nothing yet.
+fn Figures.number(move f: Figures, cover: Obj, p: Plan) -> Number needs { Sys } {
+    let room = veil(CLEAR, Rect { at: Point {}, size: p.all }, MIDDLE)
+    Sys.add(cover, room)
+    // It grows around the middle of the line it stands on.
+    let all = layer_in(layer(room), Rect { at: Point { x: p.all.w / 2.0, y: p.up(NUMBER_AT) }, size: Size { w: 0.0, h: 0.0 } })
+    let places: Vec<Obj> = []
+    for _ in 0..=MOST_FIGURES {
+        let l = layer_in(all, Rect { at: Point { y: -f.below }, size: f.cell })
+        Sys.set_contents(l, f.picture)
+        // Smaller than it was made it stays smooth.
+        Sys.set_value(l, string("trilinear"), string("minificationFilter"))
+        Sys.set_part(l, Rect { at: Point {}, size: Size { w: 1.0 / 11.0, h: 1.0 } })
+        places.push(l)
+    }
+    Number { figures: f, all, places }
+}
+
+/// Lets it be another number at each moment until `until`.
+fn Number.run(n: Number, until: f64, mut score: Score, count: |f64| -> u64) needs { Sys } {
+    let f = n.figures
+    for i in 0..n.places.len() {
+        let l = n.places[i]
+        score.play(l, "contentsRect.origin.x", until, true, |t| number(f.figure(count(t), i).0.to_f64() / 11.0))
+        score.play(l, "position.x", until, true, |t| number(f.figure(count(t), i).1 + f.cell.w / 2.0))
+        score.play(l, OPACITY, until, true, |t| number(if f.figure(count(t), i).0 > 10 { 0.0 } else { 1.0 }))
+    }
+}
+
+/// What stands at place `i` of a number, counted from the left: a figure, the sign as 10, or nothing as more than that. And where it begins, from the middle on.
+priv fn Figures.figure(f: Figures, n: u64, i: u64) -> (u64, f64) {
+    let text = "$n"
+    let digits = [text.byte(k).to_u64() - 48 for k in 0..text.len()]
+    let tight = TIGHT * f.size
+    let wide = f.wide[10] + 0.02 * f.size
+    for d in digits { wide += f.wide[d] + tight }
+    let x = -wide / 2.0
+    for k in 0..digits.len() {
+        if k == i { return (digits[k], x) }
+        x += f.wide[digits[k]] + tight
+    }
+    // The sign is always the last layer.
+    if i == MOST_FIGURES { (10, x + 0.02 * f.size) } else { (11, 0.0) }
+}
+
+/// The text of the clip as one column: a picture for each paragraph, and how far below the top it begins.
+struct Column { parts: Vec<(Obj, f64, Size)>, high: f64 }
+
+fn Column.open(room: Obj, p: Plan, text: [str]) -> Column needs { Sys } {
+    let words = style(font("Medium", POURED * p.scale), INK, RAISED * p.scale, .Other, POURED_LINE * p.scale)
+    let parts: Vec<(Obj, f64, Size)> = []
+    let high: f64 = 0.0
+    for paragraph in text {
+        let l = Sys.long_label(Sys.field_class(), string(""))
+        Sys.set_styled(l, Sys.autorelease(Sys.init_styled(Sys.alloc(Sys.styled_class()), string(paragraph), words)))
+        let size = Sys.fit(l, Size { w: POURED_WIDTH * p.scale, h: HUGE })
+        Sys.set_frame(l, Rect { at: Point {}, size })
+        Sys.add(room, l)
+        parts.push((picture_of(l), high, size))
+        Sys.remove(l)
+        high += size.h + POURED_LINE * p.scale
+    }
+    Column { parts, high }
+}
+
+/// Puts it into the window so many times, one below the other, over the line. Returns what holds it, and its columns: together they are as
+/// dark as one, and apart the trail of one that moves.
+fn Column.lay(c: Column, cover: Obj, p: Plan, times: u64) -> (Obj, Vec<Obj>) needs { Sys } {
+    let edge = p.up(LINE_AT) + POURS_ABOVE * p.scale
+    let whole = Rect { at: Point { y: edge }, size: Size { w: p.all.w, h: p.all.h - edge } }
+    let room = veil(CLEAR, whole, 0)
+    Sys.set_clips(layer(room), true)
+    let left = ((p.all.w - POURED_WIDTH * p.scale) / 2.0).floor()
+    let columns: Vec<Obj> = []
+    for _ in 0..TRAIL_PARTS {
+        let column = layer_in(layer(room), Rect { at: Point { x: left, y: p.newest() }, size: Size { w: 0.0, h: 0.0 } })
+        Sys.set_number(column, number(0.29), string(OPACITY))
+        for time in 0..times { for (picture, top, size) in c.parts {
+            Sys.set_contents(layer_in(column, Rect { at: Point { y: -(time.to_f64() * c.high + top + size.h) }, size }), picture)
+        } }
+        columns.push(column)
+    }
+    // The newest lines are the clearest, and behind the number there are none.
+    let lines = shroud(whole, [(0.0, 1.0), (0.3, 0.85), (1.0, 0.55)])
+    let middle = shroud(whole, [(0.2, 0.95), (0.55, 0.82), (1.0, 0.0)])
+    Sys.set_value(middle.1, string("radial"), string("type"))
+    let (x, y, far) = (0.5f64, (p.up(NUMBER_AT - 50.0) - edge) / whole.size.h, 360.0 * p.scale)
+    Sys.set_start(middle.1, Point { x, y })
+    Sys.set_end(middle.1, Point { x: x + far / p.all.w, y: y + far / whole.size.h })
+    // Under all that stands on the cover, also where it comes later.
+    for view in [middle.0, lines.0, room] { Sys.add_below(cover, view, BEHIND, .None) }
+    (room, columns)
+}
+/// Where a column is before anything of it has come.
+fn Plan.newest(p: Plan) -> f64 { (NEWEST - POURS_ABOVE) * p.scale }
+
+/// Paper that hides more or less of what lies under it, from the top to the bottom: how far along, and how much. And the layer that says so.
+priv fn shroud(whole: Rect, stops: [(f64, f64)]) -> (Obj, Obj) needs { Sys } {
+    let paper = veil(PAPER, whole, WIDTH + HEIGHT)
+    let mask = Sys.autorelease(Sys.new(Sys.gradient_class()))
+    Sys.set_layer_frame(mask, Rect { at: Point {}, size: whole.size })
+    let (colors, places): (Vec<Obj>, Vec<Obj>) = ([], [])
+    for (at, much) in stops { colors.push(Sys.plain_color(Sys.paler(color(BLACK), much))); places.push(number(at)) }
+    Sys.set_colors(mask, array(colors))
+    Sys.set_value(mask, array(places), string("locations"))
+    Sys.set_start(mask, Point { x: 0.0, y: 1.0 })
+    Sys.set_end(mask, Point { x: 0.0, y: 0.0 })
+    Sys.set_mask(layer(paper), .Some(mask))
+    (paper, mask)
+}

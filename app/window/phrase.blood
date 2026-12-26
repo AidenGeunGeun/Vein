@@ -1,0 +1,131 @@
+/// Words that a person looks for, and where they stand in a text whose letters are [[composed]]. Capitals do not matter, and in longer Korean
+/// words neither do spaces, which the model sets as it likes: 중간고사 finds 중간 고사.
+namespace window
+
+/// `form` is what was typed, in small letters, and `ahead` what that can still become, which counts only once the phrase is `wide`. `turn`
+/// tells apart what was looked for one after the other.
+pub struct Phrase { priv form: str, priv ahead: Vec<str> = [], priv wide: bool = false, priv turn: i64 = 0 }
+
+/// Nothing to look for is no phrase, and neither is a letter alone. `marked` is what a keyboard still puts together after `typed`.
+pub fn Phrase.of(typed: str, marked: str = "") -> Option<Phrase> needs { Sys } {
+    let done = std.text.lower(composed(typed))
+    let open = std.text.lower(composed(marked))
+    let ahead: Vec<str> = []
+    if !open.is_empty() {
+        let last = open.floor_char_boundary(open.len() - 1)
+        let c = std.text.decode_char(open, last).c
+        // On the way to 페이지 a Korean keyboard passes 펭 and 페잊, so such a syllable can still have any end. What other keyboards show
+        // is replaced.
+        if c >= 0xac00 && c < 0xd7a4 { ahead = ["$done${open[0..last]}${std.text.from_scalar(c - (c - 0xac00) % ENDS + i)}".trim() for i in 0..ENDS] }
+        else if done.trim().is_empty() { return .None }
+        else { ahead = [done.trim()] }
+    }
+    let form = "$done$open".trim()
+    if form.is_empty() { .None } else { .Some(Phrase { form, ahead }) }
+}
+/// How many ends a Korean syllable can have, with none.
+priv const ENDS: u32 = 28
+
+/// What to look for where no recording has the phrase itself, so that the list does not go empty between two letters.
+fn Phrase.wider(p: Phrase) -> Option<Phrase> { if p.wide || p.ahead.is_empty() { .None } else { .Some(Phrase { wide: true, ..p.clone() }) } }
+
+priv fn Phrase.forms(p: Phrase) -> Vec<str> { if p.wide { p.ahead.clone() } else { [p.form.clone()] } }
+
+/// Whether it makes no difference which of the two one looks for.
+fn same(a: Option<Phrase>, b: Option<Phrase>) -> bool {
+    if a is .Some(p) && b is .Some(q) { p.form == q.form && p.ahead == q.ahead } else { a is .None && b is .None }
+}
+
+pub fn Phrase.stands_in(p: Phrase, text: str) -> bool {
+    let small = std.text.lower(text)
+    next_place(small, p.forms(), 0) is .Some(_)
+}
+
+/// Every place in `text` where the phrase stands: its first byte, and the one after its last.
+pub fn Phrase.places(p: Phrase, text: str) -> Vec<(u64, u64)> {
+    let small = std.text.lower(text)
+    let forms = p.forms()
+    let found: Vec<(u64, u64)> = []
+    // As far as both have been read. Few letters take more or fewer bytes than their capitals, but some do.
+    let (at, read) = (0u64, 0u64)
+    loop {
+        let (from, to) = next_place(small, forms, read) ?? return found
+        let start = at + same_letters(text, at, small, read, from)
+        let end = start + same_letters(text, start, small, from, to)
+        found.push((start, end))
+        at = end
+        read = to
+    }
+}
+
+/// How many bytes of `text` from `at` on are the letters of `small` between two of its bytes.
+priv fn same_letters(text: str, at: u64, small: str, from: u64, to: u64) -> u64 {
+    let end = at
+    let read = from
+    while read < to {
+        read += std.text.decode_char(small, read).len
+        end += std.text.decode_char(text, end).len
+    }
+    end - at
+}
+
+/// The first place from `at` on where one of the forms stands, also with other spaces where they do not count. They differ in their last
+/// letter alone.
+priv fn next_place(small: str, forms: [str], at: u64) -> Option<(u64, u64)> {
+    let form = forms[0]
+    let (syllables, i) = (0u64, 0u64)
+    while i < form.len() {
+        let d = std.text.decode_char(form, i)
+        if is_hangul(d.c) { syllables += 1 }
+        i += d.len
+    }
+    if syllables < ENOUGH {
+        let next: Option<(u64, u64)> = .None
+        for f in forms {
+            let from = small.find_from(f, at) ?? continue
+            if next is .None || next is .Some((first, _)) && from < first { next = .Some((from, from + f.len())) }
+        }
+        return next
+    }
+    let first = std.text.decode_char(form, 0)
+    let shared = form[0..form.floor_char_boundary(form.len() - 1)]
+    let from = at
+    loop {
+        from = small.find_from(form[0..first.len], from) ?? return .None
+        if spaced_end(small, from, shared) is .Some(_) {
+            for f in forms {
+                if spaced_end(small, from, f) is .Some((to, same)) && (same || begins_word(small, from)) { return .Some((from, to)) }
+            }
+        }
+        from += first.len
+    }
+}
+/// Hangul syllables from which on spaces do not count. 고사 would be found in 하고 사실.
+priv const ENOUGH: u64 = 4
+
+priv fn is_hangul(c: u32) -> bool { c >= 0xac00 && c < 0xd7a4 }
+
+priv fn begins_word(text: str, at: u64) -> bool {
+    if at == 0 { return true }
+    let before = std.text.decode_char(text, text.floor_char_boundary(at - 1)).c
+    !is_hangul(before) && !(before >= 0x30 && before < 0x3a) && !(before >= 0x61 && before < 0x7b)
+}
+
+/// Where `form` ends in a text that has it from `at` on, and whether with the same spaces. Between Hangul letters the text may have spaces that
+/// the form lacks, or lack some that it has. With both at once, 있는데 이 would be found in 있는 데이터.
+priv fn spaced_end(text: str, at: u64, form: str) -> Option<(u64, bool)> {
+    let (t, f) = (at, 0u64)
+    let (more, fewer) = (false, false)
+    let hangul = false
+    while f < form.len() {
+        if t >= text.len() { return .None }
+        let (a, b) = (std.text.decode_char(text, t), std.text.decode_char(form, f))
+        if a.c == b.c { hangul = is_hangul(a.c) || hangul && a.c == BLANK; t += a.len; f += b.len; continue }
+        if !hangul { return .None }
+        if a.c == BLANK && is_hangul(b.c) && !fewer { more = true; t += a.len }
+        else if b.c == BLANK && is_hangul(a.c) && !more { fewer = true; f += b.len }
+        else { return .None }
+    }
+    .Some((t, !more && !fewer))
+}
+priv const BLANK: u32 = 0x20

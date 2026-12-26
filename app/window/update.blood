@@ -1,0 +1,215 @@
+/// A newer Vein. Sparkle looks for one, fetches it, and puts it in place as soon as this one has ended, however it ends. Vein never lets Sparkle
+/// end it: that would not wait for a recording. Only a released Vein has Sparkle, and names in its Info.plist where to look.
+namespace window
+
+/// What is known of a newer Vein. One that is `Ready` is in place after Vein ends. For one that `Asks`, macOS wants a password first, and Sparkle has
+/// a window for that.
+pub enum Newer { Unknown, Looking, Nothing, Found { version: str }, Fetching { version: str }, Ready { version: str }, Asks { version: str }, Failed { why: str } }
+
+priv const LOOKING: i64 = 1
+priv const NOTHING: i64 = 2
+priv const FOUND_ONE: i64 = 3
+priv const WAITS: i64 = 4
+priv const ASKS: i64 = 5
+priv const WENT_WRONG: i64 = 6
+priv const FETCHES: i64 = 7
+
+/// Tied to the app, where every thread finds them: Sparkle with the object that it calls, and what is known.
+priv const SPARKLE: std.ffi.CStr = c"veinSparkle"
+priv const NEWER: std.ffi.CStr = c"veinNewer"
+/// Whoever reads such an object has it for as long as they need it, whatever another thread puts in its place.
+priv const SHARED: u64 = 769
+
+priv fn note(kind: i64, words: Obj) needs { Sys } {
+    Sys.hold(app(), Sys.selector(NEWER), .Some(array([number(kind.to_f64()), words])), SHARED)
+    post(CHANGED)
+}
+
+/// Any thread may ask.
+pub fn newer() -> Newer needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let known = items(Sys.held(app(), Sys.selector(NEWER)) ?? return .Unknown)
+    let words = Sys.utf8(known[1]) ?? ""
+    match Sys.integer(known[0]) {
+        LOOKING => .Looking, NOTHING => .Nothing, FOUND_ONE => .Found { version: words }, FETCHES => .Fetching { version: words }, WAITS => .Ready { version: words }, ASKS => .Asks { version: words }, _ => .Failed { why: words }
+    }
+}
+
+priv fn sparkle() -> Option<Vec<Obj>> needs { Sys } { .Some(items(Sys.held(app(), Sys.selector(SPARKLE)) ?? return .None)) }
+
+/// Whether this Vein keeps itself up to date.
+pub fn updates() -> bool needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    sparkle() is .Some(_)
+}
+
+/// Lets Sparkle begin, where this Vein is one that was released.
+fn start_updates() needs { Sys } {
+    let own = Sys.main_bundle(Sys.bundle_class())
+    if Sys.about(own, string("SUFeedURL")) is .None { return }
+    if Sys.bundle(Sys.bundle_class(), Sys.joined(Sys.frameworks(own), string("/Sparkle.framework"))) is .Some(b) { let _ = Sys.load(b) }
+    let controller = Sys.class_named(c"SPUStandardUpdaterController") ?? return
+    let listener = Sys.autorelease(Sys.new(class_of(c"VeinUpdates", Sys.object_class(), [
+        (ORDER, Sys.order_code().raw(), c"v@:@")
+        (c"updater:mayPerformUpdateCheck:error:", Sys.may_look_code().raw(), c"B@:@q^@")
+        (c"updater:userDidMakeChoice:forUpdate:state:", Sys.has_chosen_code().raw(), c"v@:@q@@")
+        (c"updater:didFindValidUpdate:", Sys.found_one_code().raw(), c"v@:@@")
+        (c"updater:willDownloadUpdate:withRequest:", Sys.fetches_one_code().raw(), c"v@:@@@")
+        (c"updaterDidNotFindUpdate:", Sys.found_none_code().raw(), c"v@:@")
+        (c"updater:didAbortWithError:", Sys.gave_up_code().raw(), c"v@:@@")
+        (c"updater:willInstallUpdateOnQuit:immediateInstallationBlock:", Sys.is_ready_code().raw(), c"B@:@@@?")
+        (c"updater:shouldPostponeRelaunchForUpdate:untilInvokingBlock:", Sys.wants_to_change_code().raw(), c"B@:@@@?")
+        (c"supportsGentleScheduledUpdateReminders", Sys.yes_code().raw(), c"B@:")
+        (c"standardUserDriverShouldHandleShowingScheduledUpdate:andInImmediateFocus:", Sys.keeps_quiet_code().raw(), c"B@:@B")
+        (c"standardUserDriverWillHandleShowingUpdate:forUpdate:state:", Sys.asks_code().raw(), c"v@:B@@")
+    ])))
+    let made = Sys.autorelease(Sys.init_updater(Sys.alloc(controller), true, listener, listener))
+    // Without this it would tell which languages the person reads.
+    Sys.set_headers(Sys.updater(made), Sys.dictionary(Sys.dictionary_class(), array([string("en")]), array([string("Accept-Language")])))
+    Sys.hold(app(), Sys.selector(SPARKLE), .Some(array([made, listener])), SHARED)
+}
+
+/// What another thread wants of Sparkle, which works only on the main one.
+priv const ORDER: std.ffi.CStr = c"veinOrder:"
+priv const ONLY_LOOK: i64 = 1
+priv const FETCH: i64 = 2
+priv const STAY: i64 = 3
+priv const GO_ON: i64 = 4
+
+priv fn order(what: i64) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    if sparkle() is .Some(s) { Sys.perform_there(s[1], Sys.selector(ORDER), number(what.to_f64()), true) }
+}
+
+@c_fn("vein_order")
+fn carry_out_order(_this: Obj, _method: Selector, what: Obj) {
+    provide { Sys } {
+        let .Some(s) = sparkle() else { return }
+        let updater = Sys.updater(s[0])
+        match Sys.integer(what) {
+            STAY | GO_ON => { let on = Sys.integer(what) == GO_ON; Sys.look_daily(updater, on); Sys.fetch_too(updater, on) }
+            _ => {
+                // It is at it already, or Vein has only just begun.
+                if Sys.is_looking(updater) { return }
+                note(LOOKING, string(""))
+                // Whoever asks now wants to know, whatever the person skipped once.
+                Sys.unset(Sys.defaults(Sys.defaults_class()), string("SUSkippedVersion"))
+                if Sys.integer(what) == ONLY_LOOK { return Sys.look(updater) }
+                // Quietly, also for somebody who does not let it look by itself.
+                Sys.fetch_too(updater, true)
+                Sys.look_and_fetch(updater)
+            }
+        }
+    }
+}
+
+/// Sparkle is about to ask GitHub, which gives everybody a number for a year. It does not get that back.
+@c_fn("vein_may_look")
+fn may_look(_this: Obj, _method: Selector, updater: Obj, _what: i64, _why: u64) -> bool {
+    provide { Sys } {
+        forget_cookies()
+        // Whether it fetches this time is settled by now.
+        Sys.fetch_too(updater, looks_daily())
+    }
+    true
+}
+
+priv fn forget_cookies() needs { Sys } { Sys.forget_cookies(Sys.cookies(Sys.cookies_class()), Sys.from_now(Sys.date_class(), -HUGE * HUGE)) }
+
+/// Sparkle's window has a switch too, for fetching. Vein has one for all of it.
+@c_fn("vein_has_chosen")
+fn has_chosen(_this: Obj, _method: Selector, updater: Obj, _what: i64, _update: Obj, _state: Obj) {
+    provide { Sys } { Sys.look_daily(updater, Sys.fetches(updater)); notify() }
+}
+
+/// GitHub's number has come with the answer, and does not go back with the wish for the image either.
+@c_fn("vein_found_one")
+fn found_one(_this: Obj, _method: Selector, _updater: Obj, update: Obj) { provide { Sys } { forget_cookies(); note(FOUND_ONE, Sys.shown_version(update)) } }
+
+@c_fn("vein_fetches_one")
+fn fetches_one(_this: Obj, _method: Selector, _updater: Obj, update: Obj, _request: Obj) { provide { Sys } { note(FETCHES, Sys.shown_version(update)) } }
+
+@c_fn("vein_found_none")
+fn found_none(_this: Obj, _method: Selector, _updater: Obj) { provide { Sys } { note(NOTHING, string("")) } }
+
+/// Only somebody who asks hears of it.
+@c_fn("vein_gave_up")
+fn gave_up(_this: Obj, _method: Selector, _updater: Obj, why: Obj) {
+    provide { Sys } {
+        if Sys.code(why) == NOTHING_NEWER { return }
+        let said: Vec<str> = []
+        let next: Option<Obj> = .Some(why)
+        while next is .Some(error) {
+            // Sparkle says that with each of them.
+            said.push((Sys.utf8(Sys.words_of(error)) ?? "").replace(" Please try again later.", ""))
+            next = Sys.known(Sys.details(error), string("NSUnderlyingError"))
+        }
+        note(WENT_WRONG, string(std.text.join(said, " ")))
+    }
+}
+/// Sparkle calls that a failure.
+priv const NOTHING_NEWER: i64 = 1001
+
+/// Vein decides when it ends, and Sparkle waits for that.
+@c_fn("vein_is_ready")
+fn is_ready(_this: Obj, _method: Selector, _updater: Obj, update: Obj, _now: u64) -> bool {
+    provide { Sys } { note(WAITS, Sys.shown_version(update)) }
+    true
+}
+
+/// In Sparkle's own window the person has clicked to change Vein now. That goes the way of Vein's button.
+@c_fn("vein_wants_to_change")
+fn wants_to_change(_this: Obj, _method: Selector, _updater: Obj, update: Obj, _now: u64) -> bool {
+    provide { Sys } {
+        note(WAITS, Sys.shown_version(update))
+        if sparkle() is .Some(s) { let windows = Sys.sparkle_windows(s[0]); Sys.perform(windows, Sys.selector(c"dismissUpdateInstallation"), windows, 0.0) }
+        post(CHOSEN, Command.Update.number())
+    }
+    true
+}
+
+/// Sparkle would come with a window at a time of its own. Vein's button brings it.
+@c_fn("vein_keeps_quiet")
+fn keeps_quiet(_this: Obj, _method: Selector, _update: Obj, _in_front: bool) -> bool { false }
+
+@c_fn("vein_asks")
+fn asks(_this: Obj, _method: Selector, shows: bool, update: Obj, _state: Obj) { provide { Sys } { if !shows { note(ASKS, Sys.shown_version(update)) } } }
+
+/// Looks for a newer Vein now, and with `fetch` gets it ready. What comes of it is told by [[newer]].
+pub fn look_for_newer(fetch: bool) needs { Sys } { order(if fetch { FETCH } else { ONLY_LOOK }) }
+
+/// Opens Sparkle's window, which looks for a newer Vein and says what it finds, or goes on with the one that is known.
+pub fn Window.show_sparkle(_w: Window) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    if sparkle() is .Some(s) { Sys.look_and_show(s[0], .None) }
+}
+
+/// Whether Vein looks for a newer one once a day.
+pub fn looks_daily() -> bool needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    if Sys.known(Sys.defaults(Sys.defaults_class()), string("SUEnableAutomaticChecks")) is .Some(on) { Sys.is_yes(on) } else { true }
+}
+
+pub fn look_daily(on: bool) needs { Sys } { order(if on { GO_ON } else { STAY }); notify() }
+
+/// Asks the loop, from any thread, to let this Vein go for the newer one. `by_person`: they have clicked, and want it in front of them again.
+pub fn change(by_person: bool) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    post(GIVES_WAY, if by_person { 1 } else { 0 })
+}
+
+/// Whether anything of Vein is on the screen or in the Dock, also where other windows cover it.
+pub fn Window.in_sight(_w: Window) -> bool needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    Sys.hides(app()) || items(Sys.windows(app())).any { w => Sys.is_visible(w) || Sys.is_in_dock(w) }
+}
+
+/// Whether a recording has begun, or is about to.
+pub fn Window.is_hushed(w: Window) -> bool needs { Sys } { Sys.is_muted(w.player.voice) }

@@ -1,0 +1,183 @@
+/// A model folder: `index.json` names each tensor's place in `weights.bin`, which is mapped, never read into memory.
+/// The layout is cohere-metal's (`tools/export.py`, MIT). `tools/convert` writes it from Cohere's weights, and `tools/pack` puts
+/// the matrices into the order the kernels read.
+namespace model
+
+/// How many tokens there are, and so how many scores the decoder gives.
+pub const VOCABULARY: u64 = 16384
+/// Tokens in every prompt.
+pub const PROMPT: u64 = 6
+
+/// How a matrix's numbers are stored. A quantized matrix carries the place of its scales, so it cannot be read without.
+@derive(Copy, Eq, Show)
+pub enum Storage {
+    F32
+    F16
+    /// Signed bytes, each times the fp32 scale of its row. `scales`: byte offset of `[rows]` fp32.
+    I8 { scales: u64 }
+    /// Codes 0 to 15 in groups of 32 columns: code times the group's scale, plus its offset. Each group is 16 bytes, byte
+    /// `i` holding column `i` low and column `i + 16` high. `groups`: byte offset of `[rows, cols / 32]` fp16 pairs
+    /// (scale, offset).
+    Q4 { groups: u64 }
+}
+
+/// A row-major matrix, `at` bytes into the weights.
+@derive(Copy, Eq, Show)
+pub struct Matrix { pub at: u64, pub rows: u64, pub cols: u64, pub storage: Storage }
+
+/// A matrix in the order that a kernel of ours reads it, to be stored as `name`. An fp16 matrix has no `scales`. When the order
+/// changes the name must too: then a folder packed before is refused, not misread.
+pub struct Packed {
+    pub name: str
+    pub kind: Kind
+    pub rows: u64
+    pub cols: u64
+    pub codes: Vec<u8>
+    pub scales: Vec<u8>
+}
+
+@derive(Eq, Show) pub struct Error { pub what: str }
+
+/// An open model. Linear, so that the mapping lives until [[Model.close]] however long the GPU reads it.
+pub linear struct Model { priv map: std.ReadMap, priv index: Index }
+
+/// What `index.json` says. `prompts` goes by language and mode, as in `ko verbatim`.
+priv struct Index { priv tensors: Map<str, Tensor>, priv prompts: Map<str, Vec<u32>>, priv end: u32 }
+
+/// One entry of `index.json`, checked to lie inside the weights.
+priv struct Tensor { priv at: u64, priv len: u64, priv shape: Vec<u64>, priv kind: Kind }
+
+/// How the numbers of a tensor are stored.
+@derive(Copy, Eq, Show) pub enum Kind { F32, F16, I8, Q4 }
+
+/// As `index.json` calls it.
+pub fn Kind.name(k: Kind) -> str { match k { .F32 => "f32", .F16 => "f16", .I8 => "i8", .Q4 => "q4" } }
+
+priv fn Kind.bits(k: Kind) -> u64 { match k { .F32 => 32, .F16 => 16, .I8 => 8, .Q4 => 4 } }
+
+pub fn Model.open(folder: str) -> Model needs { std.sys.Fs } fails { Error } {
+    let path = std.path.OsPath.from_str(std.path.join(folder, "weights.bin"))
+    let size = (std.sys.Fs.stat_follow_os(path) catch { std.sys.IoError { .. } => fail Error { what: "no weights.bin in $folder" } }).len
+    let index = read_index(folder, size)?
+    let map = std.sys.Fs.mmap_ro_os(path) catch { std.sys.IoError { .. } => fail Error { what: "cannot map weights.bin in $folder" } }
+    Model { map, index }
+}
+
+/// Unmaps the weights. Everything that reads them must have finished.
+pub fn Model.close(move m: Model) fails { std.os.Errno } {
+    let Model { map, .. } = m
+    std.ReadMap.close(move map)?
+}
+
+/// The mapped weights, to wrap in a GPU buffer; offsets in this module count from here.
+pub fn Model.weights(m: Model) -> [u8] { m.map.view_of() }
+
+/// Hands `take` every tensor as it is stored: its name, kind, shape and bytes.
+pub fn Model.each(m: Model, take: |str, Kind, [u64], [u8]| -> () fails E) fails E {
+    for name in m.index.tensors.keys_view() {
+        if m.index.tensors.get_view(name) is .Some(t) { take(name, t.kind, t.shape, m.weights()[t.at..t.at + t.len])? }
+    }
+}
+
+/// Whether the text keeps every word as spoken, or drops the fillers and false starts.
+@derive(Copy, Eq, Show, cli.Value) pub enum Mode { Verbatim, Clean }
+
+/// The tokens that ask the decoder for text in `language`.
+pub fn Model.prompt(m: Model, language: str, mode: Mode) -> Vec<u32> fails { Error } {
+    let name = match mode { .Verbatim => "verbatim", .Clean => "clean" }
+    let .Some(prompt) = m.index.prompts.get_view("$language $name") else { fail Error { what: "the model has no language $language" } }
+    prompt.to_owned()
+}
+
+/// The token that ends a text.
+pub fn Model.end(m: Model) -> u32 { m.index.end }
+
+priv fn read_index(folder: str, size: u64) -> Index needs { std.sys.Fs } fails { Error } {
+    let text = std.sys.Fs.read(std.path.join(folder, "index.json")) catch {
+        std.sys.IoError { .. } => fail Error { what: "no index.json in $folder" }
+    }
+    try {
+        let config = std.json.Cursor.new(text).field("config")?
+        let prompts: Map<str, Vec<u32>> = Map.new()
+        let languages = config.field("prompts")?
+        while languages.next_field()? is .Some(language) {
+            let spoken = std.text.from_utf8_slice(language.key_raw)?
+            let modes = language.value
+            while modes.next_field()? is .Some(mode) {
+                let name = "$spoken ${std.text.from_utf8_slice(mode.key_raw)?}"
+                let prompt = mode.value.decode<Vec<u32>>()?
+                if prompt.len() != PROMPT { fail Error { what: "the prompt for $name has ${prompt.len()} tokens, not $PROMPT" } }
+                for t in prompt { check_token(t)? }
+                prompts.insert(move name, prompt)
+            }
+        }
+        let tensors: Map<str, Tensor> = Map.new()
+        let entries = std.json.Cursor.new(text).field("tensors")?
+        while entries.next_field()? is .Some(entry) {
+            let name = std.text.from_utf8_slice(entry.key_raw)?
+            let shape: Vec<u64> = []
+            let dims = entry.value.field("shape")?
+            while dims.next_elem()? is .Some(dim) { shape.push(dim.as_u64()?) }
+            let kind: Kind = match entry.value.field("dtype")?.as_str()? {
+                "f32" => .F32
+                "f16" => .F16
+                "i8" => .I8
+                "q4" => .Q4
+                other => fail Error { what: "$name has the unknown type $other" }
+            }
+            let count: u64 = 1
+            for n in shape { count = count.checked_mul(n)? }
+            let at = entry.value.field("offset")?.as_u64()?
+            let len = count.checked_mul(kind.bits())? / 8
+            if at % 4 != 0 || at.checked_add(len)? > size { fail Error { what: "$name lies outside weights.bin" } }
+            tensors.insert(move name, Tensor { at, len, shape, kind })
+        }
+        let end = config.field("eos")?.decode<u32>()?
+        check_token(end)?
+        Index { tensors, prompts, end }
+    } catch {
+        std.json.Bad { at, .. } => fail Error { what: "index.json is malformed at byte $at" }
+        std.Malformed { .. } | std.Overflow { .. } => fail Error { what: "index.json holds an impossible tensor or name" }
+        _ => ?
+    }
+}
+
+priv fn check_token(token: u32) fails { Error } {
+    if token.to_u64() >= VOCABULARY { fail Error { what: "index.json names the unknown token $token" } }
+}
+
+priv fn Model.tensor(m: Model, name: str, shape: [u64]) -> view Tensor from { m } fails { Error } {
+    let .Some(t) = m.index.tensors.get_view(name) else { fail Error { what: "the model has no $name" } }
+    if t.shape.view_of() != shape { fail Error { what: "$name is ${t.shape}, not ${shape.to_vec()}" } }
+    t
+}
+
+/// The byte offset of the tensor `name`, which must have this shape and be stored so.
+pub fn Model.place(m: Model, name: str, shape: [u64], kind: Kind) -> u64 fails { Error } {
+    let t = m.tensor(name, shape)?
+    if t.kind != kind { fail Error { what: "$name is ${t.kind}, not $kind" } }
+    t.at
+}
+
+/// The matrix `name`, which must have this shape.
+pub fn Model.matrix(m: Model, name: str, rows: u64, cols: u64) -> Matrix fails { Error } {
+    let t = m.tensor(name, [rows, cols])?
+    let storage: Storage = match t.kind {
+        .F32 => .F32
+        .F16 => .F16
+        .I8 => .I8 { scales: m.place("$name.s", [rows], .F32)? }
+        .Q4 => .Q4 { groups: m.place("$name.s", [rows, cols / 32, 2], .F16)? }
+    }
+    Matrix { at: t.at, rows, cols, storage }
+}
+
+/// The byte offset of an fp32 vector: a norm, a bias.
+pub fn Model.vector(m: Model, name: str, len: u64) -> u64 fails { Error } { m.place(name, [len], .F32)? }
+
+/// A copy of the fp32 tensor `name`, for tables the CPU works on.
+pub fn Model.floats(m: Model, name: str, shape: [u64]) -> Vec<f32> fails { Error } {
+    let at = m.place(name, shape, .F32)?
+    let count: u64 = 1
+    for n in shape { count *= n }
+    [std.f32.from_bits(std.bytes.load_u32_le(m.weights(), at + i * 4)) for i in 0..count]
+}

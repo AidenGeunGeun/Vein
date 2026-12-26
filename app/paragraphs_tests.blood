@@ -1,0 +1,51 @@
+namespace app
+
+/// Words that follow each other from a second on, two in a second.
+priv fn words(from: f64, text: str) -> Vec<Placed> {
+    let at = (from * 16000.0).to_u64()
+    let all: Vec<Placed> = []
+    for w in decoder.words(text) {
+        all.push(Placed { word: vein.Word { text: w.clone(), start: at, end: at + 8000 }, lost: .None })
+        at += 8000
+    }
+    all
+}
+
+priv fn mac(from: f64, text: str) -> Vec<Sentence> { sentences(.Some(.Mac), words(from, text)) }
+priv fn microphone(from: f64, text: str) -> Vec<Sentence> { sentences(.Some(.Microphone), words(from, text)) }
+
+/// The transcript of what both say, a line for each paragraph.
+priv fn written_down(said: Vec<Vec<Sentence>>, gaps: Vec<Span> = []) -> str {
+    let all: Vec<Sentence> = []
+    for side in said { for s in side { all.push(s.clone()) } }
+    std.text.join(["${p.at.seconds} ${p.words()}${if p.lost is .Some(lost) { "<${lost.until.seconds}" } else { "" }}" for p in paragraphs(move all, gaps)], "\n")
+}
+
+test "a remark into a lecture stands between two sentences of it, and cuts none" {
+    let lecture = mac(1.9, "The first sentence is a long one. The second ends here. And this is the third.")
+    assert written_down([lecture, microphone(3.2, "네 들립니다.")]) == "1 The first sentence is a long one.\n3 Mic: 네 들립니다.\n5 The second ends here. And this is the third."
+}
+
+test "question and answer keep their order also within a second" {
+    assert written_down([mac(10.05, "Ready?"), microphone(10.6, "Yes. When?"), mac(11.7, "Now.")]) == "10 Ready?\n10 Mic: Yes. When?\n11 Now."
+}
+
+test "a paragraph ends after a silence, and with the first sentence after half a minute" {
+    let minute = std.text.join(["one two three four five six seven eight nine ten." for _ in 0..12], " ")
+    let lines = written_down([mac(0.0, minute), mac(70.0, "Later.")])
+    assert [l.split(" ")[0].clone() for l in lines.lines()] == ["0", "30", "70"]
+    // Without a full stop a silence ends the sentence too, so that nobody waits for its end.
+    assert written_down([mac(0.0, "so I"), mac(4.0, "thought"), microphone(2.0, "Yes.")]) == "0 so I\n2 Mic: Yes.\n4 thought"
+}
+
+test "a full stop inside a word ends nothing, and Chinese and Japanese need no space after theirs" {
+    assert mac(0.0, "Open index.php or version 3.5 now. Then \"stop.\" Go").len() == 3
+    assert mac(0.0, "今日は始めます。前回の続きです。").len() == 2
+}
+
+test "what is missing has its place, and what the decoder cut off says until when" {
+    let cut = words(20.0, "and and and")
+    cut[2].lost = .Some(33 * audio.RATE + 1)
+    let gaps: Vec<Span> = [Span { from: Time { seconds: 5 }, until: Time { seconds: 9 }, side: .Some(.Microphone) }]
+    assert written_down([mac(1.0, "Before the gap."), mac(5.5, "After it."), sentences(.Some(.Microphone), cut)], gaps) == "1 Before the gap.\n5 <9\n5 After it.\n20 Mic: and and and<34"
+}

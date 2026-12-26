@@ -1,0 +1,144 @@
+/// What Vein can be asked. The window and the command ask in the same way, so whatever one can do, the other can too.
+namespace app
+
+/// What the options mean stands in [[PAGE]], where a test looks for each of them. Only `tune` has a help of its own.
+@derive(cli.Command, std.Json)
+@cli.Command(name: "vein")
+pub enum Request {
+    Transcribe {
+        /// Files, and recordings by their IDs.
+        @cli.Command(positional: true, value_name: "FILE|ID")
+        what: Vec<str>
+        title: Option<str>
+        language: Option<Language>
+        keep: bool
+        force: bool
+        @cli.Command(default: "50")
+        wait: u64
+    }
+    Wait {
+        @cli.Command(positional: true, value_name: "ID")
+        ids: Vec<str>
+        @cli.Command(default: "50")
+        wait: u64
+    }
+    Cancel {
+        @cli.Command(positional: true, value_name: "ID")
+        id: Option<str>
+    }
+    List {
+        @cli.Command(default: "20")
+        limit: u64
+    }
+    Search {
+        @cli.Command(positional: true, value_name: "WORDS")
+        words: Vec<str>
+        @cli.Command(default: "20")
+        limit: u64
+    }
+    Transcript {
+        @cli.Command(positional: true, value_name: "ID")
+        id: str
+        @cli.Command(default: "0:00:00")
+        from: Time
+        to: Option<Time>
+    }
+    Open {
+        @cli.Command(positional: true, value_name: "ID")
+        id: Option<str>
+        at: Option<Time>
+    }
+    Rename {
+        @cli.Command(positional: true, value_name: "ID")
+        id: str
+        @cli.Command(positional: true, value_name: "TITLE")
+        title: str
+    }
+    Delete {
+        @cli.Command(positional: true, value_name: "ID")
+        id: str
+    }
+    Record {
+        system: bool
+        mic: bool
+        title: Option<str>
+        language: Option<Language>
+        ask: bool
+    }
+    Source {
+        @cli.Command(positional: true, value_name: "ID")
+        id: str
+        system: bool
+        mic: bool
+        device: Option<str>
+        ask: bool
+    }
+    Stop {
+        @cli.Command(positional: true, value_name: "ID")
+        id: Option<str>
+    }
+    Status
+    Config {
+        /// Nothing, or `set`, a name and a value.
+        @cli.Command(positional: true, value_name: "set KEY VALUE")
+        change: Vec<str>
+    }
+    /// Find the fastest way for this Mac, and print how fast it is as a line for Vein's makers. Try other settings, and keep better ones.
+    Tune {
+        @cli.Command(positional: true, value_name: "STEP", help: "Compare settings with those in use (try), or put them to use (keep); without it, Vein tunes itself anew")
+        step: Option<Step>
+        @cli.Command(value_name: "COUNT", help: "Of the encoder's 48 layers, those on the Neural Engine, on average over the parts of a recording; 0 for the GPU alone")
+        layers: Option<u64>
+        @cli.Command(value_name: "SECONDS", help: "Shortest recording, up to 35 seconds, that is worth the Neural Engine; 36 for none")
+        neural_seconds: Option<u64>
+        @cli.Command(value_name: "COUNT", help: "Parts whose text the GPU writes side by side, up to 24")
+        slots: Option<u64>
+        @cli.Command(value_name: "COUNT", help: "Groups of 32 threads that share one multiply while it writes text: 1, 2, 4 or 8")
+        simdgroups: Option<u64>
+        @cli.Command(value_name: "COUNT", help: "Parts that the GPU encodes together when it works alone, up to 8")
+        batch: Option<u64>
+        @cli.Command(value_name: "KERNEL", help: "Kernel for the encoder on the GPU: simdgroups, or tensor32 or tensor64, which are made for M5 and later")
+        multiply: Option<encoder.Multiply>
+    }
+    Update {
+        check: bool
+        /// The command has asked before, and wants to know how that goes.
+        @cli.Command(hidden: true)
+        again: bool
+    }
+    Quit
+}
+
+@derive(Copy, Eq, cli.Value, std.Json) pub enum Step { Try, Keep }
+
+/// What a recording hears where these options are given. Without any it is what the Mac plays.
+priv fn source_of(system: bool, mic: bool) -> record.Source { if !mic { .Mac } else if system { .Both } else { .Microphone } }
+/// The options for it.
+fn options(source: record.Source) -> str { match source { .Mac => "--system", .Microphone => "--mic", .Both => "--system --mic" } }
+
+/// The language spoken in a recording, by the name the model has for it. `auto` lets the model hear which one it is.
+@derive(Eq, std.Json) pub struct Language { pub code: str }
+
+/// Each language that the model knows, and what it calls itself.
+const LANGUAGES: [(str, str); 15] = [
+    ("auto", "Auto"), ("ko", "한국어"), ("en", "English"), ("ja", "日本語"), ("zh", "中文"), ("ar", "العربية"), ("de", "Deutsch"), ("el", "Ελληνικά")
+    ("es", "Español"), ("fr", "Français"), ("it", "Italiano"), ("nl", "Nederlands"), ("pl", "Polski"), ("pt", "Português"), ("vi", "Tiếng Việt")
+]
+
+/// What is spoken where nobody says anything else.
+fn chosen_language() -> Language needs { window.Sys } { Language { code: window.language() } }
+
+/// The language that somebody named for a recording, or else the model hears which one it is.
+fn Job.spoken(j: Job) -> Language { j.language.clone() ?? Language { code: "auto" } }
+
+fn codes() -> Vec<str> { [code.clone() for (code, _) in LANGUAGES] }
+
+impl cli.Value for Language {
+    fn kind() -> cli.Kind { .One }
+    fn choices() -> Vec<str> { codes() }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
+        let code = texts[texts.len() - 1].clone()
+        if !codes().contains(code) { fail cli.ValueError { text: code, expected: "must be one of ${std.text.join(codes(), ", ")}" } }
+        Language { code }
+    }
+}

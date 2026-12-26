@@ -1,0 +1,145 @@
+/// How Vein gives way to a newer one. Sparkle has that ready, and puts it in place as soon as this one has ended.
+namespace app
+
+/// What the Info.plist of the Vein that lies here says now, "" where it says nothing.
+priv fn about(name: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(std.path.join(bundle()?, "Contents/Info.plist"))? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return "" }
+    let key = "<key>$name</key>"
+    let rest = text[(text.find(key) ?? return "") + key.len()..text.len()].trim()
+    let (start, end) = ("<string>", rest.find("</string>") ?? return "")
+    if rest.starts_with(start) { rest[start.len()..end].clone() } else { "" }
+}
+
+/// The version that people see.
+fn version() -> str needs { std.sys.Process, std.sys.Fs } { about("CFBundleShortVersionString") }
+/// No two released ones have the same.
+fn build() -> str needs { std.sys.Process, std.sys.Fs } { about("CFBundleVersion") }
+
+@derive(std.Json) priv struct Versions { priv version: str, priv newer: Option<str>, @std.Json(omit_empty) priv next: str }
+fn versions(newer: Option<str>) -> Answer needs { std.sys.Process, std.sys.Fs } {
+    .Text { text: std.json.encode(Versions { version: version(), newer: newer.clone(), next: if newer is .Some(_) { "vein update" } else { "" } }) }
+}
+
+/// The version of a newer Vein, as far as this one knows of any.
+fn newer_version() -> Option<str> needs { window.Sys } {
+    match window.newer() { .Found { version } | .Fetching { version } | .Ready { version } | .Asks { version } => .Some(version), _ => .None }
+}
+
+fn never_updates() -> Problem {
+    Problem { code: "built_here", message: "This Vein was built from its source, and only a released one updates itself. Build a newer one from $SOURCE, or put the released one in its place.", next: "" }
+}
+priv const SOURCE: str = "https://github.com/AidenGeunGeun/Vein"
+
+/// Fails while somebody's work goes on.
+fn may_end(progress: schedule.Progress) needs { Desk, Readiness, record.Recorder, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, Problem } {
+    for r in recordings(progress)? {
+        if r.state is .Recording { fail in_the_way(r) }
+        if r.unfinished() { fail Problem { code: "busy", message: "Vein goes on, because recordings are waiting or being transcribed. Wait for them, or cancel each.", next: "vein wait" } }
+    }
+}
+
+/// The same, where nobody asks for the reason.
+fn is_free(progress: schedule.Progress) -> bool needs { Desk, Readiness, record.Recorder, std.sys.Env, std.sys.Fs } {
+    try { may_end(progress)?; true } catch { std.sys.IoError { .. } | Problem { .. } => false }
+}
+
+/// Brings Vein on by a step to a newer one, and says what still has to come.
+fn update(progress: schedule.Progress, again: bool) -> Answer
+    needs { Desk, Readiness, record.Recorder, window.Sys, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Problem }
+{
+    if !window.updates() { fail never_updates() }
+    match window.newer() {
+        .Ready { version } => {
+            may_end(progress)?
+            window.change(false)
+            let note = "Vein changes to $version."
+            .Later { note, give_up: .Some(Problem { code: NOT_UPDATED, message: "Vein $version did not take the place of this one.", next: "vein update" }) }
+        }
+        .Asks { version } => fail Problem {
+            code: "password_needed", message: "Vein $version is there, and macOS wants the password of an administrator to put it in place.", next: ""
+            tell_person: "Click Update at the top of Vein's window, and enter the password of an administrator."
+        }
+        .Fetching { version } => still("Vein fetches $version.")
+        newer => look(newer, again, true)?
+    }
+}
+
+/// Whether there is a newer Vein. This one stays.
+fn check_for_update(again: bool) -> Answer needs { window.Sys, std.sys.Process, std.sys.Fs } fails { Problem } {
+    if !window.updates() { fail never_updates() }
+    match window.newer() {
+        .Fetching { version } | .Ready { version } | .Asks { version } => versions(.Some(version.clone()))
+        .Found { version } if again => versions(.Some(version.clone()))
+        newer => look(newer, again, false)?
+    }
+}
+
+/// Looks on GitHub. Whoever asks `again` has begun that, and hears what came of it.
+priv fn look(newer: window.Newer, again: bool, fetch: bool) -> Answer needs { window.Sys, std.sys.Process, std.sys.Fs } fails { Problem } {
+    match newer {
+        .Nothing if again => versions(.None)
+        .Failed { why } if again => fail Problem { code: NOT_UPDATED, message: "Vein stays as it is. $why", next: "vein update" }
+        _ => { window.look_for_newer(fetch); still("Vein asks GitHub for a newer version.") }
+    }
+}
+
+/// The code of the problem when an update fails.
+const NOT_UPDATED: str = "not_updated"
+
+priv fn still(note: str) -> Answer {
+    .Later { note: note.clone(), give_up: .Some(Problem { code: "not_yet", message: "$note That goes on.", next: "vein update" }) }
+}
+
+/// Ends Vein for the newer one, unless somebody's work goes on or begins. The loop of the window calls this and does not go on after it, so nothing
+/// begins any more: a recording needs its answer first, and a job the place at the desk.
+fn give_way(mut w: window.Window, progress: schedule.Progress, by_person: bool) needs { Desk, Readiness, record.Recorder, window.Sys, Machine } {
+    if !Desk.try_enter() { return }
+    if w.is_hushed() || !is_free(progress) { Desk.leave(); return }
+    let _ = w.keep_place(true)
+    if by_person || w.in_sight() { send_opener(by_person) ?? () }
+    leave(progress)
+}
+
+/// Lets Vein change once nobody has seen it or asked it for anything for a minute. Returns after how many seconds to look again.
+fn change_unseen(mut w: window.Window, progress: schedule.Progress) -> f64 needs { Desk, Readiness, record.Recorder, window.Sys, Machine } {
+    if !(window.newer() is .Ready { .. }) { return AN_HOUR }
+    if w.in_sight() || occupation() is .Some(_) { note_need() }
+    if Desk.rested() >= A_MINUTE { give_way(mut w, progress, false); note_need() }
+    A_MINUTE - Desk.rested()
+}
+priv const A_MINUTE: f64 = 60.0
+
+/// Whoever has just started, seen or asked Vein may want something else.
+fn note_need() needs { Desk } { Desk.attend(true); Desk.attend(false) }
+
+/// What Vein tells the one that it sends ahead.
+const AFTER_UPDATE: str = "--after-update"
+priv const IN_FRONT: str = "in-front"
+
+/// Sends somebody who opens the newer Vein as soon as it is in place.
+priv fn send_opener(in_front: bool) needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command(std.sys.Process.self_path()?)
+    c.args = [AFTER_UPDATE.clone(), if in_front { IN_FRONT.clone() } else { "" }]
+    let sent = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+    // Only on Windows can this fail.
+    match (move sent).detach() { .Ok { .. } => {}, .Err { error } => { let std.sys.IoDetachError { child, .. } = move error; (move child).abort() } }
+}
+
+fn open_after_update(how: str) needs { Machine } {
+    for _ in 0..200 { if runs() ?? false { std.sys.Clock.sleep(std.time.millis(50)) } else { break } }
+    await_change()
+    // What the person types goes on to the app that they are using, unless they have clicked.
+    let behind: Vec<str> = if how == IN_FRONT { [] } else { ["-g"] }
+    open(bundle() ?? return, behind, []) ?? ()
+}
+
+/// Waits while Sparkle puts a newer Vein in place of one that has ended. launchd forgets that job before it is done, so this looks for the program.
+fn await_change() needs { Machine } {
+    if about("SUFeedURL").is_empty() { return }
+    let installer = "Autoupdate ${about("CFBundleIdentifier")} "
+    for _ in 0..300 {
+        // It fails where there is none.
+        let _ = output("/usr/bin/pgrep", ["-f", installer.clone()]) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}

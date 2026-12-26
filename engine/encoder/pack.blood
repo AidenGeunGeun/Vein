@@ -1,0 +1,104 @@
+namespace encoder
+
+/// Outputs in one tile of pack.metal.
+priv const TILE: u64 = 32
+
+/// The matrices of a layer beside those of the attention's queries, keys and values: rows, inputs, and for a paired one how
+/// many rows lie between a row and its partner (layout.h).
+priv const MATRICES: [(str, u64, u64, Option<u64>); 7] = [
+    ("ff1.gu", 2 * FEED, WIDTH, .Some(FEED)), ("ff1.down", WIDTH, FEED, .None), ("attn.o", WIDTH, WIDTH, .None)
+    ("conv.pw1", 2 * WIDTH, WIDTH, .Some(WIDTH)), ("conv.pw2", WIDTH, WIDTH, .None)
+    ("ff2.gu", 2 * FEED, WIDTH, .Some(FEED)), ("ff2.down", WIDTH, FEED, .None)
+]
+
+/// Hands `write` every matrix of `m` in the order the multiply reads it (pack.metal), named like `enc.0.ff1.gu.packed.w`. The
+/// engine needs no other copy of them. `weights` is the GPU's view of `m`.
+pub fn pack(gpu: metal.Gpu, m: model.Model, weights: metal.Buffer, write: |model.Packed| -> () fails E) needs { metal.Sys, std.Unsafe }
+    fails { metal.Error, model.Error, E }
+{
+    for (name, rows, cols) in [("sub.pw1", SUB_CHANNELS, SUB_CHANNELS), ("sub.pw2", SUB_CHANNELS, SUB_CHANNELS), ("sub.out", WIDTH, 16 * SUB_CHANNELS)] {
+        write(rearranged(gpu, m, weights, name, m.matrix("$name.w", rows, cols)?, .None)?)?
+    }
+    for i in 0..LAYERS {
+        for (name, rows, cols, partner) in MATRICES {
+            write(rearranged(gpu, m, weights, "enc.$i.$name", m.matrix("enc.$i.$name.w", rows, cols)?, partner)?)?
+        }
+        let qkv = m.matrix("enc.$i.attn.qkv.w", 3 * WIDTH, WIDTH)?
+        // The rotation of queries and keys takes values of a head in twos.
+        write(rearranged(gpu, m, weights, "enc.$i.attn.q", rows(qkv, 0, WIDTH), .Some(HEAD / 2))?)?
+        write(rearranged(gpu, m, weights, "enc.$i.attn.k", rows(qkv, WIDTH, 2 * WIDTH), .Some(HEAD / 2))?)?
+        write(rearranged(gpu, m, weights, "enc.$i.attn.v", rows(qkv, 2 * WIDTH, 3 * WIDTH), .None)?)?
+    }
+}
+
+/// The GPU's view of a model, with the encoder's matrices as `multiply` reads them. Everything else is where the model has it.
+@derive(Copy) pub struct Weights { pub buffer: metal.Buffer, priv multiply: Multiply }
+
+/// The mapped file itself, or for the tensor kernels a copy, after which nothing reads the file any more: so either way the
+/// model is in memory once. `m` must stay open until the owner of `gpu` has let go.
+pub fn Weights.open(gpu: metal.Gpu, m: model.Model, multiply: Multiply) -> Weights
+    needs { metal.Sys, std.Unsafe } fails { metal.Error, model.Error }
+{
+    let file = gpu.wrap(m.weights())?
+    if multiply == .Simdgroups { return Weights { buffer: file, multiply } }
+    let (copy, unpack) = (gpu.pipeline("encoder_copy", [])?, gpu.pipeline("encoder_unpack", [])?)
+    let packed: Vec<(model.Matrix, u64)> = []
+    for i in 0..LAYERS {
+        for (name, rows, cols, partner) in MATRICES {
+            packed.push((m.matrix("enc.$i.$name.packed.w", rows, cols)?, if partner is .Some(_) { 2 } else { 1 }))
+        }
+        for (name, halves) in [("q", 2u64), ("k", 2), ("v", 1)] { packed.push((m.matrix("enc.$i.attn.$name.packed.w", WIDTH, WIDTH)?, halves)) }
+    }
+    let buffer = gpu.buffer(file.len, .Private)?
+    let c = gpu.commands()
+    let e = c.encoder(.Serial)
+    e.set_buffer(0, file, 0)
+    e.set_buffer(1, buffer, 0)
+    e.set_pipeline(copy)
+    e.dispatch(metal.Size { w: file.len / 4096 }, metal.Size { w: 256 })
+    e.set_pipeline(unpack)
+    for (matrix, halves) in packed {
+        e.set_buffer(0, file, matrix.at)
+        e.set_buffer(1, buffer, matrix.at)
+        e.set_words(2, [matrix.cols.to_u32()])
+        e.set_words(3, [halves.to_u32()])
+        e.dispatch(metal.Size { w: matrix.cols / 8, h: matrix.rows / halves / TILE }, metal.Size { w: 32 })
+    }
+    e.end()
+    let _ = c.commit().wait()?
+    Weights { buffer, multiply }
+}
+
+/// Rows `from` up to `to` of a matrix.
+priv fn rows(m: model.Matrix, from: u64, to: u64) -> model.Matrix {
+    let (at, storage): (u64, model.Storage) = match m.storage {
+        .I8 { scales } => (from * m.cols, .I8 { scales: scales + from * 4 })
+        other => (from * m.cols * 2, other)
+    }
+    model.Matrix { at: m.at + at, rows: to - from, cols: m.cols, storage }
+}
+
+priv fn rearranged(gpu: metal.Gpu, m: model.Model, weights: metal.Buffer, name: str, matrix: model.Matrix, partner: Option<u64>) -> model.Packed
+    needs { metal.Sys, std.Unsafe } fails { metal.Error, model.Error }
+{
+    let (rows, cols) = (matrix.rows, matrix.cols)
+    let (kind, size, scales): (model.Kind, u64, Vec<u8>) = match matrix.storage {
+        .I8 { scales } => (.I8, rows * cols, m.weights()[scales..scales + rows * 4].to_vec())
+        .F16 => (.F16, rows * cols * 2, [])
+        _ => fail model.Error { what: "the encoder reads $name as int8 or fp16 only" }
+    }
+    let out = gpu.buffer(size, .Shared)?
+    defer out.release()
+    let halves: u64 = if partner is .Some(_) { 2 } else { 1 }
+    let kernel = gpu.pipeline("encoder_pack", [.Bool { index: 0, value: kind == .I8 }])?
+    let c = gpu.commands()
+    let e = c.encoder(.Concurrent)
+    e.set_pipeline(kernel)
+    e.set_buffer(0, weights, matrix.at)
+    e.set_buffer(1, out, 0)
+    e.set_words(2, [cols.to_u32(), halves.to_u32(), (partner ?? rows).to_u32()])
+    e.dispatch(metal.Size { w: cols / 8, h: rows / halves / TILE }, metal.Size { w: 32 })
+    e.end()
+    let _ = c.commit().wait()?
+    model.Packed { name: "$name.packed.w", kind, rows, cols, codes: out.bytes(0, size), scales }
+}

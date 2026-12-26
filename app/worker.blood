@@ -1,0 +1,267 @@
+/// The one task that has the engine. It loads the model with the first thing there is to do and keeps it loaded.
+namespace app
+
+/// Transcribes one recording after the other, as long as Vein runs. Where the engine itself fails, the recording it was at
+/// fails with it, and the next one gets an engine loaded anew.
+fn work(progress: schedule.Progress) needs { Desk, Readiness, record.Recorder, record.Sys, window.Sys, neural.Sys, metal.Sys, audio.Sys, Machine, std.Unsafe, std.tasks.Tasks } {
+    while Readiness.model() is .Missing { .. } { std.sys.Clock.sleep(std.time.millis(500)) }
+    while true {
+        let work = next_work(progress)
+        try { do_all(progress, mut work)? } catch {
+            neural.Error { what } | metal.Error { what } | audio.Error { what } | model.Error { what } => give_up(work, what)
+            std.sys.IoError { kind, path } => give_up(work, "$path: ${kind.message()}")
+            std.os.Errno { code } => give_up(work, "macOS error $code")
+        }
+    }
+}
+
+/// Waits for the next thing to do, and leaves a try behind that counts if Vein ends suddenly.
+priv fn next_work(progress: schedule.Progress) -> Work needs { Desk, Readiness, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let work = Desk.next(progress)
+    match work {
+        .Recording { job } => {
+            Desk.enter()
+            defer Desk.leave()
+            // Taken back already, and noted so.
+            if !progress.stop.load(.Relaxed) { write_down(Job { tries: job.tries + 1, ..job.clone() }) ?? () }
+        }
+        .Alone | .Tuning => count_try()
+        .Racing { .. } => {}
+    }
+    work
+}
+
+/// Takes back the try at a job that has not ended suddenly, and notes how it ended. Returns what stays of it on the desk.
+priv fn note_end(job: Job, left: Option<Stage>) -> Option<Stage> needs { std.sys.Env, std.sys.Fs } {
+    let stage = left ?? return .None
+    if stage is .Saved { return if save(job) { .Some(.Saved) } else { .None } }
+    // One that is done has no folder any more.
+    if std.sys.Fs.exists(folder(job.id)) ?? false { write_down(Job { stage: stage.clone(), ..job.clone() }) ?? () }
+    left.clone()
+}
+
+/// Ends Vein because somebody asked for it. What it was doing does not count as a try.
+fn leave(progress: schedule.Progress) needs { Desk, Readiness, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    // The engine can take seconds to stop at one that was given up.
+    for j in Desk.jobs() { if j.stage is .Running { let _ = note_end(j, .Some(if progress.stop.load(.Relaxed) { .Saved } else { .Waiting })) } }
+    forget_tries()
+    std.sys.Process.exit(0)
+}
+
+priv fn end_job(job: Job, left: Option<Stage>) needs { Desk, std.sys.Env, std.sys.Fs } {
+    Desk.end(note_end(job, left))
+}
+
+priv fn give_up(work: Work, what: str) needs { Desk, Readiness, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match work {
+        .Recording { job } => end_job(job, .Some(.Failed { problem: engine_stopped(what, "vein transcribe ${job.id}") }))
+        .Alone | .Tuning => { count_failure(what); take_back_try(); Desk.end_tuning(true) }
+        .Racing { .. } => Desk.end_race(.Some(engine_stopped(what, "vein tune --help").answer()))
+    }
+}
+
+/// Starts with `work`, and leaves in it what came last.
+priv fn do_all(progress: schedule.Progress, mut work: Work)
+    needs { Desk, Readiness, record.Recorder, record.Sys, window.Sys, neural.Sys, metal.Sys, audio.Sys, Machine, std.Unsafe, std.tasks.Tasks }
+    fails { neural.Error, metal.Error, audio.Error, model.Error, std.sys.IoError, std.os.Errno }
+{
+    let pool = metal.Pool.open()
+    defer metal.Pool.close(move pool)
+    let gpu = metal.Gpu.open(kernels()?)?
+    let folder = std.path.join(support(), "model")
+    let m = model.Model.open(folder)?
+    defer model.Model.close(move m)?
+    while true {
+        match work {
+            .Recording { .. } => transcribe_all(progress, gpu, m, folder, mut work)?
+            .Alone | .Tuning => { tune(progress, gpu, m, folder, work)?; work = next_work(progress) }
+            .Racing { race } => { hold(race, progress, gpu, m, folder)?; work = next_work(progress) }
+        }
+    }
+}
+
+/// Keeps an engine loaded as long as recordings come, and leaves in `work` what came instead: that needs engines of its own.
+priv fn transcribe_all(progress: schedule.Progress, device: metal.Gpu, m: model.Model, folder: str, mut work: Work)
+    needs { Desk, Readiness, record.Recorder, record.Sys, window.Sys, neural.Sys, metal.Sys, audio.Sys, Machine, std.Unsafe, std.tasks.Tasks }
+    fails { neural.Error, metal.Error, audio.Error, model.Error }
+{
+    // While no window of Vein is seen, macOS would leave it only the slow cores.
+    let activity = record.Activity.begin("transcribing")
+    defer activity.end()
+    let settings = settings()
+    let engine = vein.Engine.load(device, m, folder, settings.multiply)?
+    defer vein.Engine.close(move engine)
+    Readiness.set_model(.Here)
+    window.notify()
+    let used = std.sync.Channel.new<()>(1)
+    defer std.sync.Channel.release(move used)
+    let memory = engine.memory
+    let roomy = Mac.this().memory >= ROOMY
+    scope {
+        let ready = fork { vein.keep_ready(memory, used) }
+        defer std.tasks.Task.join_ok(move ready)
+        defer std.sync.Channel.close(used)
+        while work is .Recording { job } {
+            if roomy { let _ = used.try_send(()) }
+            let encoder: Option<neural.Encoder> = if settings.layers > 0 { neural_encoder() } else { .None }
+            let named = Job { language: .Some(job.language.clone() ?? chosen_language()), ..job.clone() }
+            end_job(job, transcribe(progress, mut engine, m, settings, encoder, named)?)
+            if roomy { let _ = used.try_send(()) }
+            activity.end()
+            work = next_work(progress)
+            activity = record.Activity.begin("transcribing")
+        }
+    }
+}
+
+/// With less memory than this, the model's is left to other apps between two recordings.
+priv const ROOMY: u64 = 16 << 30
+
+/// The encoder for the Neural Engine, if it is soon there. With it an hour takes a third of the time, so it is worth the half second in
+/// which it opens. Where macOS has to compile it first, the GPU soon begins alone.
+priv fn neural_encoder() -> Option<neural.Encoder> needs { Readiness, std.sys.Clock } {
+    Readiness.need_encoder()
+    for _ in 0..20 {
+        match Readiness.neural() {
+            .Open { encoder } => return .Some(encoder)
+            .Closed | .Opening { .. } => std.sys.Clock.sleep(std.time.millis(100))
+            .Missing { .. } | .Unused => return .None
+        }
+    }
+    .None
+}
+
+/// Finds out what is fastest on this Mac, or only what the GPU does alone. A recording that comes ends that, and it begins anew afterwards.
+priv fn tune(progress: schedule.Progress, device: metal.Gpu, m: model.Model, folder: str, work: Work)
+    needs { Desk, Readiness, record.Sys, window.Sys, neural.Sys, metal.Sys, audio.Sys, Machine, std.Unsafe, std.tasks.Tasks } fails { neural.Error, metal.Error, audio.Error, model.Error }
+{
+    let activity = record.Activity.begin("tuning")
+    defer activity.end()
+    let encoder: Option<neural.Encoder> = if Readiness.neural() is .Open { encoder } { .Some(encoder) } else { .None }
+    // Without the clip nothing is wrong with the engine.
+    let clip = vein.Clip.open(m, folder) catch { audio.Error { what } | model.Error { what } => { give_up(work, what); return } }
+    // Settings that somebody kept stay so, with the cut that is now the best.
+    let start = match Readiness.tuned() {
+        .Not { by_hand: .Some(kept), .. } => kept
+        .Found { tuning, .. } => tuning.settings
+        _ => chips.Chip.this().start()
+    }
+    try {
+        let alone = Readiness.alone() ?? {
+            Readiness.try_anew()
+            vein.Alone.find(device, m, folder, chips.Chip.this().multiplies(), start, clip, progress, { news => note_news(news, progress) })?
+        }
+        Readiness.set_alone(.Some(alone.clone()))
+        if work is .Alone { take_back_try(); Desk.end_tuning(true); return }
+        let tuning = vein.Tuning.find(device, m, folder, alone, start, encoder, clip, progress, { news => note_news(news, progress) })?
+        keep(Readiness.tuned().with(move tuning, window.low_power()))
+        Readiness.set_alone(.None)
+        take_back_try()
+        Desk.end_tuning(true)
+    } catch {
+        vein.Stopped {} => { take_back_try(); Desk.end_tuning(false) }
+        _ => ?
+    }
+}
+
+/// Notes what a tuning tells, for the window.
+priv fn note_news(news: vein.News, progress: schedule.Progress) needs { Readiness, window.Sys } {
+    Readiness.tell(news, progress.encoded.load(.Relaxed))
+    window.notify()
+}
+
+/// Transcribes one recording into the library, and says how it ended otherwise.
+priv fn transcribe(progress: schedule.Progress, mut engine: vein.Engine, m: model.Model, settings: schedule.Settings, encoder: Option<neural.Encoder>, job: Job) -> Option<Stage>
+    needs { Desk, record.Recorder, window.Sys, neural.Sys, metal.Sys, audio.Sys, Machine, std.Unsafe, std.tasks.Tasks }
+    fails { neural.Error, metal.Error, model.Error }
+{
+    let again = "vein transcribe ${job.id}"
+    let clock = std.time.Timer.start()
+    try {
+        let (text, encoded) = scope {
+            // The sound for the library is made beside the text.
+            let encoding = fork { encode(job)? }
+            errdefer std.tasks.Task.cancel(move encoding)
+            let text = write_out(progress, mut engine, m, settings, encoder, job)?
+            (text, std.tasks.Task.join(move encoding))
+        }
+        // The engine does not look when there is only silence, nor while the sound takes longer than the text.
+        if progress.stop.load(.Relaxed) { fail vein.Stopped {} }
+        encoded?
+        Desk.note_time(job.id, clock.elapsed_ms().to_f64() / 1000.0)
+        store(job, text)?
+        .None
+    } catch {
+        vein.Stopped {} => .Some(.Saved)
+        std.sys.IoError { kind, path } => .Some(.Failed { problem: Problem.io(kind, path, again) })
+        Problem { code, message, next, tell_person } => .Some(.Failed { problem: Problem { code, message, next, tell_person } })
+        _ => ?
+    }
+}
+
+/// Makes the sound for the library out of what Vein recorded.
+priv fn encode(job: Job) needs { record.Recorder, std.sys.Env } fails { Problem } {
+    if job.recorded() { record.Recorder.encode(job.source) catch { why => fail Problem.recorder(why, "vein transcribe ${job.id}") } }
+}
+
+/// What a transcript is made of.
+struct Text { take: Take, length: Time, said: Vec<Paragraph> = [], heard: Heard, sides: Sides = .One }
+
+/// Writes down what is said in a recording.
+priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model.Model, settings: schedule.Settings, encoder: Option<neural.Encoder>, job: Job) -> Text
+    needs { window.Sys, record.Recorder, neural.Sys, metal.Sys, audio.Sys, Machine, std.Unsafe, std.tasks.Tasks }
+    fails { neural.Error, metal.Error, model.Error, vein.Stopped, std.sys.IoError, Problem }
+{
+    let pool = metal.Pool.open()
+    defer metal.Pool.close(move pool)
+    let prompt = m.prompt(job.spoken().code, .Clean)?
+    let take = take(job)?
+    let sides: Sides = if take.both { .Apart } else { .One }
+    let devices: Vec<Option<record.Device>> = if take.both { [.Some(.Mac), .Some(.Microphone)] } else { [.None] }
+    let audible = take.audible(job, devices)?
+    if take.both {
+        // It is over in a second, and has nothing to do with how far the recording is.
+        let aside = schedule.Progress.new()
+        if audible.doubled({ few => engine.hear(settings, encoder, few.samples, few.parts, prompt, aside)?.said })? {
+            sides = .Together
+            audible = take.audible(job, [.None])?
+        }
+    }
+    let length = Time.of(audible.end)
+    if audible.silent { return Text { said: paragraphs([], take.gaps), take, length, heard: .NoSound, sides } }
+    // What is heard again below is not counted.
+    progress.parts.store(audible.parts.len(), .Relaxed)
+    let said = engine.hear(settings, encoder, audible.samples, audible.parts, prompt, progress)?.said
+    let heard = Heard.of(said)
+    // Without the Neural Engine, which takes as long for one second as for a whole part.
+    said.append_move(likeliest(audible.wordless(said), [prompt.clone()], { parts, p => engine.hear(settings, .None, audible.samples, parts, p, progress)?.said })?)
+    if job.spoken().code == "auto" {
+        let languages = window.languages()
+        let prompts: Vec<Vec<u32>> = [prompt.clone()]
+        for l in languages { if codes().contains(l) { prompts.push(m.prompt(l, .Clean)?) } }
+        let better = likeliest(audible.foreign(said, languages), prompts, { parts, p => engine.hear(settings, .None, audible.samples, parts, p, progress)?.said })?
+        said = audible.replaced(said, better)
+    }
+    let all = audible.sentences(said)
+    if heard is .NoSpeech && !all.is_empty() { heard = .Speech }
+    let sentences: Vec<Sentence> = [own for s in all if s.own(all) is .Some(own)]
+    // One line over such a text says it, instead of a mark at every other part. Gaps, which have no text, keep theirs.
+    if heard is .Unknown { for s in mut sentences { s.lost = .None } }
+    Text { said: paragraphs(move sentences, take.gaps), take, length, heard, sides }
+}
+
+/// Puts the transcript into the library, and the sound too where the recording is our own. Only then the folder goes.
+fn store(job: Job, move text: Text) needs { window.Sys, Machine } fails { std.sys.IoError, Problem } {
+    let Text { take, length, said, heard, sides } = text
+    // Without a transcript nobody would find the copy, and the sound stays in the job's folder.
+    let copied = false
+    errdefer if copied { std.sys.Fs.remove(take.sound) ?? () }
+    if job.kept() {
+        let is_first = !entries()?.any({ e => e.about.id == job.id })
+        take.sound = put_sound(take.sound, job.id, job.date)?
+        copied = is_first
+    }
+    let about = About.of(job, take, length, said, heard, sides)
+    put(about, job.title, about.markdown(said))?
+    std.sys.Fs.remove_tree(folder(job.id)) ?? ()
+}

@@ -1,0 +1,13 @@
+diff --git a/src/transcribe-batch-util.h b/src/transcribe-batch-util.h
+index 7aeef25..b6106a6 100644
+--- a/src/transcribe-batch-util.h
++++ b/src/transcribe-batch-util.h
+@@ -94,7 +94,7 @@ template <typename Thread = std::thread, typename Fn> void run_on_threads(int n_
+ // CAVEAT: the affinity mask reflects taskset/cpuset but NOT a CFS bandwidth
+ // quota (`docker --cpus=N` without --cpuset) — that case still over-counts.
+ // A cap <= 0 disables the clamp (use all usable CPUs).
+-int default_n_threads(int cap = 8);
++int default_n_threads(int cap = 6);
+ 
+ // Resolve a CPU thread count and apply it to every CPU/BLAS backend in `sched`
+ // via ggml_backend_set_n_threads. `requested <= 0` means default_n_threads().

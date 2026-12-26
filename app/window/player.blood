@@ -1,0 +1,149 @@
+/// The sound of the recording one reads, played by macOS.
+namespace window
+
+/// Where the sound of a page lies, and how many seconds there are of it.
+@derive(Eq) pub struct Sound { pub path: str, pub seconds: u64 }
+
+/// Between the place that the person wants and the one that macOS plays.
+@derive(Copy) enum Jump { There, Wanted, Under { since: f64 } }
+
+/// `at` is where the person is, in seconds, and `plays` whether they want to hear it. The file is opened only then, because macOS may ask
+/// them about its folder. `end` is where nothing more comes, which is early in a file that breaks off. `speed` is one of [[SPEEDS]].
+/// `why` says that the sound cannot be heard. `id` is the recording that it belongs to.
+struct Player {
+    voice: Obj, id: str = "", sound: Option<Sound> = .None, at: f64 = 0.0, end: f64 = 0.0, plays: bool = false, speed: u64
+    jump: Jump = .There, why: str = ""
+}
+
+priv const SPEEDS: [(f64, str); 4] = [(1.0, "1×"), (1.25, "1.25×"), (1.5, "1.5×"), (2.0, "2×")]
+priv const SPEED: str = "Speed"
+
+fn Player.open() -> Player needs { Sys } {
+    let kept = Sys.real_in(Sys.defaults(Sys.defaults_class()), string(SPEED))
+    Player { voice: Sys.new(Sys.player_class()), speed: SPEEDS.find_index({ s => s.0 == kept }) ?? 0 }
+}
+
+fn Player.pace(p: Player) -> f64 { SPEEDS[p.speed].0 }
+
+/// Takes the sound of another page, so many seconds after its beginning.
+fn Player.take(mut p: Player, id: str, sound: Option<Sound>, at: f64) needs { Sys } {
+    p.close()
+    p.id = id.clone()
+    p.at = if sound is .Some(new) { std.num.clamp(at, 0.0, new.seconds.to_f64()) } else { 0.0 }
+    // Without a sound there is still a place in the text.
+    p.end = if sound is .Some(new) { new.seconds.to_f64() } else { HUGE }
+    p.sound = sound.clone()
+    p.why = ""
+    p.tell()
+}
+
+/// Ties to the voice what [[displayed]] asks for from another thread: the recording and the place in it.
+priv fn Player.tell(p: Player) needs { Sys } { keep(p.voice, [string(p.id), number(p.at)]) }
+
+priv fn Player.close(mut p: Player) needs { Sys } {
+    p.pause()
+    Sys.set_playing(p.voice, .None)
+    p.jump = .There
+}
+
+fn Player.pause(mut p: Player) needs { Sys } {
+    p.plays = false
+    Sys.pause(p.voice)
+}
+
+/// At the end it begins anew.
+fn Player.play(mut p: Player) needs { Sys, std.sys.Fs } {
+    let .Some(sound) = p.sound else { return }
+    p.plays = true
+    if p.at > p.end - 0.1 { p.go(0.0) }
+    if Sys.playing(p.voice) is .None {
+        p.why = ""
+        // As the engine opens it, so that a time in the text is here in the sound.
+        let options: Vec<(Obj, Obj)> = [(string("AVURLAssetPreferPreciseDurationAndTimingKey"), Sys.yes(Sys.number_class(), true))]
+        let kind = audio.kind(sound.path) ?? ""
+        if !kind.is_empty() { options.push((string("AVURLAssetOutOfBandMIMETypeKey"), string(kind))) }
+        let asset = Sys.autorelease(Sys.init_asset(Sys.alloc(Sys.asset_class()), Sys.url(Sys.url_class(), string(sound.path)), pairs(options)))
+        Sys.set_playing(p.voice, .Some(Sys.item_of(Sys.item_class(), asset)))
+        p.jump = .Wanted
+    } else if !(p.jump is .Wanted) { Sys.set_rate(p.voice, p.pace().to_f32()) }
+}
+
+/// Goes to a place, but not so near the end that nothing is left to hear.
+fn Player.go(mut p: Player, to: f64) needs { Sys } {
+    p.at = std.num.clamp(to, 0.0, std.num.max(p.end - 1.0, 0.0))
+    p.jump = .Wanted
+    p.tell()
+}
+
+/// The next speed, which is kept for every recording from now on.
+fn Player.faster(mut p: Player) needs { Sys } {
+    p.speed = (p.speed + 1) % SPEEDS.len()
+    Sys.set_real_in(Sys.defaults(Sys.defaults_class()), p.pace(), string(SPEED))
+    if p.plays && !(p.jump is .Wanted) { Sys.set_rate(p.voice, p.pace().to_f32()) }
+}
+
+/// Asks macOS how far it is. Returns whether there will be more to ask.
+fn Player.follow(mut p: Player) -> bool needs { Sys } {
+    let .Some(item) = Sys.playing(p.voice) else { return false }
+    let status = Sys.status(item)
+    if status == FAILED { p.fail(); return false }
+    if status != READY { return true }
+    if p.jump is .Wanted {
+        let end = Sys.seconds(Sys.length_of(item))
+        if end < p.end { p.end = end; p.go(p.at) }
+        let exactly = Sys.moment_at(0.0, THOUSANDTHS)
+        Sys.seek(p.voice, Sys.moment_at(p.at, THOUSANDTHS), exactly, exactly)
+        if p.plays { Sys.set_rate(p.voice, p.pace().to_f32()) }
+        p.jump = .Under { since: Sys.time() }
+        return true
+    }
+    let at = Sys.seconds(Sys.moment(p.voice))
+    // On its way, macOS still tells the place it comes from.
+    let comes = match p.jump { .Under { since } => (at - p.at).abs() > 1.0 && Sys.time() - since < 2.0, _ => false }
+    if comes { return true }
+    p.jump = .There
+    p.at = at
+    p.tell()
+    // It stops by itself at the end, and [[hush]] stops it.
+    p.plays = p.plays && Sys.pace(p.voice) > 0.0
+    p.plays
+}
+priv const READY: i64 = 1
+priv const FAILED: i64 = 2
+priv const THOUSANDTHS: i32 = 1000
+
+priv fn Player.fail(mut p: Player) needs { Sys } {
+    let .Some(sound) = p.sound else { return }
+    let (files, path, w) = (Sys.files(Sys.files_class()), string(sound.path), WORDS)
+    p.why = if !Sys.is_there(files, path) { w.no_file } else if !Sys.is_readable(files, path) { w.not_allowed } else { w.not_started }
+    p.close()
+}
+
+/// Silences Vein before it returns, or lets it be heard again. From any thread. The sound is muted too, because a key that was pressed
+/// before the window knows of the recording can still start it.
+pub fn hush(on: bool) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    Sys.perform_there(Sys.delegate(app()), Sys.selector(HUSH), Sys.yes(Sys.number_class(), on), on)
+}
+priv const HUSH: std.ffi.CStr = c"veinHush:"
+
+@c_fn("vein_hush")
+fn hushed(this: Obj, _method: Selector, on: Obj) {
+    provide { Sys } {
+        let voice = parts(this).voice
+        Sys.set_muted(voice, Sys.is_yes(on))
+        if !Sys.is_yes(on) { return }
+        Sys.pause(voice)
+        if Sys.sound(Sys.sound_class(), string(HEART)) is .Some(heart) { let _ = Sys.stop(heart) }
+    }
+}
+
+/// Nobody could see what plays without the window. The loop hears of it too.
+@c_fn("vein_closes")
+fn closes(this: Obj, _method: Selector, _note: Obj) {
+    provide { Sys } {
+        Sys.pause(parts(this).voice)
+        post(CHANGED)
+    }
+}

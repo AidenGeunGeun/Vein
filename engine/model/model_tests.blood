@@ -1,0 +1,60 @@
+namespace model
+
+/// Opens a folder holding `tensors` as its index over 256 bytes of weights, byte `i` being `i`.
+priv fn open_with(dir: std.r#test.TempDir, tensors: str) -> Model
+    needs { std.sys.Fs } fails { Error, std.sys.IoError }
+{
+    let bytes: Vec<u8> = [i.to_u8() for i in 0u64..256]
+    std.sys.Fs.write(dir.join("weights.bin"), bytes)?
+    std.sys.write_text(dir.join("index.json"), "{\"config\": {\"eos\": 3, \"prompts\": {\"ko\": {\"clean\": [7, 5, 7, 5, 7, 5]}}}, \"tensors\": {$tensors}}")?
+    Model.open(dir.path())?
+}
+
+priv const TENSORS: str = """
+    "a": {"offset": 0, "shape": [2, 32], "dtype": "i8"}, "a.s": {"offset": 64, "shape": [2], "dtype": "f32"},
+    "b": {"offset": 72, "shape": [2, 32], "dtype": "q4"}, "b.s": {"offset": 104, "shape": [2, 1, 2], "dtype": "f16"},
+    "c": {"offset": 112, "shape": [2, 3], "dtype": "f16"}, "norm": {"offset": 124, "shape": [2], "dtype": "f32"}
+    """
+
+test "a matrix comes with the place of its scales" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein-model")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let m = open_with(dir, TENSORS)?
+        defer Model.close(move m)?
+        assert m.matrix("a", 2, 32)? == Matrix { at: 0, rows: 2, cols: 32, storage: .I8 { scales: 64 } }
+        assert m.matrix("b", 2, 32)? == Matrix { at: 72, rows: 2, cols: 32, storage: .Q4 { groups: 104 } }
+        assert m.matrix("c", 2, 3)?.storage == .F16
+        assert m.vector("norm", 2)? == 124
+        assert m.floats("norm", [2])?[0].to_bits() == 0x7f7e7d7c
+        assert m.weights()[200] == 200
+        assert m.prompt("ko", .Clean)? == [7, 5, 7, 5, 7, 5] && m.end() == 3
+    }
+}
+
+/// What a model without a usable matrix of that name is refused for.
+priv fn refusal(tensors: str, name: str) -> str
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.os.Errno }
+{
+    let dir = std.r#test.TempDir.with_prefix("vein-model")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    try {
+        let m = open_with(dir, tensors)?
+        defer Model.close(move m)?
+        let _ = m.matrix(name, 2, 32)?
+        "nothing"
+    } catch {
+        Error { what } => what
+        _ => ?
+    }
+}
+
+test "a bundle this engine cannot read is refused by name" {
+    provide { std.sys.Host } {
+        assert refusal(TENSORS, "absent")?.contains("absent")
+        assert refusal("\"short\": {\"offset\": 0, \"shape\": [2, 3], \"dtype\": \"f16\"}", "short")?.contains("short")
+        assert refusal("\"bare\": {\"offset\": 0, \"shape\": [2, 32], \"dtype\": \"i8\"}", "bare")?.contains("bare.s")
+        assert refusal("\"outside\": {\"offset\": 200, \"shape\": [2, 32], \"dtype\": \"i8\"}", "outside")?.contains("outside")
+        assert refusal("\"odd\": {\"offset\": 0, \"shape\": [2, 32], \"dtype\": \"q5\"}", "odd")?.contains("odd")
+    }
+}

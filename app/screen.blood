@@ -1,0 +1,310 @@
+/// Between the window and the rest: what it shows, and what the person asks for with it.
+namespace app
+
+/// Keeps the window up to date and passes on what it is asked for, as long as Vein runs.
+fn watch(mut w: window.Window, visible: bool, progress: schedule.Progress, requests: std.sync.Channel<Errand>, wanted: std.sync.Channel<Option<Wanted>>, levels: std.sync.Channel<(record.Device, f32)>, phrases: std.sync.Channel<window.Phrase>)
+    needs { Desk, Readiness, record.Recorder, record.Devices, window.Sys, audio.Sys, Machine }
+{
+    // The ID of what the person has just opened or recorded, until its row can be selected.
+    let opened = window.left_open()
+    let desired = Desired { source: source(w) }
+    let microphone = window.microphone()
+    record.Recorder.choose(microphone)
+    let scene = Scene.No
+    window.Window.list(mut w, [])
+    show(mut w, progress, mut opened) ?? ()
+    note_need()
+    let event: window.Event = if visible { .Reopened } else { .Changed }
+    while true {
+        if window.microphone() != microphone { microphone = window.microphone(); record.Recorder.choose(microphone) }
+        let (files, keep): (Vec<str>, bool) = ([], false)
+        match event {
+            .Changed => {}
+            .Reopened => { if must_ask() && !w.asks() { w.greet(said()) }; w.show() }
+            // Whoever asked for the window with a command has not brought the person to see it.
+            .Brought => { if must_ask() && !w.asks() { w.greet(said()) }; w.raise() }
+            .Dropped { files: dropped, passing } => { files = dropped; keep = passing }
+            .Opened { id } => opened = id
+            .Chosen { command, id } => match command {
+                .Open => files = window.choose_files()
+                .Rename => w.rename(id)
+                .Copy => for r in recordings(progress) ?? [] { if r.id == id { w.copy_text(page_of(r, 0), false) } }
+                .CopyTimes => for r in recordings(progress) ?? [] { if r.id == id { w.copy_text(page_of(r, 0), true) } }
+                .Reveal => reveal(id)
+                .Again { language } => {
+                    let (code, _) = LANGUAGES[language]
+                    let _ = requests.send(.Request { request: .Transcribe { what: [id], title: .None, language: .Some(Language { code: code.clone() }), keep: false, force: true, wait: 0 } })
+                }
+                .Transcribe => { let _ = requests.send(.Request { request: .Transcribe { what: [id], title: .None, language: .None, keep: false, force: true, wait: 0 } }) }
+                .TranscribeAll => {
+                    let saved = [r.id.clone() for r in recordings(progress) ?? [] if r.state is .Saved]
+                    let _ = requests.send(.Request { request: .Transcribe { what: saved, title: .None, language: .None, keep: false, force: true, wait: 0 } })
+                }
+                .StopTranscribing => { let _ = requests.send(.Request { request: .Cancel { id: .Some(id) } }) }
+                .Delete => { let _ = requests.send(.Delete { id, again: false }) }
+                .DeleteAgain => { let _ = requests.send(.Delete { id, again: true }) }
+                .PutBack => { let _ = requests.send(.PutBack { id }) }
+                .Record => if !w.asks() { record(w, mut desired, wanted) }
+                .Stop => if running() is .Some(r) && record.Recorder.stop(folder(r.id)) { opened = r.id.clone() }
+                .Turn { device, on } => turn(w, mut desired, device, on, wanted)
+                // After all that was asked for before, so that a file dropped a moment ago is still taken on. But macOS gives Vein
+                // little time when a session ends, and a request can wait for its question about a folder.
+                .Quit => if running() is .Some(_) { w.show() } else {
+                    let _ = requests.send(.Request { request: .Quit })
+                    std.sys.Clock.sleep(std.time.seconds(5))
+                    leave(progress)
+                }
+                // Whatever there is of it: what is found out now, what is known, or else it is found out.
+                .Speed => if w.asks() { w.show() } else if preparation() is .None && speed() is .Some(_) { play_show(mut w) } else {
+                    if preparation() is .None { tune_again() }
+                    scene = .Asked
+                    if !w.visible() { w.show() }
+                }
+                .TuneAgain => { tune_again(); w.end_stage(); scene = .Asked; w.show() }
+                .Allow { .. } => {}
+                .Settings => w.open_settings(set_up())
+                .Update => if window.newer() is .Ready { .. } { let _ = requests.send(.Update) } else { w.show_sparkle() }
+                .Speak { language } => { let (code, _) = LANGUAGES[language]; window.set_language(code) }
+            }
+            .Changes { by_person } => give_way(mut w, progress, by_person)
+            // At once, so that the old title does not come back for a moment.
+            .Renamed { id, title } => { let _ = carry_out(progress, .Rename { id, title }) }
+            .Sought { phrase } => { let _ = phrases.send(phrase); event = next(mut w, progress, mut desired, mut scene); continue }
+        }
+        if !files.is_empty() {
+            let _ = requests.send(.Request { request: .Transcribe { what: files, title: .None, language: .None, keep, force: false, wait: 0 } })
+        }
+        if w.sets() { w.set(set_up()) }
+        show(mut w, progress, mut opened) ?? ()
+        // There may be another recording that has it.
+        if w.sought() is .Some(phrase) { let _ = phrases.send(phrase) }
+        event = if w.visible() && must_ask() { ask_person(mut w, wanted, levels) } else {
+            if w.asks() && !must_ask() { desired = Desired { source: source(w) }; w.part() }
+            next(mut w, progress, mut desired, mut scene)
+        }
+    }
+}
+
+/// What stands in the window with the settings.
+priv fn set_up() -> window.Settings needs { Readiness, window.Sys, std.sys.Process } {
+    let speed: Option<(str, str)> = if speed() is .Some(s) { .Some(("${s.best().round().to_u64()}×", "An hour of speech in ${an_hour(s.best())}")) } else { .None }
+    window.Settings {
+        speed, prompt: introduction(bundle() ?? INSTALLED)
+        language: LANGUAGES.find_index({ l => l.0 == window.language() }) ?? 0
+        updates: if window.updates() { .Some(window.looks_daily()) } else { .None }
+    }
+}
+
+/// Whether the person has asked for the scene of getting ready, and whether that is on the stage.
+@derive(Copy) enum Scene { No, Asked, On }
+
+/// Waits for the next event. Meanwhile the line under a recording that is transcribed fills, the one above the foot moves with the sound that
+/// Vein records, and an empty window shows what Vein is getting ready.
+priv fn next(mut w: window.Window, progress: schedule.Progress, mut desired: Desired, mut scene: Scene) -> window.Event
+    needs { Desk, Readiness, record.Recorder, record.Devices, window.Sys, Machine }
+{
+    loop {
+        let wait = AN_HOUR
+        for j in Desk.jobs() { if j.stage is .Running {
+            let share = share(progress)
+            w.fill(j.id, share, reached(share, if j.length is .Some(l) { l.seconds } else { 0 }))
+            wait = A_MOMENT
+        } else if j.stage is .Waiting { w.reword(j.id, by_itself()) } }
+        if preparation() is .Some(_) { wait = A_MOMENT }
+        let state = record.Recorder.state()
+        let during: Option<(str, record.Source)> = if state is .Recording { folder, source, .. } { .Some((folder.clone(), source)) } else { .None }
+        // What macOS allows after the end must not begin or change another recording.
+        if during != desired.during { desired = Desired { source: desired.source, during } }
+        if state is .Recording { .. } {
+            w.hear(level(state.side(.Mac)), level(state.side(.Microphone)))
+            wait = if w.seen() { A_FRAME } else { A_MOMENT }
+        }
+        window.Window.tell(mut w, foot(desired, state, record.Recorder.microphones()))
+        if state is .Recording { .. } || !w.visible() && !w.is_live() { w.end_stage() }
+        if scene is .On && !w.is_live() || state is .Recording { .. } { scene = .No }
+        w.prepare(ready(w, !(scene is .No), progress), || clip())
+        if scene is .Asked { scene = .On }
+        if faster() && w.is_empty() && w.seen() && !w.on_stage() { play_show(mut w) }
+        if w.go_on() is .Some(seconds) { wait = std.num.min(wait, seconds) }
+        if desired.asked is .Some(Asked { device, begins }) {
+            match record.Recorder.permission(device) {
+                .NotAsked => wait = std.num.min(wait, A_MOMENT)
+                .Refused | .Forbidden => { desired.asked = .None; desired.wrong = not_allowed(device); continue }
+                // As if they clicked again.
+                .Allowed | .Unknown => return .Chosen { command: if begins { .Record } else { .Turn { device, on: true } }, id: "" }
+            }
+        }
+        wait = std.num.min(wait, change_unseen(mut w, progress))
+        if window.Window.next(mut w, wait) is .Some(event) { return event }
+    }
+}
+
+/// What the foot of the list shows.
+fn foot(desired: Desired, state: record.State, microphones: record.Microphones) -> window.Foot needs { Desk, Readiness, window.Sys } {
+    let there = microphones.used() is .Some(_)
+    let foot = window.Foot { mac: switch(.Mac, desired, state, true), microphone: switch(.Microphone, desired, state, there), microphones: microphones.clone(), note: if there && desired.wrong == window.WORDS.no_microphone { "" } else { desired.wrong.clone() }, faster: faster() }
+    if state is .Recording { seconds, first, second, .. } {
+        foot.clock = .Some(window.clock(seconds.to_u64()))
+        let trouble = trouble(first, second)
+        if !trouble.is_empty() { foot.note = trouble }
+    }
+    foot.coming = coming()
+    foot.update = window.newer() is .Ready { .. } | .Asks { .. } && !(state is .Recording { .. }) && !Desk.jobs().any({ j => j.unfinished() })
+    foot
+}
+
+/// In seconds.
+priv const AN_HOUR: f64 = 3600.0
+const A_MOMENT: f64 = 0.25
+const A_FRAME: f64 = 0.03
+
+/// What the window asks for, and who answers it takes their time. `again` is a deletion that was taken back before.
+enum Errand { Request { request: Request }, Delete { id: str, again: bool }, PutBack { id: str }, Update }
+
+/// Carries out what the window asks for on a task of its own, because macOS may ask the person about a folder first.
+fn handle_requests(progress: schedule.Progress, requests: std.sync.Channel<Errand>)
+    needs { Desk, Readiness, record.Recorder, window.Sys, audio.Sys, Machine }
+{
+    // What the person can have back until Vein quits.
+    let deleted: Vec<Deleted> = []
+    while true {
+        let errand = requests.recv() ?? return
+        Desk.attend(true)
+        defer Desk.attend(false)
+        match errand {
+            .Request { request: .Transcribe { what, title, language, keep, force, wait } } => {
+                if what.any({ w => is_id(w) }) { let _ = carry_out(progress, .Transcribe { what, title, language, keep, force, wait }); continue }
+                let ids = [open_file(progress, f, keep) ?? continue for f in what]
+                if !ids.is_empty() { window.opened(ids[0]) }
+            }
+            .Request { request: .Quit } => leave(progress)
+            .Update => { if is_free(progress) { window.change(true) } }
+            .Request { request } => { let _ = carry_out(progress, request) }
+            .Delete { id, again } => {
+                let was = job(id)
+                take_back(id, progress)
+                while job(id) is .Some(j) && j.unfinished() { std.sys.Clock.sleep(std.time.millis(100)) }
+                let gone = delete(id) catch { std.sys.IoError { .. } | Problem { .. } => { window.refuse(); continue } }
+                // Whoever has it back has it as it was, also with the transcript that it was waiting for.
+                if was is .Some(j) { gone.job = .Some(Job { stage: if j.unfinished() { .Waiting } else { j.stage.clone() }, ..j.clone() }) }
+                deleted.push(gone)
+                if !again { window.deleted(id) }
+            }
+            .PutBack { id } => if deleted.find_index({ d => d.id == id }) is .Some(i) {
+                if deleted[i].put_back(progress) ?? false { window.opened(id) } else { window.refuse() }
+                let _ = deleted.try_remove(i)
+            }
+        }
+    }
+}
+
+/// Brings the window up to date. What is on its way into the library stands on top.
+priv fn show(mut w: window.Window, progress: schedule.Progress, mut opened: str)
+    needs { Desk, Readiness, record.Recorder, window.Sys, Machine } fails { std.sys.IoError }
+{
+    let all = recordings(progress)?
+    let date = std.time.local(std.sys.Clock.wall())?.date
+    let (today, yesterday) = (std.time.format_date(date), std.time.format_date(std.time.add_days(date, -1)))
+    let rows: Vec<window.Row> = []
+    for r in all { if r.path.is_empty() && !(r.state is .Recording) { rows.push(row_of(r, today, yesterday)) } }
+    for r in all { if !r.path.is_empty() { rows.push(row_of(r, today, yesterday)) } }
+    window.Window.list(mut w, rows)
+    for r in all { if r.id == opened { w.select(r.id); opened = "" } }
+    let selected = w.selected() ?? ""
+    let page = window.Page {}
+    let saved = all.filter({ r => r.state is .Saved }).len()
+    for r in all { if r.id == selected { page = page_of(r, saved - std.num.min(saved, 1)) } }
+    // Whoever records sees that there, as long as they look at nothing else.
+    if page.id.is_empty() {
+        for r in all { if r.state is .Recording { page = window.Page { id: r.id.clone(), pending: .Some(window.Pending { title: window.WORDS.now_recording, quiet: window.WORDS.text_later }) } } }
+    }
+    window.Window.read(mut w, page)
+}
+
+priv fn row_of(r: Recording, today: str, yesterday: str) -> window.Row {
+    let words = window.WORDS
+    let day = r.date[0..10]
+    let mark: window.Mark = if r.error is .Some(_) { .Failed }
+        else if r.progress is .Some(share) { .Progress { share } }
+        else if r.state is .Saved { .Day { text: words.saved } }
+        else if r.unfinished() { .Day { text: words.waiting } }
+        // Such a title says the day itself, and needs the room.
+        else if r.title == unnamed(r.date) { .Day { text: "" } }
+        else { .Day { text: if day == today { words.today } else if day == yesterday { words.yesterday } else { day_of(r.date, day[0..4] != today[0..4]) } } }
+    let can: Vec<window.Command> = [.Delete]
+    if !r.path.is_empty() { can.push(.Copy); can.push(.CopyTimes); can.push(.Rename); can.push(.Reveal) }
+    if r.unfinished() { can.push(.StopTranscribing) } else if r.path.is_empty() { can.push(.Transcribe) } else { can.push(.Again { language: 0 }) }
+    window.Row { id: r.id.clone(), title: r.title.clone(), mark, can }
+}
+
+priv fn page_of(r: Recording, others: u64) -> window.Page needs { Desk, Readiness, record.Recorder, window.Sys, Machine } {
+    let words = window.WORDS
+    if r.path.is_empty() { return window.Page { id: r.id.clone(), pending: .Some(pending(r, others)) } }
+    let paragraphs: Vec<window.Paragraph> = []
+    let problem = r.error.clone()
+    let text = ""
+    let sound: Option<window.Sound> = .None
+    text = try { written(r.path)? } catch { std.sys.IoError { kind, path } => { problem = .Some(Problem.io(kind, path, "")); "" } }
+    if problem is .Some(p) { paragraphs.push(window.Paragraph { text: reason(p, r.source) }) }
+    if About.read(text) is .Some(about) {
+        // Whether a file of the person's own is still there shows when they want to hear it: macOS may ask about its folder.
+        let gone = in_library(about.source, about.id, about.date) && !(std.sys.Fs.exists(about.source) ?? false)
+        if about.source.starts_with("/") && !gone { sound = .Some(window.Sound { path: about.source.clone(), seconds: about.length.seconds }) }
+        if Readiness.tuned().wrong() { paragraphs.push(window.Paragraph { note: "${words.wrong_text} · ${REPORTS["https://".len()..REPORTS.len()]}" }) }
+        if about.heard is .Unknown { paragraphs.push(window.Paragraph { note: words.unknown_language }) }
+        for p in spoken(text) {
+            let shown = p.shown()
+            if p.lost is .Some(lost) {
+                shown.note = words.missing.clone()
+                // How much is gone after words that are there, nobody knows.
+                if p.text.is_empty() {
+                    let side = if lost.side is .Some(device) { "${called(device)} · " } else { "" }
+                    shown.note = "$side${duration(std.num.max(lost.until.seconds, p.at.seconds) - p.at.seconds)} ${words.missing}"
+                }
+            }
+            paragraphs.push(shown)
+        }
+        match about.heard {
+            .Speech | .Unknown => {}
+            .NoSpeech => paragraphs.push(window.Paragraph { note: words.no_speech })
+            .NoSound => paragraphs.push(window.Paragraph { note: words.no_sound })
+        }
+        if about.ended != .Stopped {
+            let note = if about.ended is .DiskFull { words.disk_full } else { words.interrupted }
+            paragraphs.push(window.Paragraph { at: .Some(about.length.seconds), note })
+        }
+    }
+    let together = if About.read(text) is .Some(about) && about.sides is .Together { "\u{2002} ${words.together}" } else { "" }
+    let length = if r.length.is_empty() { "" } else { "\u{2002} ${window.clock((Time.parse(r.length) ?? Time { seconds: 0 }).seconds)}" }
+    window.Page { id: r.id.clone(), title: r.title.clone(), about: "${day_of(r.date, true)}$length$together", took: made_in(r.id, Time { seconds: seconds_of(r.length) }), paragraphs, sound }
+}
+
+/// Why a recording failed, in one sentence for the person. The command has the details.
+priv fn reason(p: Problem, source: str) -> str {
+    let words = window.WORDS
+    let ending = std.path.extension(source) ?? ""
+    match p.code {
+        "unknown_kind" if !ending.is_empty() => ".$ending ${words.unknown_kind}"
+        "unknown_kind" | "unreadable_sound" => words.unreadable
+        "no_sound" => words.soundless
+        "no_such_file" => words.gone
+        "not_handed_over" => words.withheld
+        "not_allowed" => words.forbidden
+        _ => words.broken
+    }
+}
+
+/// So many seconds as people say them, from a minute on in minutes.
+fn duration(seconds: u64) -> str {
+    let minutes = (seconds + 30) / 60
+    if seconds < 60 { "$seconds s" } else { "$minutes min" }
+}
+
+/// A day as people write it, from the 2026-12-24 at the start of `date`.
+priv fn day_of(date: str, with_year: bool) -> str {
+    let year = date[0..4]
+    let day = std.num.parse_u64(date[8..10]) ?? 1
+    if with_year { "${month_of(date)} $day, $year" } else { "${month_of(date)} $day" }
+}
+fn month_of(date: str) -> str { MONTHS[std.num.clamp(std.num.parse_u64(date[5..7]) ?? 1, 1, 12) - 1] }
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]

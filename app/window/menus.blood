@@ -1,0 +1,177 @@
+/// The menus, and what can be chosen in them or with a button.
+namespace window
+
+/// What the app itself has to do. Everything else in the menus goes to whatever has the focus, so AppKit does the work.
+@derive(Copy, Eq) pub enum Command {
+    Open, Record, Stop, Quit
+    Turn { device: record.Device, on: bool }
+    /// What can be done with one recording.
+    Rename, Reveal, Copy, CopyTimes, Transcribe, StopTranscribing, Again { language: u64 }, Delete
+    /// Asks for the transcripts of all that are only saved.
+    TranscribeAll
+    /// Takes that back, and does it again.
+    PutBack, DeleteAgain
+    Settings
+    /// Changes Vein for a newer one, or looks for one.
+    Update
+    /// The language for every recording that nobody has named one for.
+    Speak { language: u64 }
+    /// Shows how fast this Mac is.
+    Speed
+    /// Finds that out anew, and shows it live.
+    TuneAgain
+    /// On the page that asks for both.
+    Allow { device: record.Device }
+}
+
+/// AppKit gives a command back as the number of the button or the menu item.
+fn Command.number(c: Command) -> i64 {
+    match c {
+        .Open => 1, .Record => 2, .Rename => 4, .Reveal => 5, .Delete => 6, .Stop => 7, .Quit => QUIT_COMMAND, .Copy => 9, .Speed => 14, .TuneAgain => 15, .Transcribe => 50, .StopTranscribing => 51, .TranscribeAll => 52, .PutBack => 16, .DeleteAgain => 19, .Settings => 17, .Update => 53, .CopyTimes => 18, .Speak { language } => SPEAK + language.to_i64(), .Again { language } => AGAIN + language.to_i64()
+        .Turn { device, on } => match device { .Mac => if on { 10 } else { 11 }, .Microphone => if on { 12 } else { 13 } }
+        .Allow { device } => if device is .Mac { 31 } else { 32 }
+    }
+}
+fn Command.of(number: i64) -> Command {
+    match number {
+        1 => .Open, 2 => .Record, 4 => .Rename, 5 => .Reveal, 6 => .Delete, 7 => .Stop, QUIT_COMMAND => .Quit, 9 => .Copy, 14 => .Speed, 15 => .TuneAgain, 50 => .Transcribe, 51 => .StopTranscribing, 52 => .TranscribeAll, 16 => .PutBack, 19 => .DeleteAgain, 17 => .Settings, 53 => .Update, 18 => .CopyTimes
+        10 => .Turn { device: .Mac, on: true }, 11 => .Turn { device: .Mac, on: false }, 12 => .Turn { device: .Microphone, on: true }, 13 => .Turn { device: .Microphone, on: false }
+        31 => .Allow { device: .Mac }, 32 => .Allow { device: .Microphone }
+        n if n >= SPEAK => .Speak { language: (n - SPEAK).to_u64() }
+        _ => .Again { language: (number - AGAIN).to_u64() }
+    }
+}
+/// Whether what is on the stage stays when the person chooses this.
+fn Command.stays(number: i64) -> bool {
+    if number == PROMPT_COMMAND || number == LIGHT_COMMAND || number == MICROPHONES_COMMAND { return true }
+    Command.of(number) is .Turn { .. } | .Speed | .TuneAgain | .Settings
+}
+/// What the window does by itself.
+priv const SIDEBAR_COMMAND: i64 = 20
+priv const PLAY_COMMAND: i64 = 21
+priv const SPEED_COMMAND: i64 = 22
+priv const LIGHT_COMMAND: i64 = 23
+/// In all recordings: to the field and back, to the first place, on and back in the text, and away from it all.
+priv const LOOK_COMMAND: i64 = 24
+priv const ENTER_COMMAND: i64 = 25
+priv const NEXT_COMMAND: i64 = 26
+priv const PREVIOUS_COMMAND: i64 = 27
+priv const LEAVE_COMMAND: i64 = 28
+/// What was only looked at is where the person is now.
+priv const STAY_COMMAND: i64 = 40
+/// In the settings.
+priv const LANGUAGE_COMMAND: i64 = 41
+priv const INTRODUCE_COMMAND: i64 = 42
+priv const DAILY_COMMAND: i64 = 47
+/// The first of the languages there.
+priv const SPEAK: i64 = 200
+priv const QUIT_COMMAND: i64 = 8
+/// The time in the foot, and what Edit copies with the times.
+priv const HERE_COMMAND: i64 = 43
+priv const TIMES_COMMAND: i64 = 44
+/// The arrow beside the microphone.
+priv const MICROPHONES_COMMAND: i64 = 46
+/// In the menu of the text, and what of it is selected.
+priv const WORD_COMMAND: i64 = 45
+priv const WORDS_COMMAND: i64 = 48
+/// On the stage.
+priv const PROMPT_COMMAND: i64 = 29
+priv const CLOSE_COMMAND: i64 = 30
+/// The number of the first language to transcribe again in. The others follow.
+priv const AGAIN: i64 = 100
+
+/// One command: its title, what it calls and its key, with Shift where the key is a capital letter.
+priv struct Item { title: str, call: std.ffi.CStr, key: str = "", tag: i64 = 0, keys: u64 = COMMAND }
+
+priv const FIND: i64 = 1
+priv const FIND_NEXT: i64 = 2
+priv const FIND_PREVIOUS: i64 = 3
+/// The key that deletes to the left.
+priv const BACKSPACE: str = "\u{8}"
+priv const COMMAND: u64 = 0x10_0000
+priv const COMMAND_AND_CONTROL: u64 = 0x14_0000
+priv const OPTION_AND_COMMAND: u64 = 0x18_0000
+
+priv fn menu_bar(languages: [str]) -> Obj needs { Sys } {
+    let w = WORDS
+    let bar = menu("", [])
+    let file = menu(w.file, [
+        Item { title: w.open.clone(), call: CHOOSE, key: "o", tag: Command.Open.number() }
+        Item { title: w.record.clone(), call: CHOOSE, key: "r", tag: Command.Record.number() }
+        Item { title: w.stop.clone(), call: CHOOSE, key: ".", tag: Command.Stop.number() }
+    ])
+    Sys.add_item(file, Sys.separator(Sys.menu_item_class()))
+    add_recording(file, languages, BACKSPACE)
+    Sys.add_item(file, Sys.separator(Sys.menu_item_class()))
+    let _ = add(file, Item { title: w.close.clone(), call: c"performClose:", key: "w" })
+    let view = menu(w.view, [])
+    let _ = add(view, Item { title: w.sidebar.clone(), call: CHOOSE, key: "s", tag: SIDEBAR_COMMAND, keys: COMMAND_AND_CONTROL })
+    // AppKit puts its own commands for windows into this one.
+    let windows = menu(w.window, [Item { title: w.minimize.clone(), call: c"performMiniaturize:", key: "m" }])
+    Sys.set_windows_menu(app(), windows)
+    let about: Vec<Item> = [Item { title: w.about.clone(), call: c"orderFrontStandardAboutPanel:" }]
+    if updates() { about.push(Item { title: w.look_for_updates.clone(), call: CHOOSE, tag: Command.Update.number() }) }
+    let vein = menu("Vein", about)
+    for i in [
+        Item { title: w.settings.clone(), call: CHOOSE, key: ",", tag: Command.Settings.number() }
+        Item { title: w.this_speed.clone(), call: CHOOSE, tag: Command.Speed.number() }
+        Item { title: w.hide.clone(), call: c"hide:", key: "h" }
+        Item { title: w.hide_others.clone(), call: c"hideOtherApplications:", key: "h", keys: OPTION_AND_COMMAND }
+        Item { title: w.show_all.clone(), call: c"unhideAllApplications:" }
+        Item { title: w.quit.clone(), call: CHOOSE, key: "q", tag: Command.Quit.number() }
+    ] { let _ = add(vein, i) }
+    for m in [
+        vein
+        file
+        menu(w.edit, [
+            Item { title: w.undo.clone(), call: c"undo:", key: "z" }
+            Item { title: w.redo.clone(), call: c"redo:", key: "Z" }
+            Item { title: w.cut.clone(), call: c"cut:", key: "x" }
+            Item { title: w.copy.clone(), call: COPY_WORDS, key: "c", tag: Command.Copy.number() }
+            Item { title: w.copy_times.clone(), call: CHOOSE, tag: TIMES_COMMAND }
+            Item { title: w.paste.clone(), call: c"paste:", key: "v" }
+            Item { title: w.select_all.clone(), call: c"selectAll:", key: "a" }
+            Item { title: w.find.clone(), call: c"performTextFinderAction:", key: "f", tag: FIND }
+            Item { title: w.find_next.clone(), call: FIND_ON, key: "g", tag: NEXT_COMMAND }
+            Item { title: w.find_previous.clone(), call: FIND_ON, key: "G", tag: PREVIOUS_COMMAND }
+            Item { title: w.find_all.clone(), call: CHOOSE, key: "F", tag: LOOK_COMMAND }
+        ])
+        view
+        windows
+    ] { let _ = hang(bar, m) }
+    bar
+}
+
+/// What can be done with one recording, for the menu bar and for the menu of a row. `delete` is the key that moves it to the Trash.
+priv fn add_recording(m: Obj, languages: [str], delete: str) needs { Sys } {
+    let w = WORDS
+    let _ = add(m, Item { title: w.transcribe.clone(), call: CHOOSE, tag: Command.Transcribe.number() })
+    let _ = add(m, Item { title: w.stop_transcribing.clone(), call: CHOOSE, tag: Command.StopTranscribing.number() })
+    let _ = add(m, Item { title: w.rename.clone(), call: CHOOSE, tag: Command.Rename.number() })
+    let _ = add(m, Item { title: w.reveal.clone(), call: CHOOSE, tag: Command.Reveal.number() })
+    let items: Vec<Item> = [Item { title: languages[i].clone(), call: CHOOSE, tag: AGAIN + i.to_i64() } for i in 0..languages.len()]
+    Sys.set_tag(hang(m, menu(w.again, items)), AGAIN)
+    let _ = add(m, Item { title: w.delete.clone(), call: CHOOSE, key: delete.clone(), tag: Command.Delete.number() })
+}
+
+priv fn menu(title: str, items: [Item]) -> Obj needs { Sys } {
+    let m = Sys.autorelease(Sys.init_menu(Sys.alloc(Sys.menu_class()), string(title)))
+    for i in items { let _ = add(m, i) }
+    m
+}
+
+priv fn add(m: Obj, i: Item) -> Obj needs { Sys } {
+    let item = Sys.autorelease(Sys.init_menu_item(Sys.alloc(Sys.menu_item_class()), string(i.title), .Some(Sys.selector(i.call)), string(i.key)))
+    Sys.set_tag(item, i.tag)
+    Sys.set_modifiers(item, i.keys)
+    Sys.add_item(m, item)
+    item
+}
+
+/// Hangs a menu into another one, under its title.
+priv fn hang(m: Obj, inner: Obj) -> Obj needs { Sys } {
+    let holder = Sys.autorelease(Sys.init_menu_item(Sys.alloc(Sys.menu_item_class()), Sys.title(inner), .None, string("")))
+    Sys.set_submenu(holder, inner)
+    Sys.add_item(m, holder)
+    holder
+}

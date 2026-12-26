@@ -1,0 +1,172 @@
+/// How sound that somebody else made comes in: files that a command names, and those dropped on the window or chosen there.
+namespace app
+
+/// What becomes of a file that comes in.
+priv enum Arrival {
+    /// It is on the desk now.
+    New { job: Job }
+    /// It has been here before.
+    Known { recording: Recording }
+    /// Nothing was kept of it.
+    Refused { problem: Problem }
+}
+
+/// Puts a file on the desk, or finds that it has been here before: asked twice, Vein does the work once. With `keep` Vein takes
+/// the sound in before it does anything else. Only what is `asked` for gets its transcript.
+priv fn accept(progress: schedule.Progress, file: str, title: Option<str>, language: Option<Language>, keep: bool, asked: bool) -> Arrival
+    needs { Desk, Readiness, record.Recorder, window.Sys, audio.Sys, Machine }
+{
+    try {
+        let look = check(file)?
+        let (name, date, written) = origin(file, look)?
+        Desk.enter()
+        defer Desk.leave()
+        for r in recordings(progress)? {
+            let ours = in_library(r.source, r.id, r.date)
+            // Until 2026-12-24 every recording had the date on which its file was written.
+            let same_date = r.date == date || r.date == written
+            let known = if keep { (ours || in_folder(r.source, r.id)) && same_content(r.source, file) }
+                else { same_name(r.source, file) && (ours || same_date) }
+            if known { return .Known { recording: r.clone() } }
+        }
+        let stage: Stage = if asked { .Waiting } else { .Saved }
+        let job = Job { id: new_id()?, title: clean(title ?? name), source: file.clone(), date, language: language.clone(), stage, length: .Some(look.length) }
+        if keep { job = take_in(job, file, progress)? } else { queue(job, progress)? }
+        .New { job }
+    } catch {
+        std.sys.IoError { kind, path } => .Refused { problem: Problem.io(kind, path, "") }
+        problem => .Refused { problem }
+    }
+}
+
+/// Takes a file that a command names, or a recording by its ID, and transcribes it, unless there is a transcript that will do.
+priv fn import(progress: schedule.Progress, what: str, title: Option<str>, language: Option<Language>, keep: bool, force: bool) -> Recording
+    needs { Desk, Readiness, record.Recorder, window.Sys, audio.Sys, Machine }
+{
+    let id = if is_id(what) { what.clone() } else {
+        match accept(progress, what, title, language, keep, true) {
+            .New { job } => return named(progress, [job.id.clone()])[0].clone()
+            .Known { recording } => recording.id
+            .Refused { problem } => return Recording { state: .Failed, source: what.clone(), error: .Some(problem) }
+        }
+    }
+    try { ask_for(progress, id, language, force, keep)? } catch {
+        std.sys.IoError { kind, path } => return failed(id, Problem.io(kind, path, "vein status"))
+        problem => {
+            // One that runs is no failure, and one that failed at this says so itself, with all that is known of it.
+            let r = named(progress, [id.clone()])[0].clone()
+            return if r.state is .Recording || r.error is .Some(why) && why.code == problem.code { r } else { failed(id, problem) }
+        }
+    }
+    named(progress, [id.clone()])[0].clone()
+}
+
+/// Takes a file that the person dropped or chose, in place of the times it failed, and returns its ID. It is only saved as long as Vein has no
+/// model. One that is refused gets a row that says so.
+fn open_file(progress: schedule.Progress, dropped: str, keep: bool) -> str
+    needs { Desk, Readiness, record.Recorder, window.Sys, audio.Sys, Machine } fails { std.sys.IoError }
+{
+    // What another app promised and does not hand over has no name.
+    let file = if dropped.is_empty() { std.path.join(inbox(), window.WORDS.recording) } else { dropped.clone() }
+    for j in Desk.jobs() {
+        if !(j.stage is .Failed { .. }) { continue }
+        if same_name(j.source, file) || keep && j.kept() && same_content(j.source, file) { let _ = forget(j) ?? [] }
+    }
+    let asked = has_model()
+    match accept(progress, file, .None, .None, keep, asked) {
+        .New { job } => job.id
+        .Known { recording } => {
+            if keep && in_inbox(file) { std.sys.Fs.remove_tree(file) ?? () }
+            if asked && recording.state is .Saved { ask_for(progress, recording.id, .None, false, false) ?? () }
+            recording.id
+        }
+        .Refused { problem } => {
+            let why = if keep && problem.code == "no_such_file" { not_handed_over() } else { problem }
+            let job = Job { id: new_id()?, title: name_of(file), source: file.clone(), date: now()?, language: .None, stage: .Failed { problem: why } }
+            // It leaves the inbox all the same, or it would come back with every start.
+            let taken = keep && (try { let _ = take_in(job, file, progress)?; true } catch { std.sys.IoError { .. } => false })
+            if !taken { queue(job, progress)? }
+            job.id
+        }
+    }
+}
+
+/// Puts a job on the desk with the sound of a file that will not stay: moved from the inbox, or copied from anywhere else. The note
+/// comes first. If Vein ends before the sound is there too, the file still lies where it was, and comes in again from the inbox.
+fn take_in(job: Job, file: str, progress: schedule.Progress) -> Job needs { Desk, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let ending = std.path.extension(file) ?? ""
+    let taken = Job { source: std.path.join(folder(job.id), if ending.is_empty() { "sound" } else { "sound.$ending" }), ..job.clone() }
+    errdefer { std.sys.Fs.remove_tree(folder(job.id)) ?? () }
+    write_down(taken)?
+    if in_inbox(file) { std.sys.Fs.rename(file, taken.source)? } else { let _ = std.sys.Fs.copy_file_with(file, taken.source, std.sys.CopyOptions {})? }
+    Desk.add(taken, progress)
+    taken
+}
+
+/// Where files that will not stay come in when they are dropped, each drop into a folder that has its time as a name.
+fn inbox() -> str needs { std.sys.Env } { std.path.join(support(), "inbox") }
+fn in_inbox(file: str) -> bool needs { std.sys.Env } { file.starts_with("${inbox()}/") }
+
+/// The files that lie in the inbox from drops before `start`, and whether more can come.
+fn came_in(start: std.time.Timestamp) -> (Vec<str>, bool) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let (files, more): (Vec<str>, bool) = ([], false)
+    for drop in std.sys.Fs.list(inbox()) ?? [] {
+        let at = std.num.parse_i64(drop.name) ?? continue
+        if at >= start.ns { continue }
+        let folder = std.path.join(inbox(), drop.name)
+        let names = [e.name.clone() for e in std.sys.Fs.list(folder) ?? [] if !e.name.starts_with(".")]
+        if std.sys.Clock.wall().ns - at < PATIENCE { more = true } else if names.is_empty() { std.sys.Fs.remove_tree(folder) ?? () }
+        for name in names { files.push(std.path.join(folder, name)) }
+    }
+    (files, more)
+}
+/// An app gets an hour to keep its promise.
+priv const PATIENCE: i64 = 3_600_000_000_000
+
+/// Takes up what comes in for the Vein that ran before `start`.
+fn take_up(start: std.time.Timestamp) needs { window.Sys, Machine } {
+    let taken: Vec<str> = []
+    loop {
+        let (files, more) = came_in(start)
+        // One that is still written waits for the next look, so that it holds up none of the others.
+        for file in files { if window.growing(file) { more = true } else if !taken.contains(file) { window.arrive(file); taken.push(file.clone()) } }
+        if !more { return }
+        std.sys.Clock.sleep(std.time.seconds(2))
+    }
+}
+
+/// What a file says of itself without being read.
+@derive(Copy) priv struct Look { priv written: std.time.Timestamp, priv made: Option<std.time.Timestamp>, priv length: Time = Time { seconds: 0 } }
+
+/// Checks that `file` can be read, now and not in the middle of the night: macOS may ask the person whether Vein may read the
+/// folder, and a file without sound is known at once.
+priv fn check(file: str) -> Look needs { audio.Sys, std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))?
+    if stat.kind is .Dir { fail Problem { code: "is_a_folder", message: "$file is a folder. Name the files in it.", next: "" } }
+    let (made, seconds) = audio.look(file) catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        why => fail Problem.unreadable(why, file, "")
+    }
+    Look { written: stat.modified, made, length: Time { seconds: seconds.to_u64() } }
+}
+
+/// What a file is called without its ending.
+fn name_of(file: str) -> str { std.path.with_extension(std.path.file_name(file) ?? "", "") ?? "" }
+
+/// What a recording is called, when it was made and when its file was last written. Zoom numbers its files and says the first
+/// two better in the name of their folder: 2026-12-22 14.00.12 Meeting.
+priv fn origin(file: str, look: Look) -> (str, str, str) needs { std.sys.Clock } fails { std.sys.IoError } {
+    let written = civil(look.written)?
+    let name = name_of(file)
+    let folder = std.path.file_name(std.path.parent(file) ?? "") ?? ""
+    let numbered = name.starts_with("video") || name.starts_with("audio") || name.starts_with("zoom_")
+    if numbered && folder.len() > ZOOM.len() && shaped(folder[0..folder.floor_char_boundary(ZOOM.len())], ZOOM) {
+        return (folder[ZOOM.len()..folder.len()].clone(), "${folder[0..10]} ${folder[11..13]}:${folder[14..16]}:${folder[17..19]}", written)
+    }
+    // A device whose clock was never set begins in 1904, 1970, 1980 or 2000. A date after the file was written is a clock's or a
+    // program's mistake, such as the time of Seoul called that of Greenwich.
+    let made = look.made ?? look.written
+    if made.ns > look.written.ns || civil(made)? < "2001" { made = look.written }
+    (name.clone(), civil(made)?, written)
+}
+priv const ZOOM: str = "0000-00-00 00.00.00 "

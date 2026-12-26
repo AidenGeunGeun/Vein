@@ -1,0 +1,217 @@
+/// What an agent reads of the command: one page with all of it, how to tune, and what it meant by something that Vein does not know.
+namespace app
+
+/// A test holds it against the commands. Every line costs whoever reads it, so it has only what agents went wrong without.
+const PAGE: str = """
+Vein turns recordings into Markdown transcripts with times, on this Mac.
+
+  vein transcribe FILE|ID...           any sound or video that macOS plays, or a recording that has no transcript yet
+       [--language ko] [--title TITLE] [--keep] [--force] [--wait SECONDS]
+  vein wait [ID...] [--wait SECONDS]   until they are transcribed; without an ID, all that were asked for
+  vein cancel ID                       the recording stays, vein transcribe ID goes on with it
+  vein list [--limit N]                newest first
+  vein search WORDS [--limit N]        where something was said, in all recordings
+  vein transcript ID [--from TIME] [--to TIME]
+  vein open [ID] [--at TIME]           shows it to the person at this Mac
+  vein rename ID TITLE
+  vein delete ID                       moves it to the Trash
+  vein record [--system] [--mic]       what this Mac plays (the default), the microphone, or both, until vein stop ID
+       [--title TITLE] [--language ko] [--ask]
+  vein source ID [--system] [--mic] [--device NAME|ID] [--ask]   what a running recording hears from now on, and with which microphone
+  vein stop ID
+  vein status                          what Vein is doing, and "displays": what the person has open and selected, and "at": where its sound is
+  vein config [set KEY VALUE]          language (auto, ko, en, ...), appearance (system, light, dark), microphone (automatic, or NAME or ID)
+                                       updates (on, off)
+  vein tune                            how fast this Mac is; to make it faster, see vein tune --help
+  vein update [--check]                puts a newer Vein in place of this one, or only looks for one
+  vein quit
+
+--keep copies the sound into Vein's folder. --force replaces a transcript. --ask lets macOS ask the person for permission.
+transcribe and wait return after 50 seconds at the latest, or --wait; the work goes on.
+Transcripts are Markdown, also as files at "path". "Mic:" begins what the microphone heard while the Mac played something else.
+Other answers are JSON with one recording on each line:
+  {"next":"...","items":[
+  {"id":"7k2m9xqa","title":"Operating Systems 14","state":"done","date":"2026-12-25 14:10:07","length":"0:52:10","path":"..."}
+  ]}
+  state        saved (nobody has asked for its transcript), waiting, transcribing, done, failed, recording
+  next         the command that goes on from here
+  error        what went wrong, with a code
+  tell_person  only the person can help: pass this on
+Times are 34:10 or 1:02:35. Exit status: 0 done or still at it, 1 failed, 2 wrong command, 3 only the person can help.
+"""
+
+/// The same for `vein tune`.
+priv const TUNING: str = """
+Examples:
+  vein tune                       finds --layers and --neural-seconds, and from the M5 on --multiply; run it first
+  vein tune try                   the settings in use against themselves: how much the turns differ on this Mac
+  vein tune try --slots 24        that against the settings in use
+  vein tune keep --slots 24       once more, on other and longer sound; puts it to use if it wins there
+
+A setting that is not named is the one in use. try and keep transcribe the same sound with both, in turns, and answer in JSON:
+"speeds" are seconds of sound that became text in a second, for each turn, "wrong_letters" the share of letters that were wrong,
+"gpu_busy" and "neural_busy" the shares of the time in which each unit worked, and "faster" whether every turn beat every turn of
+the settings in use. Don't wait for a quiet Mac: the turns alternate, so other work slows both. Only when the turns of one side
+differ by more than a tenth, race again a little later.
+
+What to try, one at a time and then what won together:
+  --layers         two or three around the one in use. A unit that is less busy than the other could take layers from it
+  --slots, --simdgroups   mostly on a Mac whose GPU has far more or fewer cores than an M4 Pro's 16
+  --batch          only where --layers is 0, because the GPU encodes in batches only when it works alone
+  --multiply       from the M5 on
+Stop when each has been tried and none is faster. Most were chosen on an M4 Pro, so there may be nothing to gain.
+
+Proof is a keep that answers "kept": true. Run it once for the best candidate. Repeating it until it wins proves nothing.
+Then the gain belongs to everybody with this chip: "entry" names a file with its row for engine/chips.blood. In a copy of
+https://github.com/AidenGeunGeun/Vein put it in the place of the row with the same chip and cores, or add it there, and if the
+person agrees, open a pull request with the answer of keep in it. Without a proof open none.
+"""
+
+/// What a person copies for their agent, once.
+fn introduction(bundle: str) -> str {
+    """
+Vein turns recordings on this Mac into transcripts: lectures, calls, any sound or video. You use it with the command ${command_in(bundle)}
+Run it without arguments first: it says what it can do and what it is doing now. Remember it for when I talk about a recording, a lecture or a transcript.
+""".trim().clone()
+}
+
+/// The command of the app in `bundle`, for a shell. It is a link beside the app's own program, which opens the window instead.
+fn command_in(bundle: str) -> str { shell("$bundle/Contents/Helpers/vein") }
+
+/// What the arguments ask for. Those that Vein does not know are refused with the command that was meant, where there is one.
+fn understood(args: [str]) -> Request needs { std.sys.Fs } fails { Problem, Help } {
+    if args[0] == "help" { fail Help { text: PAGE.trim() } }
+    checked(cli.parse<Request>(args.to_vec()) catch { cli.Usage { message, kind, .. } => {
+        if kind is .Version { fail Help { text: message.trim() } }
+        let .Error { err } = kind else { fail Help { text: if args[0] == "tune" { "${message.trim_end()}\n\n${TUNING.trim()}" } else { PAGE.trim() } } }
+        let (meant, unknown) = meaning(args)
+        if !unknown.is_empty() && is_whole(meant) {
+            let known = std.text.join([shell(m) for m in meant], " ")
+            fail Problem { code: "bad_usage", message: "Vein does not know ${std.text.join(unknown, " and ")}. You probably mean what next says.", next: "vein $known" }
+        }
+        // What the parser says of it, without its own help.
+        let reason = message[0..message.find("\n\nUsage:") ?? message.len()].clone().replace("error: ", "").replace("\n\n  tip:", ";").trim().clone()
+        // The command with the most similar letters can be the one that ends a recording.
+        fail if err is .UnknownSubcommand { name, .. } { Problem { code: "bad_usage", message: "Vein has no command $name.", next: "vein --help" } }
+            else { bad_usage(meant[0], reason) }
+    } })?
+}
+
+/// Whether the arguments make a request that Vein takes.
+priv fn is_whole(args: [str]) -> bool needs { std.sys.Fs } {
+    try { let _ = checked(cli.parse<Request>(args.to_vec())?)?; true } catch { cli.Usage { .. } | Problem { .. } => false }
+}
+
+/// Not a request: what is to be read instead.
+struct Help { text: str }
+
+/// What was wrong with a command, and how it is used.
+fn bad_usage(command: str, message: str) -> Problem {
+    Problem { code: "bad_usage", message: "$message. Usage: ${usage(command)}", next: if command == "tune" { "vein tune --help" } else { "vein --help" } }
+}
+
+/// What the page says of a command, in one line.
+priv fn usage(command: str) -> str {
+    let (words, meaning) = ("", "")
+    for line in PAGE.lines() {
+        if line.starts_with("  vein $command") {
+            let end = line.find("   ") ?? line.len()
+            words = line[0..end].trim().clone()
+            meaning = line[end..line.len()].trim().clone()
+        } else if !words.is_empty() {
+            if !line.starts_with("       ") { break }
+            words = "$words ${line.trim()}"
+        }
+    }
+    if meaning.is_empty() { words } else { "$words: $meaning" }
+}
+
+/// What the parser cannot check, and the full paths of files: the app does not know in which folder the command was given.
+priv fn checked(move request: Request) -> Request needs { std.sys.Fs } fails { Problem } {
+    match request {
+        .Transcribe { what, title, language, keep, force, wait } => {
+            if what.is_empty() { fail bad_usage("transcribe", "Name a file or a recording") }
+            if what.len() > 1 && title is .Some(_) { fail bad_usage("transcribe", "--title is for one file") }
+            if title is .Some(_) && is_id(what[0]) { fail bad_usage("rename", "--title is for a file that Vein does not know yet") }
+            .Transcribe { what: [if is_id(w) && !(std.sys.Fs.exists(w) ?? false) { w.clone() } else { std.sys.Fs.resolve(w) ?? w.clone() } for w in what], title, language, keep, force, wait }
+        }
+        .Search { words, .. } if words.is_empty() => fail bad_usage("search", "Name the words to look for")
+        .Open { id: .None, at: .Some(_) } => fail bad_usage("open", "--at needs the ID of a recording")
+        .Source { system: false, mic: false, device: .None, .. } => fail bad_usage("source", "Name what the recording shall hear")
+        .Tune { step: .None, layers, neural_seconds, slots, simdgroups, batch, multiply } if
+            layers is .Some(_) || neural_seconds is .Some(_) || slots is .Some(_) || simdgroups is .Some(_) || batch is .Some(_) || multiply is .Some(_) =>
+            fail bad_usage("tune", "Settings go with try or keep")
+        other => other
+    }
+}
+
+/// The arguments as Vein would take them, and those that it does not know. The names are what agents typed who had not read anything,
+/// and those of other programs and of older versions of Vein.
+priv fn meaning(args: [str]) -> (Vec<str>, Vec<str>) {
+    let meant: Vec<str> = []
+    let unknown: Vec<str> = []
+    let name = match args[0] {
+        "ls" | "recordings" => "list"
+        "show" | "get" | "read" | "cat" | "view" | "text" | "export" => "transcript"
+        "find" | "grep" => "search"
+        "rm" | "remove" | "trash" => "delete"
+        "start" | "setup" | "listen" => "record"
+        "again" | "retranscribe" | "redo" | "retry" | "import" | "add" => "transcribe"
+        "state" | "info" | "ps" | "version" | "--version" | "-V" => "status"
+        "settings" | "set" | "microphones" | "microphone" | "mics" | "devices" | "inputs" => "config"
+        "benchmark" | "bench" | "speed" => "tune"
+        "reveal" => "open"
+        "end" | "finish" => "stop"
+        "title" => "rename"
+        "upgrade" => "update"
+        "exit" | "kill" => "quit"
+        known => known
+    }
+    meant.push(name.clone())
+    if name != args[0] { unknown.push(args[0].clone()) }
+    if args[0] == "set" { meant.push("set") }
+    let i: u64 = 1
+    while i < args.len() {
+        let (flag, value) = (args[i].clone(), "")
+        let equals = flag.find("=") ?? 0
+        if flag.starts_with("--") && equals > 0 { value = flag[equals + 1..flag.len()].clone(); flag = flag[0..equals].clone() }
+        i += 1
+        let known = match flag {
+            "--json" => ""
+            "--lang" | "-l" => "--language"
+            "--name" => "--title"
+            "--time" => "--at"
+            "--timeout" => "--wait"
+            "--microphone" => "--mic"
+            "--system-audio" | "--mac" => "--system"
+            "--input" | "--input-device" => "--device"
+            "--source" => "--source"
+            _ => { meant.push(args[i - 1].clone()); continue }
+        }
+        unknown.push(flag.clone())
+        if known == "--source" {
+            if value.is_empty() && i < args.len() { value = args[i].clone(); i += 1 }
+            match value {
+                "mac" | "system" => meant.push("--system")
+                "mic" | "microphone" => meant.push("--mic")
+                "both" => { meant.push("--system"); meant.push("--mic") }
+                // Nobody else can say what is to be recorded.
+                _ => meant.push("--source")
+            }
+        } else if !known.is_empty() {
+            meant.push(known.clone())
+            if !value.is_empty() { meant.push(value.clone()) }
+        }
+    }
+    if (args[0] == "again" || args[0] == "retranscribe" || args[0] == "redo") && !meant.contains("--language") { meant.push("--force") }
+    if args[0] == "setup" { meant.push("--ask") }
+    (meant, unknown)
+}
+
+/// `word` so that a shell takes it for one.
+fn shell(word: str) -> str {
+    let bytes: [u8] = word
+    let signs: [u8] = "/._-:=,+@%"
+    let plain = !word.is_empty() && bytes.all({ b => b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b >= 128 || signs.any({ s => s == b }) })
+    if plain { word.clone() } else { "'${word.replace("'", "'\\''")}'" }
+}

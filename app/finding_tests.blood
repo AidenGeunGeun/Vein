@@ -1,0 +1,16 @@
+namespace app
+
+priv fn seen_around(text: str, from: u64, to: u64) -> str {
+    let (before, after) = around(text, from, to, 60)
+    "$before${text[from..to]}$after"
+}
+
+test "around a place stand whole words, and in a language without spaces what fits" {
+    let korean = "지난 시간에 page table 구조까지 봤죠. 오늘은 그 위에서 실제로 page fault가 났을 때 운영체제가 무엇을 하는지 보겠습니다."
+    let at = korean.find("fault") ?? 0
+    assert seen_around(korean, at, at + 5) == "…봤죠. 오늘은 그 위에서 실제로 page fault가 났을 때 운영체제가 무엇을 하는지…"
+    let japanese = "それでは今日の講義を始めます。前回は分散システムの合意について話しました。今日はその続きです。では始めます。"
+    let at = japanese.find("合意") ?? 0
+    assert seen_around(japanese, at, at + 6) == "…日の講義を始めます。前回は分散システムの合意について話しました。今日はその続きです。…"
+    assert seen_around("page", 0, 4) == "page"
+}

@@ -1,0 +1,340 @@
+/// What Vein needs besides itself, and how far each is: the model, without which it only keeps what it is given, and what makes
+/// it faster afterwards, the encoder for the Neural Engine and the tuning. One task brings them on, one after the other.
+namespace app
+
+pub enum Model {
+    Missing { missing: Missing }
+    Here
+}
+
+pub enum Neural {
+    Missing { missing: Missing }
+    /// It is here, and opens when it is needed. The first time macOS compiles it for that, for about a minute.
+    Closed
+    /// So many of its sections are open.
+    Opening { opened: u64, of: u64 }
+    Open { encoder: neural.Encoder }
+    /// Vein does not use this chip's Neural Engine, or it did not open.
+    Unused
+}
+
+/// Whether Vein can transcribe, now or as soon as the engine has loaded.
+fn has_model() -> bool needs { Readiness } { !(Readiness.model() is .Missing { .. }) }
+
+/// What Vein is getting ready at the moment, one after the other, for as long as there is any.
+@derive(Copy, Eq, std.Json) pub struct Preparation {
+    pub what: Preparing
+    /// Share of this that is done, from 0 to 1, where that is known.
+    pub share: Option<f64> = .None
+    /// Seconds until Vein can transcribe, unless it can already, and until all is fetched, where they are known.
+    pub until_model: Option<u64> = .None
+    pub until_here: Option<u64> = .None
+}
+/// All that is fetched, what macOS compiles for the Neural Engine, and the tuning.
+@derive(Copy, Eq, std.Json) pub enum Preparing { Download, Encoder, Tuning }
+
+fn preparation() -> Option<Preparation> needs { Readiness } {
+    if Readiness.model() is .Missing { missing } { return .Some(missing.preparation()) }
+    let neural = Readiness.neural()
+    if neural is .Missing { missing } { return .Some(missing.preparation()) }
+    if Readiness.failed() || !Readiness.tuned().due() { return .None }
+    match neural {
+        .Closed => .Some(Preparation { what: .Encoder })
+        .Opening { opened, of } => .Some(Preparation { what: .Encoder, share: .Some(opened.to_f64() / of.to_f64()) })
+        _ => .Some(Preparation { what: .Tuning })
+    }
+}
+
+/// The same for a command, which also hears of a tuning that comes after the first. The window does not wait for that one.
+fn occupation() -> Option<Preparation> needs { Desk, Readiness } {
+    if preparation() is .Some(p) { .Some(p) } else if Desk.tunes() { .Some(Preparation { what: .Tuning }) } else { .None }
+}
+
+priv fn Missing.preparation(m: Missing) -> Preparation {
+    Preparation { what: .Download, share: .Some(m.share()), until_model: if m.downloaded < m.model { m.until(m.model) } else { .None }, until_here: m.until(m.total) }
+}
+
+/// What the tuning found out about this Mac, which holds for one version of macOS.
+@derive(std.Json) pub enum Tuned {
+    /// `tries` is how often it failed or Vein ended in the middle, and `why` what failed last. `by_hand` are the settings that somebody kept
+    /// before: the tuning begins with them.
+    Not { tries: u64 = 0, why: str = "", by_hand: Option<schedule.Settings> = .None }
+    /// `by_hand` are settings that somebody kept with `vein tune keep`, and `before` is the speed until then, as long as the person has not
+    /// seen that it is faster. `again`: the next start tunes once more. `low_power`: the Mac was in Low Power Mode. `outdated`: an
+    /// older Vein found it, and this one uses it until it has tuned itself.
+    Found { tuning: vein.Tuning, by_hand: bool = false, before: Option<f64> = .None, again: bool = false, low_power: bool = false, outdated: bool = false }
+}
+
+/// Seconds of sound that become text in a second.
+fn Tuned.speed(t: Tuned) -> Option<f64> { if t is .Found { tuning, .. } { if tuning.both is .Some(_) { tuning.both } else { tuning.gpu } } else { .None } }
+
+/// Whether Vein should tune by itself. A Neural Engine that takes Vein down must not do so at every start.
+fn Tuned.due(t: Tuned) -> bool { t is .Not { tries } && tries < 3 }
+
+/// The same Mac before a new tuning.
+fn Tuned.anew(t: Tuned) -> Tuned {
+    .Not { by_hand: match t { .Found { tuning, by_hand: true, .. } => .Some(tuning.settings), .Not { by_hand, .. } => by_hand, _ => .None } }
+}
+
+/// The same in another version of Vein, which can be slower or faster.
+fn Tuned.outdated(t: Tuned) -> Tuned {
+    if t is .Found { tuning, by_hand, low_power, .. } { .Found { tuning, by_hand, again: true, low_power, outdated: true } } else { t.anew() }
+}
+
+/// What stays of a tuning that found `now`. Other apps can only make Vein slower, so of two tunings with one Vein the faster one is right.
+fn Tuned.with(t: Tuned, move now: vein.Tuning, low_power: bool) -> Tuned {
+    match t {
+        .Not { by_hand, .. } => .Found { tuning: now, by_hand: by_hand is .Some(_), again: true, low_power }
+        .Found { tuning, by_hand, low_power: before, outdated, .. } => if !outdated && speed_of(tuning) > speed_of(now) { .Found { tuning, by_hand, low_power: before } } else { .Found { tuning: now, by_hand, low_power } }
+    }
+}
+
+priv fn speed_of(t: vein.Tuning) -> f64 { t.both ?? t.gpu ?? 0.0 }
+
+/// The fastest settings on this Mac, as long as it has been tuned. Before that nobody has seen that the Neural Engine's text is right.
+fn Tuned.settings(t: Tuned) -> Option<schedule.Settings> { if t is .Found { tuning, .. } { .Some(tuning.settings) } else { .None } }
+
+/// What the next recording is transcribed with.
+fn settings() -> schedule.Settings needs { Readiness, std.sys.Process } {
+    Readiness.tuned().settings() ?? schedule.Settings { layers: 0, multiply: .Simdgroups, ..chips.Chip.this().start() }
+}
+
+/// Whether even the GPU alone wrote other words than were said.
+fn Tuned.wrong(t: Tuned) -> bool { t is .Found { tuning, .. } && tuning.gpu is .None }
+
+/// Every task may use it.
+pub shareable service Readiness {
+    fn model() -> Model
+    fn neural() -> Neural
+    fn tuned() -> Tuned
+    fn set_model(m: Model)
+    fn set_neural(n: Neural)
+    fn set_tuned(t: Tuned)
+    /// The last section of the encoder that this run of Vein works with, "" for none. One that comes later waits for the next start.
+    fn last() -> str
+    fn set_last(section: str)
+    /// Whether somebody who asked for a tuning has yet to be told what it found. Returns what was so before.
+    fn set_asked(asked: bool) -> bool
+    /// What the GPU does alone, for the tuning that goes on with it.
+    fn alone() -> Option<vein.Alone>
+    fn set_alone(alone: Option<vein.Alone>)
+    /// The turns of the tuning that runs, or ran last.
+    fn trial() -> Trial
+    fn try_anew()
+    /// Notes what a tuning told when so many parts had been done.
+    fn tell(news: vein.News, parts: u64)
+    /// Whether the tuning has failed since Vein began. Then only somebody who asks begins it again.
+    fn failed() -> bool
+    fn set_failed(failed: bool)
+    /// One thing more or less runs that may take Vein down.
+    fn dare(more: bool)
+    fn dares() -> bool
+    /// Only one task at a time writes the file, so that the last one writes what holds.
+    fn take_pen()
+    fn give_pen()
+    /// Asks for the encoder where it is still closed.
+    fn need_encoder()
+    /// Waits until somebody has.
+    fn await_need()
+}
+
+struct State { model: Model = .Missing { missing: Missing {} }, neural: Neural = .Missing { missing: Missing {} }, tuned: Tuned = .Not {}, last: str = "", asked: bool = false, alone: Option<vein.Alone> = .None, trial: Trial = Trial {}, dared: u64 = 0, failed: bool = false }
+
+priv fn let_go(move state: std.sync.Mutex<State>) { let _ = std.sync.Mutex.into_inner(move state) }
+
+pub layer Readiness.Live: Readiness {
+    let state: std.sync.Mutex<State> = std.sync.Mutex.new(State {})
+    defer let_go(move state)
+    let needed: std.sync.Channel<()> = std.sync.Channel.new<()>(1)
+    defer release_bell(move needed)
+    let pen: std.sync.Channel<()> = std.sync.Channel.new<()>(1)
+    defer release_bell(move pen)
+
+    fn model() -> Model { state.with { mut s => s.model.clone() } }
+    fn neural() -> Neural { state.with { mut s => s.neural.clone() } }
+    fn tuned() -> Tuned { state.with { mut s => s.tuned.clone() } }
+    fn set_model(m: Model) { state.with { mut s => s.model = m.clone() } }
+    fn set_neural(n: Neural) { state.with { mut s => s.neural = n.clone() } }
+    fn set_tuned(t: Tuned) { state.with { mut s => s.tuned = t.clone() } }
+    fn last() -> str { state.with { mut s => s.last.clone() } }
+    fn set_last(section: str) { state.with { mut s => s.last = section.clone() } }
+    fn set_asked(asked: bool) -> bool { state.with { mut s => { let before = s.asked; s.asked = asked; before } } }
+    fn alone() -> Option<vein.Alone> { state.with { mut s => s.alone.clone() } }
+    fn set_alone(alone: Option<vein.Alone>) { state.with { mut s => s.alone = alone.clone() } }
+    fn trial() -> Trial { state.with { mut s => s.trial.clone() } }
+    fn try_anew() { state.with { mut s => s.trial = Trial {} } }
+    fn tell(news: vein.News, parts: u64) { state.with { mut s => s.trial.hear(news, parts) } }
+    fn failed() -> bool { state.with { mut s => s.failed } }
+    fn set_failed(failed: bool) { state.with { mut s => s.failed = failed } }
+    fn dare(more: bool) { state.with { mut s => if more { s.dared += 1 } else if s.dared > 0 { s.dared -= 1 } } }
+    fn dares() -> bool { state.with { mut s => s.dared > 0 } }
+    fn take_pen() { let _ = pen.send(()) }
+    fn give_pen() { let _ = pen.try_recv() }
+    fn need_encoder() { let _ = needed.try_send(()) }
+    fn await_need() { needed.recv() ?? () }
+}
+
+/// The file that keeps the tuning for the next start. `last` is the last section of the encoder that was here.
+@derive(std.Json) priv struct Kept { priv vein: str, priv macos: str, priv last: str = "encoder/model3", priv tuned: Tuned }
+
+priv fn kept() -> str needs { std.sys.Env } { std.path.join(support(), "tuning.json") }
+
+/// Writes what is known. What `may_end` Vein leaves one more try behind, for the next start to find.
+priv fn write(may_end: bool) needs { Readiness, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    Readiness.take_pen()
+    defer Readiness.give_pen()
+    let known = Readiness.tuned()
+    let tuned: Tuned = if may_end && known is .Not { tries, why, by_hand } { .Not { tries: tries + 1, why: why.clone(), by_hand } } else { known.clone() }
+    std.sys.write_text(kept(), std.json.encode(Kept { vein: version(), macos: Mac.this().macos, last: Readiness.last(), tuned })) ?? ()
+}
+
+fn keep(t: Tuned) needs { Readiness, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    Readiness.set_tuned(t)
+    write(Readiness.dares())
+}
+
+/// Before what may take Vein down.
+fn count_try() needs { Readiness, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    Readiness.dare(true)
+    write(true)
+}
+
+/// That is over and Vein is still there, so the try does not count.
+fn take_back_try() needs { Readiness, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    Readiness.dare(false)
+    write(Readiness.dares())
+}
+
+/// Vein ends because somebody asked for it.
+fn forget_tries() needs { Readiness, std.sys.Env, std.sys.Fs, std.sys.Process } { write(false) }
+
+/// The next start tries again, but not for ever.
+fn count_failure(what: str) needs { Readiness, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    Readiness.set_failed(true)
+    if Readiness.tuned() is .Not { tries, by_hand, .. } { keep(.Not { tries: tries + 1, why: what.clone(), by_hand }) }
+}
+
+/// Finds what earlier starts have left.
+fn recall() needs { Readiness, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let mac = Mac.this()
+    let form = Form.of(mac.chip)
+    if model().is_here() { Readiness.set_model(.Here) }
+    if form.needed().is_here() { Readiness.set_neural(.Closed); Readiness.set_last(form.last()) }
+    let k: Kept = try { std.json.decode(std.sys.Fs.read_text(kept())?)? } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => return }
+    let same_mac = k.macos == mac.macos && k.last == Readiness.last()
+    Readiness.set_tuned(if !same_mac { k.tuned.anew() } else if k.vein == version() { k.tuned } else { k.tuned.outdated() })
+}
+
+priv fn model() -> Part { Part { root: "model", folders: ["model"], besides: 500_000_000 } }
+
+/// The encoder that a chip gets: the folder of its form, and how many sections of it.
+struct Form { folder: str, sections: u64 }
+
+/// The sections without which Vein does not use the Neural Engine.
+priv const NEEDED: u64 = 4
+
+/// Only from the M4 on does the Neural Engine gain from 8-bit inputs. It is as strong in the small chips as in the large ones, beside a
+/// weaker GPU, so a section more is worth its download where the settings to begin with use it.
+fn Form.of(chip: chips.Chip) -> Form {
+    Form {
+        folder: if ["M1", "M2", "M3"].any({ old => chip.name.starts_with("Apple $old") }) { "encoder-fp16" } else { "encoder" }
+        sections: std.num.max(NEEDED, chip.start().sections())
+    }
+}
+
+/// macOS keeps a compiled copy of each section, of 0.4 GB.
+priv fn Form.part(f: Form, from: u64, to: u64) -> Part {
+    Part { root: f.folder.clone(), folders: ["${f.folder}/model$i" for i in from..to], besides: 500_000_000 + 400_000_000 * (to - from) }
+}
+
+fn Form.needed(f: Form) -> Part { f.part(0, NEEDED) }
+
+/// What makes it faster still.
+fn Form.rest(f: Form) -> Part { f.part(NEEDED, f.sections) }
+
+/// The last section that is here.
+fn Form.last(f: Form) -> str needs { std.sys.Env, std.sys.Fs } {
+    "${f.folder}/model${(if f.rest().is_here() { f.sections } else { NEEDED }) - 1}"
+}
+
+/// Brings everything on. Nothing waits for what comes after the model.
+fn prepare() needs { Readiness, Desk, window.Sys, neural.Sys, metal.Sys, Machine, std.Unsafe } {
+    let form = Form.of(Mac.this().chip)
+    let neural = uses_neural() catch { metal.Error { .. } | std.sys.IoError { .. } => false }
+    if neural { form.clear_others() } else { Readiness.set_neural(.Unused) }
+    if has_model() && Readiness.tuned().due() { Desk.tune_alone() }
+    let needed: Vec<Part> = [model()]
+    let rest: Vec<Part> = []
+    if neural { needed.push(form.needed()); if form.sections > NEEDED { rest.push(form.rest()) } }
+    if !needed.all({ p => p.is_here() }) { bring(needed, rest, { missing => note_missing(missing) }) }
+    // Of a model that has come only the last part was noted.
+    if !has_model() { arrive() }
+    if neural {
+        Readiness.set_last(form.last())
+        let failed = try { Readiness.set_neural(.Open { encoder: open_encoder(form)? }); "" } catch {
+            neural.Error { what } | metal.Error { what } => what
+            std.sys.IoError { kind, path } => "$path: ${kind.message()}"
+        }
+        if !failed.is_empty() { Readiness.set_neural(.Unused); count_failure(failed) }
+        window.notify()
+    }
+    if !Readiness.failed() && Readiness.tuned().due() { Desk.tune() }
+    else if Readiness.tuned() is .Found { tuning, by_hand, again: true, low_power, outdated, .. } {
+        // Also if Vein goes down in it, this one is the last.
+        keep(.Found { tuning, by_hand, low_power, outdated })
+        Desk.tune()
+    }
+    if neural && !form.rest().is_here() { bring([form.rest()], [], { _ => {} }) }
+}
+
+/// Notes how far the download is. The model comes first, and Vein begins to work with it at once.
+priv fn note_missing(missing: Missing) needs { Readiness, Desk, window.Sys, Machine } {
+    if Readiness.neural() is .Missing { .. } { Readiness.set_neural(.Missing { missing: missing.clone() }) }
+    if has_model() { return }
+    if model().is_here() { arrive() } else { Readiness.set_model(.Missing { missing: missing.clone() }) }
+}
+
+priv fn arrive() needs { Readiness, Desk, window.Sys, Machine } {
+    Readiness.set_model(.Here)
+    if Readiness.tuned().due() { Desk.tune_alone() }
+    window.notify()
+}
+
+/// Whether Vein uses the Neural Engine of this Mac.
+priv fn uses_neural() -> bool needs { metal.Sys, Machine } fails { metal.Error, std.sys.IoError } {
+    let pool = metal.Pool.open()
+    defer metal.Pool.close(move pool)
+    neural.allowed(metal.Gpu.open(kernels()?)?)
+}
+
+/// Removes what lies here for another chip.
+priv fn Form.clear_others(f: Form) needs { std.sys.Env, std.sys.Fs } {
+    for other in ["encoder", "encoder-fp16"] {
+        if other == f.folder { continue }
+        for old in [other.clone(), ".unfinished/$other"] { std.sys.Fs.remove_tree(std.path.join(support(), old)) ?? () }
+    }
+}
+
+/// The encoder that is here, as soon as somebody needs it.
+priv fn open_encoder(form: Form) -> neural.Encoder
+    needs { Readiness, window.Sys, neural.Sys, metal.Sys, Machine, std.Unsafe } fails { neural.Error, metal.Error, std.sys.IoError }
+{
+    let pool = metal.Pool.open()
+    defer metal.Pool.close(move pool)
+    let gpu = metal.Gpu.open(kernels()?)?
+    Readiness.set_neural(.Closed)
+    // The rest comes after this, so a Mac that is tuned opens the encoder at once. One that has given up on it does not,
+    // and where the GPU was faster alone, only the next tuning needs it.
+    let waits = match Readiness.tuned() { .Found { again: true, tuning, .. } if tuning.settings.layers == 0 => false, .Found { .. } => form.rest().is_here(), other => !other.due() }
+    if waits { Readiness.await_need() }
+    count_try()
+    defer take_back_try()
+    let of = if form.rest().is_here() { form.sections } else { NEEDED }
+    neural.Encoder.open(gpu, std.path.join(support(), form.folder), of * neural.SECTION, { opened => {
+        Readiness.set_neural(.Opening { opened, of })
+        window.notify()
+    } })?
+}
+
+/// The kernels of the GPU.
+fn kernels() -> str needs { std.sys.Process } fails { std.sys.IoError } { std.path.join(bundle()?, "Contents/Resources/vein.metallib") }

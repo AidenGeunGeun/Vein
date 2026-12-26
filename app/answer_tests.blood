@@ -1,0 +1,326 @@
+namespace app
+
+/// Whether each of the commands in `line` can be run as it stands, or asks for help.
+priv fn is_command(line: str) -> bool needs { std.sys.Fs } {
+    [c.clone() for c in line.split(" && ")].all { c =>
+        let words: Vec<str> = [w.clone() for w in c.split(" ") if !w.is_empty()]
+        !words.is_empty() && words[0] == "vein" && (try { let _ = understood(words[1..words.len()])?; true } catch { Help { .. } => true, Problem { .. } => false })
+    }
+}
+
+/// The options that a text names.
+priv fn options_in(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for w in text.replace("[", " ").replace("]", " ").split(" ") {
+        let w = w.trim()
+        if w.starts_with("--") && !w.starts_with("--help") && !found.contains(w) { found.push(w.clone()) }
+    }
+    found.sort()
+    found
+}
+
+test "the page has every command with its options, and no other" {
+    let names: Vec<str> = [c.name.clone() for c in cli.describe<Request>("").cmds if c.name != "vein"]
+    assert names.len() == PAGE.lines().filter({ l => l.starts_with("  vein ") }).len()
+    for name in names {
+        assert usage(name).starts_with("vein $name")
+        // Only tune has a help of its own.
+        if name == "tune" { continue }
+        let help = try { let _ = cli.parse<Request>([name.clone(), "--help"])?; "" } catch { cli.Usage { message, .. } => message }
+        assert options_in(help) == options_in(usage(name))
+    }
+    let examples: Vec<str> = [l[2..l.find("    ")?].trim().clone() for l in TUNING.lines() if l.starts_with("  vein ")]
+    assert !examples.is_empty()
+    provide { std.sys.Host } { for e in examples { assert is_command(e) } }
+}
+
+test "a name that Vein does not know leads to what was meant, and never to what ends something" {
+    let typed: Vec<(str, str)> = [
+        ("show 7k2m9xqa --from 34:10", "vein transcript 7k2m9xqa --from 34:10")
+        ("read 7k2m9xqa --json", "vein transcript 7k2m9xqa")
+        ("ls", "vein list")
+        ("find a&b c", "vein search 'a&b' c")
+        ("retranscribe 7k2m9xqa", "vein transcribe 7k2m9xqa --force")
+        ("again 7k2m9xqa --lang ko", "vein transcribe 7k2m9xqa --language ko")
+        ("start --source both", "vein record --system --mic")
+        ("start --source=microphone --title Seminar", "vein record --mic --title Seminar")
+        ("rm 7k2m9xqa", "vein delete 7k2m9xqa")
+        ("state --json", "vein status")
+        ("list --json", "vein list")
+        ("microphones", "vein config")
+        ("benchmark", "vein tune")
+        ("stopp", "vein --help")
+        ("transcribe --json", "vein --help")
+        ("record --source no-mic", "vein --help")
+        ("show", "vein --help")
+    ]
+    provide { std.sys.Host } {
+        // An ID stays one, and a file gets its whole path.
+        assert understood(["transcribe", "40rg626w", "lecture 5.wav"])? is .Transcribe { what, .. } && what[0] == "40rg626w" && what[1].starts_with("/")
+        for (line, next) in typed {
+            let args: Vec<str> = [w.clone() for w in line.split(" ")]
+            let refused = try { let _ = understood(args)?; "nothing" } catch { Problem { next, .. } => next, Help { .. } => "a help" }
+            assert refused == next
+        }
+    }
+}
+
+test "commands are named as Vein was called, and nothing else in an answer changes" {
+    let said = Recording { id: "7k2m9xqa", title: "\"next\":\"vein quit", state: .Waiting }
+    let (text, _) = Answer.Recordings { items: [said, Recording { id: "8k2m9xqa", state: .Waiting }] }.printed("'/A Disk/vein'")
+    assert text == "{\"next\":\"'/A Disk/vein' wait 7k2m9xqa 8k2m9xqa\",\"items\":[\n{\"id\":\"7k2m9xqa\",\"title\":\"\\\"next\\\":\\\"vein quit\",\"state\":\"waiting\"},\n{\"id\":\"8k2m9xqa\",\"state\":\"waiting\"}\n]}"
+}
+
+test "the command that keeps settings names exactly these" {
+    let s = schedule.Settings { layers: 28, neural_seconds: 36, multiply: .Tensor32, ..chips.M4_PRO }
+    let words: Vec<str> = [w.clone() for w in keep_command(s).split(" ")]
+    let request = cli.parse<Request>(words[1..words.len()].to_vec())?
+    assert request is .Tune { step: .Some(.Keep), layers: .Some(28), neural_seconds: .Some(36), slots: .Some(16), simdgroups: .Some(8), batch: .Some(8), multiply: .Some(.Tensor32) }
+}
+
+/// The errors in an answer: one about the request, or one of each recording.
+@derive(std.Json) priv struct Told { priv error: Option<Problem>, priv items: Vec<Failed> = [] }
+@derive(std.Json) priv struct Failed { priv error: Problem }
+
+test "every error says what happened and names a command that leads on" {
+    provide { std.sys.Host, window.Sys, audio.Sys, std.Unsafe } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            provide { Desk.Live, Readiness.Live, std.tasks.PoolTasks, record.Realtime, record.Memory, record.Sys, record.Devices.Live, record.Private, record.Files, record.Recorder.Live } {
+                let files: Vec<str> = ["${home.path()}/none.m4a", home.path()]
+                let wrong: Vec<(Request, u64)> = [
+                    (.Transcribe { what: files, title: .None, language: .None, keep: false, force: false, wait: 0 }, 2)
+                    (.Transcript { id: "none", from: Time { seconds: 0 }, to: .None }, 1)
+                    (.Wait { ids: ["none"], wait: 0 }, 1)
+                    (.Source { id: "none", system: true, mic: true, device: .None, ask: false }, 1)
+                    (.Stop { id: .Some("none") }, 1)
+                    (.Stop { id: .None }, 1)
+                    (.Cancel { id: .None }, 1)
+                    (.Config { change: ["set", "language", "korean"] }, 1)
+                ]
+                for (request, count) in wrong {
+                    let (text, exit) = carry_out(schedule.Progress.new(), request).printed("vein")
+                    assert exit == if request is .Config { .. } { 2 } else { 1 }
+                    let told = std.json.decode<Told>(text)?
+                    let errors: Vec<Problem> = if told.error is .Some(p) { [p] } else { [i.error.clone() for i in told.items] }
+                    assert errors.len() == count
+                    for p in errors { assert !p.code.is_empty() && !p.message.is_empty() && (is_command(p.next) || request is .Transcribe { .. }) }
+                }
+            }
+        }
+    }
+}
+
+test "an answer about several recordings has the exit status of the one that needs a person" {
+    let refused = Problem.io(.Denied, "/a.m4a", "vein status")
+    let missing = Problem.io(.NotFound, "/b.m4a", "vein status")
+    let (_, exit) = Answer.Recordings { items: [Recording { state: .Failed, error: .Some(refused) }, Recording { state: .Failed, error: .Some(missing) }, Recording { state: .Done }] }.printed("vein")
+    assert exit == 3
+}
+
+/// A wave of 16 samples.
+priv const WAVE: str = "RIFF4\0\0\0WAVEfmt \u{10}\0\0\0\u{1}\0\u{1}\0@\u{1f}\0\0@\u{1f}\0\0\u{1}\0\u{8}\0data\u{10}\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+
+test "a file that several ask for at once is transcribed once, and a recording that has just ended is known" {
+    provide { std.sys.Host, window.Sys, audio.Sys, std.Unsafe, std.tasks.PoolTasks } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        std.sys.write_text("${home.path()}/a.m4a", WAVE)?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            provide { Desk.Live, Readiness.Live, std.tasks.PoolTasks, record.Realtime, record.Memory, record.Sys, record.Devices.Live, record.Private, record.Files, record.Recorder.Live } {
+                let progress = schedule.Progress.new()
+                let file = "${home.path()}/a.m4a"
+                let answers: Vec<Recording> = []
+                scope {
+                    let asking = [fork { import(progress, file, .None, .None, false, false) } for _ in 0..8]
+                    for a in move asking { answers.push(a.join_ok().clone()) }
+                }
+                assert Desk.jobs().len() == 1
+                for r in answers { assert r.id == Desk.jobs()[0].id && r.state == .Waiting && r.error is .None }
+
+                write_down(Job { id: "ended", ..Desk.jobs()[0].clone() })?
+                let (text, _) = carry_out(progress, .Transcript { id: "ended", from: Time { seconds: 0 }, to: .None }).printed("vein")
+                assert text.contains("\"not_ready\"")
+
+                // Vein does not end for a newer one before the last is transcribed, nor while one that has just ended is not at the desk yet.
+                assert !is_free(progress) && carry_out(progress, .Quit).printed("vein").0.contains("\"busy\"")
+                assert Desk.next(progress) is .Recording { .. }
+                std.sys.Fs.remove_tree(folder(Desk.jobs()[0].id))?
+                Desk.end(.None)
+                assert !is_free(progress)
+                std.sys.Fs.remove_tree(folder("ended"))?
+                assert is_free(progress)
+                // One that somebody built is not replaced at all.
+                assert !std.sys.Fs.read_text("app/Info.plist")?.contains("SUFeedURL")
+                assert carry_out(progress, .Update { check: false, again: false }).printed("vein").0.contains("\"built_here\"")
+            }
+        }
+    }
+}
+
+priv fn day(n: i64) -> std.time.Timestamp { std.time.Timestamp { ns: n * 86_400_000_000_000 } }
+
+test "a recording has the date that its file or its Zoom folder says, unless that cannot be" {
+    provide { std.sys.Host } {
+        let written = day(20_800)
+        // The others are of a clock that was never set, in 1904, 1970, 1980 and 2000, and of one that is ahead of the file.
+        for (made, right) in [(20_700i64, 20_700i64), (-24_107, 20_800), (0, 20_800), (3_652, 20_800), (10_957, 20_800), (20_801, 20_800)] {
+            let (_, date, _) = origin("/a/memo.m4a", Look { written, made: .Some(day(made)) })?
+            assert date == civil(day(right))?
+        }
+        let (title, date, _) = origin("/Zoom/2026-12-22 14.00.12 운영체제/video1234567.mp4", Look { written, made: .None })?
+        assert title == "운영체제" && date == "2026-12-22 14:00:12"
+    }
+}
+
+test "a file that came in is taken in once, with its sound, also where Vein cannot read it" {
+    provide { std.sys.Host, window.Sys, audio.Sys, std.Unsafe } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            provide { Desk.Live, Readiness.Live, std.tasks.PoolTasks, record.Realtime, record.Memory, record.Sys, record.Devices.Live, record.Private, record.Files, record.Recorder.Live } {
+                for (drop, name, text) in [("1", "memo.wav", WAVE), ("2", "memo.wav", WAVE), ("3", "picture.png", "no sound")] {
+                    std.sys.Fs.make_dir_all("${inbox()}/$drop")?
+                    std.sys.write_text("${inbox()}/$drop/$name", text)?
+                }
+                let promised = "${inbox()}/${std.sys.Clock.wall().ns}"
+                std.sys.Fs.make_dir_all(promised)?
+                // Something that no drop has put there.
+                std.sys.write_text("${inbox()}/loose.wav", WAVE)?
+                let (came, more) = came_in(std.sys.Clock.wall())
+                assert came.len() == 3 && more && std.sys.Fs.exists("${inbox()}/loose.wav")?
+                for file in came { let _ = open_file(schedule.Progress.new(), file, true)? }
+                std.sys.write_text("$promised/late.wav", WAVE)?
+                let (late, _) = came_in(std.sys.Clock.wall())
+                assert late == ["$promised/late.wav"]
+                let jobs = Desk.jobs()
+                assert jobs.len() == 2
+                for j in jobs {
+                    assert j.stage is .Failed { .. } == j.source.ends_with(".png")
+                    assert j.kept() && std.sys.Fs.exists(j.source)?
+                }
+
+                // A person's own file stays, whatever its folder is called.
+                let own = "${inbox()} copy/own.wav"
+                std.sys.Fs.make_dir_all("${inbox()} copy")?
+                std.sys.write_text(own, "$WAVE ")?
+                for keep in [false, true] { let _ = open_file(schedule.Progress.new(), own, keep)? }
+                assert Desk.jobs().len() == 4 && std.sys.Fs.exists(own)?
+
+                // What was promised and never came needs another drop, also after the next start.
+                for file in ["$promised/never.wav", ""] {
+                    let id = open_file(schedule.Progress.new(), file, true)?
+                    assert left_over().filter({ j => j.id == id })[0].stage is .Failed { problem } && problem.code == "not_handed_over"
+                }
+            }
+        }
+    }
+}
+
+priv fn wish(id: str, force: bool) -> Request { .Transcribe { what: [id.clone()], title: .None, language: .None, keep: false, force, wait: 0 } }
+
+test "what is taken back is saved, also after the next start, until somebody wants it after all" {
+    provide { std.sys.Host, window.Sys, audio.Sys, std.Unsafe } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            provide { Desk.Live, Readiness.Live, std.tasks.PoolTasks, record.Realtime, record.Memory, record.Sys, record.Devices.Live, record.Private, record.Files, record.Recorder.Live } {
+                let progress = schedule.Progress.new()
+                let (runs, waits, again) = ("aaaaaaaa", "bbbbbbbb", "cccccccc")
+                let job = Job { id: runs.clone(), title: "", source: folder(runs), date: "2026-12-24 14:05:12", language: .Some(Language { code: "ko" }), stage: .Waiting }
+                queue(job, progress)?
+                queue(Job { id: waits.clone(), source: folder(waits), ..job.clone() }, progress)?
+                assert Desk.next(progress) is .Recording { job: first } && first.id == runs
+                for id in [runs.clone(), waits.clone()] { let _ = carry_out(progress, .Cancel { id: .Some(id.clone()) }) }
+                assert progress.stop.load(.Relaxed)
+                end_job(job, .Some(.Saved))
+                assert left_over().len() == 2
+                for j in left_over() { assert j.stage is .Saved }
+
+                for id in [runs.clone(), waits.clone()] { let _ = carry_out(progress, wish(id, false)) }
+                for j in left_over() { assert j.stage is .Waiting }
+
+                // Of one that is transcribed once more, the transcript from before stays, and nothing else.
+                std.sys.write_text("${home.path()}/a.wav", WAVE)?
+                let done = Job { id: again.clone(), title: "Before", source: "${home.path()}/a.wav", ..job.clone() }
+                store(done, Text { take: Take { sound: done.source.clone() }, length: Time { seconds: 1 }, heard: .NoSpeech })?
+                assert named(progress, [again.clone()])[0].state is .Done
+                let _ = carry_out(progress, wish(again, false))
+                assert named(progress, [again.clone()])[0].state is .Done
+                // A copy that is taken in for this would go when it is taken back.
+                assert import(progress, again, .None, .None, true, true).error is .Some(p) && p.code == "not_kept"
+                let _ = carry_out(progress, .Cancel { id: .Some(again.clone()) })
+                std.sys.Fs.rename("${home.path()}/a.wav", "${home.path()}/b.wav")?
+                let _ = carry_out(progress, wish(again, true))
+                std.sys.Fs.rename("${home.path()}/b.wav", "${home.path()}/a.wav")?
+                assert import(progress, again, .None, .None, true, true).error is .Some(p) && p.code == "not_kept"
+                let _ = carry_out(progress, .Cancel { id: .Some(again.clone()) })
+                // Repeating a command changes nothing, also where the sound is in the library already.
+                let own = "dddddddd"
+                let sound = put_sound("${home.path()}/a.wav", own, job.date)?
+                store(Job { id: own.clone(), title: "Own", source: sound.clone(), ..job.clone() }, Text { take: Take { sound }, length: Time { seconds: 1 }, heard: .NoSpeech })?
+                assert import(progress, own, .None, .None, true, false).state is .Done
+                let _ = carry_out(progress, wish(again, true))
+                assert named(progress, [again.clone()])[0].state is .Waiting
+                let _ = carry_out(progress, .Cancel { id: .Some(again.clone()) })
+                assert named(progress, [again.clone()])[0].state is .Done && left_over().len() == 2
+
+                // Vein may go down at any moment after an answer: what it says is on the disk by then.
+                assert Desk.next(progress) is .Recording { job: first } && first.id == runs
+                // Two may ask at once, and the engine take it in between.
+                Desk.add(job, progress)
+                let _ = carry_out(progress, .Cancel { id: .Some(runs.clone()) })
+                assert Desk.jobs().any({ j => j.id == runs && j.stage is .Running }) && left_over().any({ j => j.id == runs && j.stage is .Saved })
+            }
+        }
+    }
+}
+
+test "without a model the window only saves, and what a command brings in is transcribed" {
+    provide { std.sys.Host, window.Sys, audio.Sys, std.Unsafe } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            // Vein went down in both recordings, one of which had ended before that.
+            for (id, by_command, end) in [("aaaaaaaa", false, "\n{\"Ended\":{\"end\":\"DiskFull\",\"seconds\":70.5}}"), ("bbbbbbbb", true, "")] {
+                write_down(Job { id: id.clone(), title: "", source: folder(id), date: "2026-12-24 14:05:12", language: .None, stage: .Recording { by_command } })?
+                std.sys.write_text("${folder(id)}/recording.jsonl", "{\"Began\":{\"source\":\"Mac\"}}$end")?
+            }
+            // As they were noted until 2026-12-25.
+            for (id, cancelled) in [("cccccccc", true), ("dddddddd", false)] {
+                std.sys.Fs.make_dir_all(folder(id))?
+                std.sys.write_text("${folder(id)}/about.json", "{\"title\":\"$id\",\"source\":\"/a.m4a\",\"date\":\"2026-12-24 14:05:12\",\"language\":{\"code\":\"ko\"},\"tries\":0,\"cancelled\":$cancelled}")?
+            }
+            let file = "${home.path()}/a.wav"
+            std.sys.write_text(file, WAVE)?
+            for start in 0..2u64 {
+                provide { Desk.Live, Readiness.Live, std.tasks.PoolTasks, record.Realtime, record.Memory, record.Sys, record.Devices.Live, record.Private, record.Files, record.Recorder.Live } {
+                    let progress = schedule.Progress.new()
+                    // The model that has come by the second start changes nothing.
+                    if start == 1 { Readiness.set_model(.Here) }
+                    resume(progress)
+                    let all = named(progress, ["aaaaaaaa", "bbbbbbbb", "cccccccc", "dddddddd"])
+                    assert all[0].state is .Saved && all[0].length == "0:01:10" && all[0].note.contains("disk was full")
+                    assert all[1].state is .Waiting && all[1].note.contains("breaks off")
+                    assert all[2].state is .Saved && all[3].state is .Waiting
+
+                    if start == 1 { continue }
+                    std.sys.write_text("$file.png", "no sound")?
+                    let unreadable = open_file(progress, "$file.png", false)?
+                    assert named(progress, [unreadable.clone()])[0].state is .Failed && left_over().any({ j => j.id == unreadable && j.stage is .Failed { problem } && problem.message.contains("$file.png") })
+                    let dropped = open_file(progress, file, false)?
+                    assert open_file(progress, file, false)? == dropped
+                    assert named(progress, [dropped.clone()])[0].state is .Saved
+                    let asked = carry_out(progress, wish(file, false))
+                    assert asked is .Recordings { items } && items[0].id == dropped && items[0].state is .Waiting
+                }
+            }
+        }
+    }
+}

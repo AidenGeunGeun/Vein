@@ -1,0 +1,66 @@
+/// `vein-pack SOURCE FOLDER`: makes the model folder that Vein opens, which must not exist yet, from what `tools/convert` writes.
+///
+/// The engine's own kernels put the matrices into the order they are read in, so that the engine maps the file and starts.
+namespace vein_pack
+
+/// How far `weights.bin` is written, and what `index.json` will say of it.
+priv struct Bundle { size: u64, entries: Vec<str> }
+
+priv fn Bundle.add(mut b: Bundle, file: std.os.Fd, name: str, kind: model.Kind, shape: [u64], numbers: [u8])
+    needs { std.sys.Fs } fails { std.sys.IoError }
+{
+    let at = (b.size + 127) / 128 * 128
+    b.size = at + std.sys.Fs.write_at(file, at, numbers)?
+    b.entries.push("\"$name\": {\"dtype\": \"${kind.name()}\", \"shape\": ${shape.to_vec()}, \"offset\": $at}")
+}
+
+priv fn Bundle.add_packed(mut b: Bundle, file: std.os.Fd, p: model.Packed) needs { std.sys.Fs } fails { std.sys.IoError } {
+    b.add(file, p.name, p.kind, [p.rows, p.cols], p.codes)?
+    match p.kind {
+        .Q4 => b.add(file, "${p.name}.s", .F16, [p.rows, p.cols / 32, 2], p.scales)?
+        .I8 => b.add(file, "${p.name}.s", .F32, [p.rows], p.scales)?
+        .F16 | .F32 => {}
+    }
+}
+
+/// Whether Vein reads this tensor of the source as it is. The encoder's matrices, all int8 or fp16, it reads only as
+/// [[encoder.pack]] gives them.
+priv fn is_read(name: str, kind: model.Kind) -> bool {
+    let encoding = name.starts_with("enc.") || name.starts_with("sub.")
+    !encoding || kind == .F32 && !name.ends_with(".w.s")
+}
+
+priv fn run(source: str, folder: str) needs { metal.Sys, std.Unsafe, std.sys.Host }
+    fails { metal.Error, model.Error, std.sys.IoError, std.os.Errno, std.json.Bad, std.Malformed }
+{
+    let pool = metal.Pool.open()
+    defer metal.Pool.close(move pool)
+    let gpu = metal.Gpu.open("build/vein.metallib")?
+    let m = model.Model.open(source)?
+    defer model.Model.close(move m)?
+    std.sys.Fs.create_dir_mode(folder, 0o755)?
+    errdefer std.sys.Fs.remove_tree(folder) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("cannot remove $folder") }
+    let file = std.sys.Fs.open(std.path.join(folder, "weights.bin"), .CreateNew)?
+    defer std.sys.Fs.close(move file)?
+    let b = Bundle { size: 0, entries: [] }
+    m.each(|name, kind, shape, bytes| { if is_read(name, kind) { b.add(file, name, kind, shape, bytes)? } })?
+    let weights = gpu.wrap(m.weights())?
+    encoder.pack(gpu, m, weights, |p| b.add_packed(file, p)?)?
+    decoder.pack(gpu, m, weights, |p| b.add_packed(file, p)?)?
+    std.sys.Fs.write(std.path.join(folder, "vocab.json"), std.sys.Fs.read(std.path.join(source, "vocab.json"))?)?
+    let config = std.text.from_utf8_slice(std.json.Cursor.new(std.sys.Fs.read(std.path.join(source, "index.json"))?).field("config")?.raw()?)?
+    std.sys.write_text(std.path.join(folder, "index.json"), "{\"config\": $config, \"tensors\": {\n${std.text.join(b.entries, ",\n")}\n}}\n")?
+}
+
+pub fn main() -> u8 {
+    provide { metal.Sys, std.Unsafe, std.sys.Host, std.os.Libc } {
+        let args = std.os.args()
+        if args.len() != 2 { std.sys.Stdio.eprintln("usage: vein-pack SOURCE FOLDER"); return 2 }
+        try { run(args[0], args[1])?; 0 } catch {
+            metal.Error { what } | model.Error { what } => { std.sys.Stdio.eprintln(what); 1 }
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("cannot use $path"); 1 }
+            std.os.Errno { code } => { std.sys.Stdio.eprintln("system error $code"); 1 }
+            std.json.Bad { .. } | std.Malformed { .. } => { std.sys.Stdio.eprintln("index.json is malformed"); 1 }
+        }
+    }
+}

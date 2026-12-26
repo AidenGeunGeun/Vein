@@ -1,0 +1,227 @@
+/// The page that asks for the two permissions without which Vein's window shows nothing else. The line carries them, and at the first opening
+/// it draws itself across the window and beats once in the shape of the icon. Its views are made when it begins and thrown away when it has ended.
+namespace window
+
+/// What it asks for, from left to right. What macOS says about them comes in the same order.
+pub const ASKED: [record.Device; 2] = [.Microphone, .Mac]
+
+/// `stage` holds the others in the middle of the window. From `ready` on they can be seen, and the two buttons clicked. VoiceOver does not hear what is
+/// `unheard` until the end.
+struct Welcome { stage: Obj, sentence: Obj, asks: [Ask; 2], ready: f64, unheard: Vec<Obj> = [] }
+
+/// The button for one permission, and the words below it. `next` is the ring of the one to click, and `disc` its red once macOS allows it.
+@derive(Copy) struct Ask { button: Button, next: Obj, disc: Obj, words: Obj }
+
+/// How far the line lies above the middle of the window, how far each button stands beside that, and how far it is from the line up to the
+/// middle of the sentence and down to the words of the buttons.
+priv const LINE_HIGHER: f64 = 32.0
+priv const BESIDE: f64 = 104.0
+priv const SENTENCE_ABOVE: f64 = 150.0
+priv const WORDS_BELOW: f64 = 48.0
+/// The disc covers the ring.
+priv const DISC: f64 = LARGE + 2.0
+
+/// Seconds from the beginning until the red draws the line, until the beat in it falls flat, and until the red flows back to the first
+/// button and everything appears, one part so long after the other.
+priv const DRAWS: f64 = 0.3
+priv const FALLS: f64 = 1.75
+priv const APPEARS: f64 = 1.95
+priv const AFTER_EACH: f64 = 0.06
+
+/// Whether the person has yet to see how the line is drawn. Nobody sees that twice.
+priv fn first_opening() -> bool needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    !Sys.is_set(Sys.defaults(Sys.defaults_class()), string(MET))
+}
+priv const MET: str = "Welcomed"
+
+/// Whether the page is there.
+pub fn Window.asks(w: Window) -> bool { w.welcome is .Some(_) }
+
+/// Fills the window with the page.
+pub fn Window.greet(mut w: Window, said: [record.Permission; 2]) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    if w.stage is .Some(_) { w.end_stage() }
+    let draws = first_opening() && !calm()
+    Sys.set_on(Sys.defaults(Sys.defaults_class()), true, string(MET))
+    let unheard = w.clear()
+    // The grey line is there from the first frame.
+    keep_still(true)
+    w.buttons.hide()
+    w.vein.lie(.Some(w.across()), 0.0, WIDTH + BELOW + ABOVE)
+    let appears = if draws { APPEARS } else { 0.0 }
+    let first = Welcome.open(Sys.content(w.frame), Sys.delegate(w.frame), Sys.time() + appears)
+    first.unheard = unheard
+    w.welcome = .Some(first.clone())
+    w.ask(said)
+    keep_still(false)
+
+    let long = w.across().size.w
+    if draws {
+        w.vein.fill(long, 0.0, AT_ONCE)
+        w.vein.fill(long, 1.0, DRAW, DRAWS)
+        w.vein.fill(long, reach(said, long), INTRODUCE, APPEARS)
+        w.vein.beat(Beat { from: (long - 300.0) / 2.0, long: 300.0, high: 92.0, falls: Sys.time() + FALLS })
+    }
+    let parts = first.parts()
+    for i in 0..parts.len() { haze(parts[i], true, appears + i.to_f64() * AFTER_EACH, 0.0) }
+}
+
+/// Where the line lies, from edge to edge.
+priv fn Window.across(w: Window) -> Rect needs { Sys } {
+    let all = Sys.frame(Sys.content(w.frame)).size
+    Rect { at: Point { y: all.h / 2.0 + LINE_HIGHER }, size: Size { w: all.w, h: 0.0 } }
+}
+
+/// The red goes as far as the middle of the first button that is not allowed, or through both.
+priv fn reach(said: [record.Permission; 2], long: f64) -> f64 {
+    for i in 0..2 { if said[i].is_open() { return 0.5 + SIDES[i] * BESIDE / long } }
+    1.0
+}
+priv const SIDES: [f64; 2] = [-1.0, 1.0]
+
+/// Whether the person can still do something about it. Nobody can about what the Mac's owner forbids or what macOS does not say.
+priv fn record.Permission.is_open(p: record.Permission) -> bool { p is .NotAsked | .Refused }
+
+/// Brings the page up to date with what macOS says, and with the size of the window.
+pub fn Window.ask(w: Window, said: [record.Permission; 2]) needs { Sys } {
+    let .Some(first) = w.welcome else { return }
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    w.vein.lie(.Some(w.across()), reach(said, w.across().size.w), WIDTH + BELOW + ABOVE)
+    let ready = calm() || Sys.time() > first.ready
+    for i in 0..2 { first.asks[i].tell(ASKED[i], said[i], said[i].is_open() && (i == 0 || !said[0].is_open()), ready) }
+    if !said[0].is_open() && !said[1].is_open() { haze(first.sentence, false, 0.0, 0.0) }
+}
+
+/// Lets the heart beat once: one hears it, and sees it in the red beside a button.
+pub fn Window.beat(w: Window, said: [record.Permission; 2]) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    heartbeat(1.0)
+    let middle = w.across().size.w / 2.0
+    let away = BESIDE + LARGE / 2.0 + EDGE
+    let long = 150.0
+    let now = Sys.time()
+    w.vein.beat(Beat { from: if said[0] is .Allowed { middle + away } else { middle - away - long }, long, high: 46.0, rises: now, falls: now + 0.35 })
+}
+
+/// Lets one hear the heart, so loud from 0 to 1.
+fn heartbeat(loud: f64) needs { Sys } {
+    let .Some(heart) = Sys.sound(Sys.sound_class(), string(HEART)) else { return }
+    // One that still sounds would not begin anew.
+    let _ = Sys.stop(heart)
+    Sys.set_volume(heart, loud.to_f32())
+    let _ = Sys.play(heart)
+}
+const HEART: str = "heartbeat"
+
+/// Ends it. Everything else is still hidden, until [[Window.prepare]].
+pub fn Window.part(mut w: Window) needs { Sys } {
+    let .Some(first) = w.welcome.clone() else { return }
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    w.welcome = .None
+    w.vein.hear(0.0, 0.0)
+    w.vein.stop()
+    for view in first.parts() { haze(view, false, 0.0, 0.0) }
+    Sys.perform(first.stage, Sys.selector(c"removeFromSuperview"), first.stage, REST * LEAVE.seconds)
+    for part in first.unheard { Sys.set_unheard(part, false) }
+}
+
+/// What can be seen, in the order in which it appears.
+priv fn Welcome.parts(f: Welcome) -> [Obj; 5] { [f.sentence, f.asks[0].button.view, f.asks[0].words, f.asks[1].button.view, f.asks[1].words] }
+
+fn Welcome.open(room: Obj, delegate: Obj, ready: f64) -> Welcome needs { Sys } {
+    let w = WORDS
+    let all = Sys.frame(room).size
+    let stage = plate(CLEAR, Rect { at: Point { x: (all.w - LEAST_ROOM.w) / 2.0, y: (all.h - LEAST_ROOM.h) / 2.0 }, size: LEAST_ROOM }, MIDDLE)
+    let line = LEAST_ROOM.h / 2.0 + LINE_HIGHER
+    let sentence = label("SemiBold", INK)
+    Sys.set_font(sentence, font("SemiBold", TITLE))
+    Sys.set_string(sentence, string(w.allow_each))
+    let size = size(sentence)
+    place(sentence, Rect { at: Point { x: ((LEAST_ROOM.w - size.w) / 2.0).floor(), y: (line + SENTENCE_ABOVE - size.h / 2.0).floor() }, size }, 0)
+    let asks = [Ask.open(stage, delegate, ASKED[0], line, SIDES[0]), Ask.open(stage, delegate, ASKED[1], line, SIDES[1])]
+    unseen(sentence)
+    Sys.add(stage, sentence)
+    Sys.add(room, stage)
+    Welcome { stage, sentence, asks, ready }
+}
+
+/// What a device is for.
+priv fn purpose(device: record.Device) -> str { match device { .Microphone => WORDS.lectures, .Mac => WORDS.videos } }
+
+priv fn Ask.open(stage: Obj, delegate: Obj, device: record.Device, line: f64, side: f64) -> Ask needs { Sys } {
+    let (name, symbol, _) = named(device)
+    let purpose = purpose(device)
+    let button = Button.symbol(Command.Allow { device }.number(), delegate)
+    Sys.set_image(button.inside, icon(symbol, LARGE_SYMBOL))
+    let whole = square(0.0, 0.0, LARGE)
+    Sys.set_corners(layer(button.shade), LARGE / 2.0)
+    // The line does not show through. What lies there looks like what is around it.
+    let hole = Sys.autorelease(Sys.new(class_of(c"VeinHole", Sys.blur_class(), [(c"hitTest:", Sys.nobody_code().raw(), c"@@:{CGPoint=dd}")])))
+    Sys.set_material(hole, SIDEBAR_BLUR)
+    let (ring, next, disc) = (veil(CLEAR, whole, 0), veil(CLEAR, whole, 0), veil(RED, square(-1.0, -1.0, DISC), 0))
+    edge(ring, LINE)
+    edge(next, INK)
+    for r in [ring, next] { Sys.set_edge(layer(r), THICKER) }
+    place(hole, whole, 0)
+    Sys.add(hole, plate(HAZE, whole, 0))
+    for v in [hole, ring, next, disc] { Sys.set_corners(layer(v), Sys.frame(v).size.w / 2.0) }
+    Sys.set_clips(layer(hole), true)
+    for v in [next, disc] { Sys.set_alpha(v, 0.0) }
+    swell(disc, 0.0, AT_ONCE)
+
+    let words = veil(CLEAR, Rect { at: Point {}, size: Size { w: 2.0 * BESIDE, h: WORDS_BELOW } }, 0)
+    let top = WORDS_BELOW
+    for (text, tone) in [(name, INK), (purpose, QUIET)] {
+        let l = label("Regular", tone)
+        Sys.set_string(l, string(text))
+        // The button says the same.
+        Sys.set_heard(Sys.cell(l), false)
+        let size = size(l)
+        place(l, Rect { at: Point { x: ((2.0 * BESIDE - size.w) / 2.0).floor(), y: top - size.h }, size }, 0)
+        Sys.add(words, l)
+        top -= 23.0
+    }
+    let x = LEAST_ROOM.w / 2.0 + side * BESIDE
+    place(button.view, square(x - LARGE / 2.0, line - LARGE / 2.0, LARGE), 0)
+    place(words, Rect { at: Point { x: x - BESIDE, y: line - 2.0 * WORDS_BELOW }, size: Sys.frame(words).size }, 0)
+    for v in [hole, button.shade, ring, next, disc, button.inside] { Sys.add(button.view, v) }
+    for v in [button.view, words] {
+        unseen(v)
+        Sys.add(stage, v)
+    }
+    Ask { button, next, disc, words }
+}
+
+/// Shows what macOS says about the device. A click on one that is refused leads to System Settings, but nobody can change what the Mac's
+/// owner forbids.
+priv fn Ask.tell(a: Ask, device: record.Device, said: record.Permission, next: bool, ready: bool) needs { Sys } {
+    let w = WORDS
+    let (name, symbol, without) = named(device)
+    let (state, sign, tone) = match said {
+        .Allowed => (", ${w.allowed}", symbol, BLACK)
+        .Refused => (", ${w.not_allowed}", without, INK)
+        .Forbidden => (", ${w.not_allowed}", without, QUIET)
+        .NotAsked | .Unknown => ("", symbol, INK)
+    }
+    let title = "$name, ${purpose(device)}$state"
+    let before = Sys.utf8(Sys.title(a.button.view)) ?? ""
+    if before != title {
+        Sys.set_title(a.button.view, string(title))
+        if before.ends_with(w.not_allowed) || title.ends_with(w.not_allowed) { turn_into(a.button.inside, sign, LARGE_SYMBOL) }
+        Sys.set_tint(a.button.inside, color(tone))
+        dissolve(a.button.inside)
+    }
+    let on = !(said is .Forbidden | .Unknown)
+    fade(a.button.inside, if on { 1.0 } else { FAINT }, APPEAR)
+    Sys.set_enabled(a.button.view, on && ready)
+    fade(a.next, if next { 1.0 } else { 0.0 }, MOVE)
+    let full = if said is .Allowed { 1.0 } else { 0.0 }
+    swell(a.disc, full, MOVE)
+    fade(a.disc, full, MOVE)
+}

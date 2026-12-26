@@ -1,0 +1,108 @@
+/// Vein, the app, and `vein`, the command that asks it.
+namespace app
+
+/// What Vein uses of macOS. A task may not have all of `std.sys.Host`, nor an environment that could change.
+layer Machine = { std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live }
+
+const BACKGROUND: str = "--background"
+
+pub fn main() -> u8 {
+    provide { Machine, std.Unsafe } { provide {
+        Desk.Live, Readiness.Live, window.Sys, neural.Sys, metal.Sys, audio.Sys, std.os.Libc, std.tasks.PoolTasks
+        record.Realtime, record.Memory, record.Sys, record.Devices.Live, record.Private, record.Files, record.Recorder.Live
+    } {
+        let args = std.os.args()
+        let called = (std.sys.Env.arg0_bytes() ?? std.bytes.Bytes.new()).to_str() ?? ""
+        let background = args == [BACKGROUND]
+        // macOS starts an app by its path inside the bundle, a person or an agent the command through a link.
+        if called.contains(".app/Contents/MacOS/") && (background || args.len() == 0) {
+            try { if misplaced()? { install()?; 0 } else { run(!background)? } } catch {
+                std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$path: $kind"); 1 }
+                std.os.Errno { code } => { std.sys.Stdio.eprintln(if code == std.os.EAGAIN { "Vein runs already" } else { "macOS error $code" }); 1 }
+            }
+        } else if args.len() == 2 && args[0] == AFTER_UPDATE { open_after_update(args[1]); 0 } else { command(called, args) }
+    } }
+}
+
+/// Requests answered at the same time. One can hang for as long as macOS asks the person whether Vein may open a folder.
+priv const CALLERS: u64 = 4
+
+/// The app. With `visible` it starts with its window open.
+priv fn run(visible: bool) -> u8
+    needs { Desk, Readiness, record.Recorder, record.Devices, record.Sys, window.Sys, neural.Sys, metal.Sys, audio.Sys, Machine, std.os.Libc, std.Unsafe, std.tasks.Tasks }
+    fails { std.sys.IoError, std.os.Errno }
+{
+    let lock = alone()?
+    defer std.sys.Fs.close_quiet(move lock)
+    let listener = listen()?
+    defer std.sys.Net.close_quiet(move listener)
+    let progress = schedule.Progress.new()
+    let requests = std.sync.Channel.unbounded<Errand>()
+    defer std.sync.Channel.release(move requests)
+    // What the person wants to allow, and how loud it is.
+    let wanted = std.sync.Channel.unbounded<Option<Wanted>>()
+    defer std.sync.Channel.release(move wanted)
+    let levels = std.sync.Channel.unbounded<(record.Device, f32)>()
+    defer std.sync.Channel.release(move levels)
+    let phrases = std.sync.Channel.unbounded<window.Phrase>()
+    defer std.sync.Channel.release(move phrases)
+    recall()
+    let names: Vec<str> = [name.clone() for (_, name) in LANGUAGES]
+    let w = window.Window.open(names, inbox())
+    let start = std.sys.Clock.wall()
+    resume(progress)
+    scope {
+        let mac = fork { listen_to(.Mac) }
+        let microphone = fork { listen_to(.Microphone) }
+        let watching = fork { watch_microphones() }
+        let collecting = fork { provide { Machine } { collect(progress) } }
+        let preparing = fork { provide { Machine } { prepare() } }
+        let working = fork { provide { Machine } { work(progress) } }
+        let handling = fork { provide { Machine } { handle_requests(progress, requests) } }
+        let overhearing = fork { provide { Machine } { overhear(wanted, levels) } }
+        let arriving = fork { provide { Machine } { take_up(start) } }
+        let seeking = fork { provide { Machine } { seek(progress, phrases) } }
+        let serving = [fork { provide { Machine } { serve(progress, listener) } } for _ in 0..CALLERS]
+        // Vein ends with its process, from the menu or by [[converse]].
+        watch(mut w, visible, progress, requests, wanted, levels, phrases)
+        mac.join_ok()
+        microphone.join_ok()
+        watching.join_ok()
+        collecting.join_ok()
+        preparing.join_ok()
+        working.join_ok()
+        handling.join_ok()
+        for s in move serving { s.join_ok() }
+        overhearing.join_ok()
+        arriving.join_ok()
+        seeking.join_ok()
+    }
+    0
+}
+
+/// Answers one request after the other. None takes long: whoever waits for a recording asks again.
+priv fn serve(progress: schedule.Progress, listener: std.os.Fd) needs { Desk, Readiness, record.Recorder, window.Sys, audio.Sys, Machine } {
+    // It fails where the caller left before it had its answer.
+    while true { converse(progress, std.sys.Unix.accept(listener) ?? continue) ?? () }
+}
+
+priv fn converse(progress: schedule.Progress, move line: std.os.Fd) needs { Desk, Readiness, record.Recorder, window.Sys, audio.Sys, Machine } fails { std.sys.IoError, std.Malformed } {
+    defer std.sys.Net.close_quiet(move line)
+    let asked = hear(line)?
+    Desk.attend(true)
+    defer Desk.attend(false)
+    let request = std.json.decode<Request>(asked) catch { std.json.Bad { .. } => { say(line, std.json.encode(other_version().answer()))?; return } }
+    let answer = carry_out(progress, request)
+    if request is .Quit && answer is .Text { exit: 0, .. } {
+        // Without its end the command goes on listening until Vein is gone.
+        std.sys.Net.send(line, std.json.encode(answer))?
+        window.quit()
+        std.sys.Clock.sleep(std.time.seconds(5))
+        // A recording may have begun since then.
+        if running() is .None { leave(progress) }
+        return
+    }
+    say(line, std.json.encode(answer))?
+}
+
+fn other_version() -> Problem { Problem { code: "other_version", message: "The Vein that runs is of another version than this command.", next: "vein quit" } }

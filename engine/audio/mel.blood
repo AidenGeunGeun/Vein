@@ -1,0 +1,94 @@
+namespace audio
+
+pub const BINS: u64 = 128
+/// Samples from one frame to the next.
+pub const HOP: u64 = 160
+priv const WIDTH: u64 = 400
+priv const TRANSFORM: u64 = 512
+priv const POWERS: u64 = TRANSFORM / 2 + 1
+priv const PREEMPHASIS: f32 = 0.97
+priv const LOG_GUARD: f32 = 5.960464477539063e-08
+priv const NORM_GUARD: f64 = 1e-5
+priv const FORWARD: i32 = 1
+
+/// The tables behind [[Mel.features]], made once.
+pub struct Mel { priv setup: Ref, priv even: Vec<f32>, priv odd: Vec<f32>, priv filters: Vec<f32> }
+
+/// `window` holds 400 weights, `filters` 128 rows of 257: the model's `mel.window` and `mel.filters`.
+pub fn Mel.new(window: [f32], filters: [f32]) -> Mel
+    needs { Sys } fails { Error } requires window.len() == WIDTH && filters.len() == BINS * POWERS
+{
+    let .Some(setup) = Sys.transform_setup(0, TRANSFORM, FORWARD) else { fail Error { what: "no Fourier transform" } }
+    // vDSP's transform comes out doubled.
+    Mel {
+        setup
+        even: [window[2 * i] * 0.5 for i in 0..WIDTH / 2]
+        odd: [window[2 * i + 1] * 0.5 for i in 0..WIDTH / 2]
+        filters: [filters[i % BINS * POWERS + i / BINS] for i in 0..BINS * POWERS]
+    }
+}
+
+/// How many feature frames `samples` samples give. Fewer than two have no spread to normalize by, so nothing to hear.
+pub fn frames(samples: u64) -> u64 { samples / HOP }
+
+/// Log-mel features `[frames, 128]`, each bin normalized over the clip, as Cohere's feature extractor makes them without
+/// dither.
+pub fn Mel.features(m: Mel, samples: [f32]) -> Vec<f32> needs { Sys } requires frames(samples.len()) >= 2 {
+    let count = frames(samples.len())
+    let before = WIDTH / 2
+    let sound = Vec.filled(samples.len() + WIDTH, 0.0f32)
+    sound[before] = samples[0]
+    Sys.multiply_add(samples, 1, [-PREEMPHASIS], samples[1..], 1, mut sound[before + 1..], 1, samples.len() - 1)
+
+    let powers = Vec.filled(count * POWERS, 0.0f32)
+    let even = Vec.filled(TRANSFORM / 2, 0.0f32)
+    let odd = Vec.filled(TRANSFORM / 2, 0.0f32)
+    let re = Vec.filled(TRANSFORM / 2, 0.0f32)
+    let im = Vec.filled(TRANSFORM / 2, 0.0f32)
+    for t in 0..count {
+        // The window sits at the start of the transform, not its middle: a shift does not change the power.
+        Sys.multiply(sound[t * HOP..], 2, m.even, 1, mut even, 1, WIDTH / 2)
+        Sys.multiply(sound[t * HOP + 1..], 2, m.odd, 1, mut odd, 1, WIDTH / 2)
+        Sys.transform(m.setup, even, odd, mut re, mut im)
+        let row = t * POWERS
+        powers[row] = re[0] * re[0]
+        powers[row + POWERS - 1] = im[0] * im[0]
+        Sys.sum_squares(re[1..], 1, re[1..], 1, im[1..], 1, im[1..], 1, mut powers[row + 1..], 1, TRANSFORM / 2 - 1)
+    }
+
+    let mel = Vec.filled(count * BINS, 0.0f32)
+    Sys.matrix_multiply(powers, 1, m.filters, 1, mut mel, 1, count, BINS, POWERS)
+    for x in mut mel { x += LOG_GUARD }
+    let out = Vec.filled(count * BINS, 0.0f32)
+    Sys.logarithm(mut out, mel, [(count * BINS).to_i32()])
+    normalize(mut out, count)
+    out
+}
+
+/// Takes each bin's mean away and divides by its standard deviation (of a sample, so over `count - 1`).
+priv fn normalize(mut mel: [f32], count: u64) {
+    let mean = Vec.filled(BINS, 0.0f64)
+    for t in 0..count {
+        for i in 0..BINS { mean[i] += mel[t * BINS + i].to_f64() }
+    }
+    for m in mut mean { m /= count.to_f64() }
+    let spread = Vec.filled(BINS, 0.0f64)
+    for t in 0..count {
+        for i in 0..BINS {
+            let d = mel[t * BINS + i].to_f64() - mean[i]
+            spread[i] += d * d
+        }
+    }
+    let scale: Vec<f32> = [(1.0 / ((s / (count - 1).to_f64()).sqrt() + NORM_GUARD)).to_f32() for s in spread]
+    let centre: Vec<f32> = [m.to_f32() for m in mean]
+    for t in 0..count {
+        for i in 0..BINS { mel[t * BINS + i] = (mel[t * BINS + i] - centre[i]) * scale[i] }
+    }
+}
+
+/// The product of a matrix of `rows` rows and one of `cols` columns, both row after row.
+pub fn multiply(a: [f32], b: [f32], mut out: [f32], rows: u64, cols: u64) needs { Sys }
+    requires rows > 0 && cols > 0 && a.len() / rows == b.len() / cols && out.len() == rows * cols
+{
+    Sys.matrix_multiply(a, 1, b, 1, mut out, 1, rows, cols, a.len() / rows)
+}

@@ -1,0 +1,145 @@
+/// The library: a folder that holds each transcript as one Markdown file. People and other programs may read, rename, move
+/// and delete the files, so nothing is remembered about them here.
+namespace app
+
+/// Not in Documents, which macOS may upload to iCloud, and which it guards with a question.
+fn library() -> str needs { std.sys.Env } { std.path.join(std.sys.Env.var("HOME") ?? "", "Vein") }
+
+/// A transcript in the library.
+pub struct Entry { pub path: str, pub about: About }
+
+/// Enough for the header of a transcript, unless its recording has hundreds of gaps.
+priv const HEADER_ROOM: u64 = 16384
+
+/// Every transcript.
+fn entries() -> Vec<Entry> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<Entry> = []
+    if !std.sys.Fs.exists(library())? { return found }
+    for e in std.fs_ops.walk_dir(library())? {
+        if !e.is_dir && e.path.ends_with(".md") {
+            if About.read(start_of(e.path) ?? "") is .Some(about) { found.push(Entry { path: e.path.clone(), about }) }
+        }
+    }
+    found
+}
+
+priv fn start_of(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    let bytes = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(file, 0, HEADER_ROOM, mut bytes)?
+    let start = std.text.from_utf8_lossy(bytes)
+    if start.starts_with("---\n") && !start.contains(HEADER_END) { std.text.from_utf8_lossy(std.sys.Fs.read(path)?) } else { start }
+}
+
+/// What a transcript's file holds. Whoever changed it can have left letters in parts.
+fn written(path: str) -> str needs { window.Sys, std.sys.Fs } fails { std.sys.IoError } { window.composed(std.text.from_utf8_lossy(std.sys.Fs.read(path)?)) }
+
+/// What a transcript's file is called, without its ending: the day comes first, so that the folder is in order, unless the title has it.
+priv fn file_name(date: str, title: str) -> str { if title == unnamed(date) { title.clone() } else { "${date[0..10]} $title" } }
+
+/// The title is the file's name, without the date that [[file_name]] put before it.
+fn Entry.title(e: Entry) -> str {
+    let name = std.path.file_name(e.path) ?? ""
+    let title = name[0..name.len() - 3]
+    if title.starts_with("${e.about.date[0..10]} ") { title[11..title.len()].clone() } else { title.clone() }
+}
+
+/// Bytes a title may have, so that the date, a number and the ending still fit into the 255 of a file's name.
+priv const TITLE_ROOM: u64 = 200
+
+/// `title` as a file can be named: without slashes, colons and line breaks, and not hidden.
+fn clean(title: str) -> str needs { window.Sys } {
+    let out = ""
+    // Names from the Finder keep Korean as separate letters, which a search for the same word does not match.
+    for c in window.composed(title).chars() { out.push_char(if c < 32 || c == '/' || c == ':' { std.text.Char(32) } else { c }) }
+    let out = out.trim()
+    while out.starts_with(".") { out = out[1..out.len()].trim() }
+    out[0..out.floor_char_boundary(std.num.min(TITLE_ROOM, out.len()))].trim()
+}
+
+/// Puts a finished transcript into the library, in the place of the one with the same ID if there is one.
+fn put(about: About, title: str, text: str) needs { window.Sys, Machine } fails { std.sys.IoError, Problem } {
+    std.sys.Fs.make_dir_all(library())?
+    let unfinished = std.path.join(library(), ".unfinished")
+    std.sys.write_text(unfinished, text)?
+    for old in entries()? {
+        if old.about.id == about.id {
+            let _ = trash(old.path, about.id)?
+            place(unfinished, old.path[0..old.path.len() - 3])?
+            return
+        }
+    }
+    place(unfinished, std.path.join(library(), file_name(about.date, title)))?
+}
+
+/// Where the library keeps the sound of a recording, up to the ending of the file. The ID tells it from a file that somebody else put there.
+priv fn place_of_sound(id: str, date: str) -> str needs { std.sys.Env } { std.path.join(library(), "Audio/${date[0..10]} $id.") }
+
+/// Whether the library keeps this sound, so that Vein deletes it together with the transcript.
+fn in_library(sound: str, id: str, date: str) -> bool needs { std.sys.Env } { sound.starts_with(place_of_sound(id, date)) }
+
+/// Puts a copy of a recording's sound into the library, and returns its path.
+fn put_sound(sound: str, id: str, date: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let path = "${place_of_sound(id, date)}${std.path.extension(sound) ?? "m4a"}"
+    let folder = std.path.join(library(), "Audio")
+    std.sys.Fs.make_dir_all(folder)?
+    let unfinished = std.path.join(folder, ".unfinished")
+    let _ = std.sys.Fs.copy_file_with(sound, unfinished, std.sys.CopyOptions {})?
+    std.sys.Fs.rename(unfinished, path)?
+    path
+}
+
+/// Moves a file to `name`.md, or to the first free of `name` 2.md, `name` 3.md and so on. It never replaces a file.
+priv fn place(file: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$name.md"
+    let n: u64 = 2
+    // A link, unlike a rename, fails where there is a file already.
+    while !linked(file, path)? { path = "$name $n.md"; n += 1 }
+    std.sys.Fs.remove(file)?
+}
+
+priv fn linked(file: str, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { std.sys.Fs.link_os(std.path.OsPath.from_str(file), std.path.OsPath.from_str(path))?; true } catch {
+        std.sys.IoError { kind: .Exists, .. } => false
+        _ => ?
+    }
+}
+
+fn rename(e: Entry, title: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let name = std.path.join(std.path.parent(e.path) ?? "", file_name(e.about.date, title))
+    // A title that differs only in its capitals leads to this very file.
+    if is_one_file("$name.md", e.path) { std.sys.Fs.rename(e.path, "$name.md")? } else { place(e.path, name)? }
+}
+
+/// Whether both paths lead to one file. Which letters count as the same is up to the volume, so only that can tell.
+priv fn is_one_file(a: str, b: str) -> bool needs { std.sys.Fs } {
+    let (first, second) = (std.sys.Fs.stat(a) ?? return false, std.sys.Fs.stat(b) ?? return false)
+    first.file_id() is .Some(id) && second.file_id() == .Some(id)
+}
+
+/// Whether two paths have the same name, whatever their capitals and the way their Korean letters are put together.
+fn same_name(a: str, b: str) -> bool needs { window.Sys } { std.text.lower(window.composed(a)) == std.text.lower(window.composed(b)) }
+
+/// Whether two files hold the same.
+fn same_content(a: str, b: str) -> bool needs { std.sys.Process } {
+    let c = std.sys.command("/usr/bin/cmp")
+    c.args = ["-s", a.clone(), b.clone()]
+    try { let _ = std.sys.Process.run(c)?; true } catch { std.sys.Nonzero { .. } | std.sys.IoError { .. } => false }
+}
+
+/// What went to the Trash, and where it was.
+struct Trashed { there: str, was: str }
+
+/// Moves a transcript to the Trash. The sound goes with it where the library keeps it.
+fn Entry.trash(e: Entry) -> Vec<Trashed> needs { window.Sys, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let all: Vec<Trashed> = [app.trash(e.path, e.about.id)?]
+    if in_library(e.about.source, e.about.id, e.about.date) && std.sys.Fs.exists(e.about.source)? { all.push(app.trash(e.about.source, e.about.id)?) }
+    all
+}
+
+/// Moves what belongs to the recording `id` to the Trash.
+fn trash(path: str, id: str) -> Trashed needs { window.Sys } fails { Problem } {
+    let there = window.trash(path) catch { window.NotTrashed { why } => fail Problem { code: "not_trashed", message: "macOS could not move $path to the Trash: $why", next: "vein delete $id" } }
+    Trashed { there, was: path.clone() }
+}

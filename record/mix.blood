@@ -1,0 +1,67 @@
+/// How loud the two sides of a recording are together.
+namespace record
+
+/// Frames in a twentieth of a second, over which loudness is measured.
+priv const MOMENT: u64 = RATE / 20
+/// So many of them hold enough speech to judge a voice by: 3 s.
+priv const ENOUGH: u64 = 60
+/// As far as this a pause is near: 1 s.
+priv const NEAR: u64 = 20
+/// For so many of them after its last sound the call may still echo in the room.
+priv const ECHO: u64 = 6
+/// Exact silence.
+priv const NOTHING: f64 = -120.0
+/// A call is hardly ever quieter. What is, such as music turned down in its app, must not take the own voice down with it.
+priv const LEAST: f64 = -35.0
+
+priv fn decibels(sound: [f32]) -> f64 {
+    let sum: f64 = 0.0
+    for x in sound { sum += x.to_f64() * x.to_f64() }
+    10.0 * (sum / sound.len().to_f64() + 1e-12).log10()
+}
+
+/// The mean of loudnesses, as power.
+priv fn mean(moments: [f64]) -> f64 {
+    let sum: f64 = 0.0
+    for db in moments { sum += std.f64.pow(10.0, db / 10.0) }
+    10.0 * (sum / moments.len().to_f64()).log10()
+}
+
+/// How loud a voice is, by the moments that stand out from the quietest one near them: a voice pauses all the time, and noise does
+/// not, even where it gets louder. None without enough of them.
+priv fn voice(moments: [f64]) -> Option<f64> {
+    if moments.len() < ENOUGH { return .None }
+    let sorted = moments.to_vec()
+    std.slice.sort_f64(mut sorted)
+    let least = sorted[sorted.len() - 20] - 25.0
+    let said: Vec<f64> = []
+    for i in 0..moments.len() {
+        let quietest = moments[i]
+        for db in moments[i - std.num.min(i, NEAR)..std.num.min(i + NEAR + 1, moments.len())] { quietest = std.num.min(quietest, db) }
+        if moments[i] > std.num.max(quietest + 12.0, least) { said.push(moments[i]) }
+    }
+    if said.len() < ENOUGH { .None } else { .Some(mean(said)) }
+}
+
+/// What makes the own voice as loud as the call. A person's microphone is often far quieter, but also hears the call from the
+/// loudspeakers, so it is judged only while the call is silent. Its noise stays 25 dB below the call: who only listens is not raised.
+priv fn gain(call: [f64], own: [f64]) -> f64 {
+    let .Some(said) = voice(call) else { return 1.0 }
+    let alone: Vec<f64> = []
+    let since: u64 = ECHO
+    for i in 0..call.len() {
+        since = if call[i] > said - 30.0 { 0 } else { since + 1 }
+        // Exact silence is a gap, and tells nothing of the noise.
+        if since > ECHO && own[i] > NOTHING + 1.0 { alone.push(own[i]) }
+    }
+    let .Some(answered) = voice(alone) else { return 1.0 }
+    std.slice.sort_f64(mut alone)
+    std.f64.pow(10.0, (std.num.max(said, LEAST) - std.num.max(answered, alone[alone.len() / 10] + 25.0)) / 20.0)
+}
+
+/// Bends what is louder than 0.7, so that two voices at once stay below 1.
+priv fn bend(x: f32) -> f32 {
+    if x.abs() <= 0.7 { return x }
+    let y = 1.0 - 0.09 / (x.abs() - 0.4)
+    if x < 0.0 { -y } else { y }
+}

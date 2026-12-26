@@ -1,0 +1,263 @@
+/// What Vein begins with on each chip.
+namespace chips
+
+/// A chip by the name that macOS gives it, and how many cores its GPU has. Both together tell how fast its units are.
+@derive(Eq, std.Json) pub struct Chip { pub name: str, pub cores: u64 }
+
+/// How Vein should begin on a chip. `measured` is there where somebody has tuned one. Without it the settings are arithmetic: what an M4 Pro
+/// took, scaled by the speed of the units and the memory (docs/macs.md). Where that says 37 or 38 layers it is 36, because on an M4 Pro a
+/// fifth section gained nothing.
+pub struct Known { pub chip: str, pub cores: u64, pub start: schedule.Settings, pub measured: Option<Measured> }
+
+/// Seconds of sound that became text in a second: with these settings, and with those that they replaced. `vein tune keep` writes it.
+pub struct Measured { pub vein: str, pub macos: str, pub speed: f64, pub before: f64 }
+
+/// This Mac's.
+pub fn Chip.this() -> Chip needs { std.sys.Process } {
+    let name = output("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"]).trim().clone()
+    for l in output("/usr/sbin/ioreg", ["-rc", "AGXAccelerator", "-d1"]).lines() {
+        if l.contains("\"gpu-core-count\" = ") { return Chip { name, cores: std.num.parse_u64(l.split(" = ")[1].trim()) ?? 0 } }
+    }
+    Chip { name, cores: 0 }
+}
+
+priv fn output(program: str, arguments: [str]) -> str needs { std.sys.Process } {
+    let c = std.sys.command(program)
+    for a in arguments { c.args.push(a.clone()) }
+    let ran = std.sys.Process.run(c) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return "" }
+    ran.stdout
+}
+
+/// What is known of a chip, or of the one that is nearest among those with its name.
+pub fn Chip.known(c: Chip) -> Option<Known> {
+    let best: Option<Known> = .None
+    for k in all() {
+        if k.chip != c.name { continue }
+        if best is .Some(b) && apart(b.cores, c.cores) <= apart(k.cores, c.cores) { continue }
+        best = .Some(k.clone())
+    }
+    best
+}
+
+/// Whether somebody has tuned this very chip.
+pub fn Chip.is_measured(c: Chip) -> bool { if c.known() is .Some(k) { k.cores == c.cores && k.measured is .Some(_) } else { false } }
+
+priv fn apart(a: u64, b: u64) -> u64 { std.num.max(a, b) - std.num.min(a, b) }
+
+/// The kernels worth timing here. Only from the M5 on has a GPU the matrix hardware for the others.
+pub fn Chip.multiplies(c: Chip) -> Vec<encoder.Multiply> {
+    if ["Apple M1", "Apple M2", "Apple M3", "Apple M4", "Apple A18"].any({ old => c.name.starts_with(old) }) { [.Simdgroups] } else { [.Simdgroups, .Tensor32, .Tensor64] }
+}
+
+/// What the tuner begins with. On a chip that nobody has entered, the M4 Pro's.
+pub fn Chip.start(c: Chip) -> schedule.Settings { if c.known() is .Some(k) { k.start } else { M4_PRO } }
+
+pub const M4_PRO: schedule.Settings = schedule.Settings { layers: 36, neural_seconds: 15, slots: 16, simdgroups: 8, batch: 8, multiply: .Simdgroups }
+
+priv fn all() -> Vec<Known> { [
+    Known {
+        chip: "Apple M1", cores: 7
+        start: schedule.Settings { layers: 43, neural_seconds: 11, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M1", cores: 8
+        start: schedule.Settings { layers: 42, neural_seconds: 12, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M1 Pro", cores: 14
+        start: schedule.Settings { layers: 33, neural_seconds: 21, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M1 Pro", cores: 16
+        start: schedule.Settings { layers: 32, neural_seconds: 24, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M1 Max", cores: 24
+        start: schedule.Settings { layers: 26, neural_seconds: 36, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M1 Max", cores: 32
+        start: schedule.Settings { layers: 23, neural_seconds: 36, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M1 Ultra", cores: 48
+        start: schedule.Settings { layers: 18, neural_seconds: 36, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M1 Ultra", cores: 64
+        start: schedule.Settings { layers: 15, neural_seconds: 36, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M2", cores: 8
+        start: schedule.Settings { layers: 42, neural_seconds: 11, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M2", cores: 10
+        start: schedule.Settings { layers: 40, neural_seconds: 13, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M2 Pro", cores: 16
+        start: schedule.Settings { layers: 35, neural_seconds: 20, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M2 Pro", cores: 19
+        start: schedule.Settings { layers: 33, neural_seconds: 24, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M2 Max", cores: 30
+        start: schedule.Settings { layers: 26, neural_seconds: 36, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M2 Max", cores: 38
+        start: schedule.Settings { layers: 23, neural_seconds: 36, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M2 Ultra", cores: 60
+        start: schedule.Settings { layers: 17, neural_seconds: 36, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M2 Ultra", cores: 76
+        start: schedule.Settings { layers: 15, neural_seconds: 36, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M3", cores: 8
+        start: schedule.Settings { layers: 43, neural_seconds: 10, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M3", cores: 10
+        start: schedule.Settings { layers: 42, neural_seconds: 12, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M3 Pro", cores: 14
+        start: schedule.Settings { layers: 36, neural_seconds: 16, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M3 Pro", cores: 18
+        start: schedule.Settings { layers: 36, neural_seconds: 21, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M3 Max", cores: 30
+        start: schedule.Settings { layers: 29, neural_seconds: 33, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M3 Max", cores: 40
+        start: schedule.Settings { layers: 25, neural_seconds: 36, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M3 Ultra", cores: 60
+        start: schedule.Settings { layers: 19, neural_seconds: 36, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M3 Ultra", cores: 80
+        start: schedule.Settings { layers: 16, neural_seconds: 36, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M4", cores: 8
+        start: schedule.Settings { layers: 44, neural_seconds: 9, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M4", cores: 10
+        start: schedule.Settings { layers: 43, neural_seconds: 11, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M4 Pro", cores: 16
+        start: M4_PRO
+        measured: .Some(Measured { vein: "0.1.0", macos: "27.4", speed: 293.0, before: 107.0 })
+    }
+    Known {
+        chip: "Apple M4 Pro", cores: 20
+        start: schedule.Settings { layers: 35, neural_seconds: 19, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M4 Max", cores: 32
+        start: schedule.Settings { layers: 30, neural_seconds: 31, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M4 Max", cores: 40
+        start: schedule.Settings { layers: 26, neural_seconds: 36, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple A18 Pro", cores: 5
+        start: schedule.Settings { layers: 45, neural_seconds: 5, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M5", cores: 8
+        start: schedule.Settings { layers: 40, neural_seconds: 15, multiply: .Tensor64, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M5", cores: 10
+        start: schedule.Settings { layers: 39, neural_seconds: 19, multiply: .Tensor64, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M5 Pro", cores: 16
+        start: schedule.Settings { layers: 27, neural_seconds: 36, multiply: .Tensor32, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M5 Pro", cores: 20
+        start: schedule.Settings { layers: 25, neural_seconds: 36, multiply: .Tensor32, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M5 Max", cores: 32
+        start: schedule.Settings { layers: 19, neural_seconds: 36, multiply: .Tensor32, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M5 Max", cores: 40
+        start: schedule.Settings { layers: 16, neural_seconds: 36, multiply: .Tensor32, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M5 Ultra", cores: 64
+        start: schedule.Settings { layers: 10, neural_seconds: 36, multiply: .Tensor32, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M5 Ultra", cores: 80
+        start: schedule.Settings { layers: 9, neural_seconds: 36, multiply: .Tensor32, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M6", cores: 10
+        start: schedule.Settings { layers: 0, neural_seconds: 36, multiply: .Tensor64, ..M4_PRO }
+        measured: .None
+    }
+    Known {
+        chip: "Apple M6", cores: 12
+        start: schedule.Settings { layers: 0, neural_seconds: 36, multiply: .Tensor64, ..M4_PRO }
+        measured: .None
+    }
+] }

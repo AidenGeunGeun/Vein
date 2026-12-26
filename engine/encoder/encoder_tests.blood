@@ -1,0 +1,166 @@
+namespace encoder
+
+priv const CODES: u64 = WIDTH * 16 * SUB_CHANNELS * 2
+priv const SCALES: u64 = 2 * FEED * 4
+priv const QUARTERS: u64 = WIDTH * 9 * 4
+
+priv fn random(mut state: u64) -> u64 { state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); state ^ (state >> 29) }
+
+priv fn noise(count: u64, size: f32, seed: u64) -> Vec<f32> {
+    let state = seed
+    [size * ((random(mut state) % 2000).to_f32() / 1000.0 - 1.0) for _ in 0..count]
+}
+
+/// Adds an encoder of the right shapes whose matrices share one set of random numbers, read as int8 or fp16. Biases, norms and
+/// convolutions are all a quarter. The numbers are small because a multiply adds up to four of its inputs in fp16, and what
+/// the layers add to the residual stream grows with the third power of the weights.
+pub fn add_random(mut f: model.Folder) {
+    let codes = f.weights.len()
+    let bytes = std.bytes.Bytes.with_capacity(CODES + SCALES + QUARTERS)
+    let state: u64 = 1
+    // fp16: 1/16 to 1/8 of either sign
+    for _ in 0..CODES / 8 { bytes.push_u64_le(random(mut state) & 0x83FF_83FF_83FF_83FF | 0x2C00_2C00_2C00_2C00) }
+    // int8 rows: scale from 2^-15 to 2^-11, since rows of one tile differ
+    for _ in 0..SCALES / 4 { bytes.push_u32_le((random(mut state) & 0x01FF_FFFF | 0x3800_0000).to_u32()) }
+    for _ in 0..QUARTERS / 4 { bytes.push_u32_le(0.25f32.to_bits()) }
+    f.weights.append_copy(std.bytes.Bytes.into_vec(move bytes))
+    let scales = codes + CODES
+    let quarters = scales + SCALES
+
+    f.tensor("enc.out_norm", .F32, quarters, [WIDTH])
+    for name in ["sub.conv0", "sub.dw1", "sub.dw2"] {
+        f.tensor("$name.w", .F32, quarters, [SUB_CHANNELS, 9])
+        f.tensor("$name.b", .F32, quarters, [SUB_CHANNELS])
+    }
+    for (name, rows, cols) in [("sub.pw1", SUB_CHANNELS, SUB_CHANNELS), ("sub.pw2", SUB_CHANNELS, SUB_CHANNELS), ("sub.out", WIDTH, 16 * SUB_CHANNELS)] {
+        f.matrix("$name.w", .F16, rows, cols, codes, 0)
+        f.tensor("$name.b", .F32, quarters, [rows])
+    }
+    for i in 0..LAYERS {
+        let p = "enc.$i."
+        for (name, rows, cols, _) in MATRICES {
+            f.matrix("$p$name.w", .I8, rows, cols, codes, scales)
+            f.tensor("$p$name.b", .F32, quarters, [rows])
+        }
+        f.matrix("${p}attn.qkv.w", .I8, 3 * WIDTH, WIDTH, codes, scales)
+        f.tensor("${p}conv.dw.w", .F32, quarters, [WIDTH, 9])
+        f.tensor("${p}conv.dw.b", .F32, quarters, [WIDTH])
+        for name in ["norm_feed_forward1", "norm_self_att", "norm_conv", "norm_feed_forward2"] { f.tensor("$p$name", .F32, quarters, [WIDTH]) }
+        for name in ["attn.qn", "attn.kn"] { f.tensor("$p$name", .F32, quarters, [HEAD]) }
+    }
+}
+
+priv fn encode(gpu: metal.Gpu, e: Encoder, mut s: Stream, mels: [Mel], outs: [u64], out: metal.Buffer) -> Vec<f32>
+    needs { metal.Sys, std.Unsafe } fails { metal.Error }
+{
+    let c = gpu.commands()
+    let enc = c.encoder(.Concurrent)
+    e.encode(enc, mut s, mels, out, outs)
+    enc.end()
+    let _ = c.commit().wait()?
+    let frames: Vec<f32> = [0.0 for _ in 0..out.len / 4]
+    out.read_floats(0, mut frames)
+    frames
+}
+
+/// A clip's frames must not depend on the clips it shares a stream with, here one far louder than the others.
+priv fn check_batch(gpu: metal.Gpu, e: Encoder) needs { metal.Sys, std.Unsafe } fails { metal.Error } {
+    let mels: Vec<Mel> = []
+    let outs: Vec<u64> = []
+    let rows: u64 = 0
+    for (frames, size) in [(150u64, 100.0f32), (70, 1.0), (300, 1.0), (1, 1.0)] {
+        let buffer = gpu.buffer(frames * audio.BINS * 4, .Shared)?
+        buffer.write_floats(0, noise(frames * audio.BINS, size, frames))
+        mels.push(Mel { buffer, at: 0, frames })
+        outs.push(rows * WIDTH * 4)
+        rows += frames_of(frames)
+    }
+    let s = Stream.new(gpu, 11)?
+    let out = gpu.buffer(rows * WIDTH * 4, .Shared)?
+    let together = encode(gpu, e, mut s, mels, outs, out)?
+    let changed: u64 = 0
+    let broken: u64 = 0
+    for i in 0..mels.len() {
+        let alone = encode(gpu, e, mut s, [mels[i]], [0], out)?
+        for j in 0..frames_of(mels[i].frames) * WIDTH {
+            if alone[j].to_bits() != together[outs[i] / 4 + j].to_bits() { changed += 1 }
+            if !(alone[j].abs() < 1000.0) { broken += 1 }
+        }
+    }
+    assert changed == 0
+    // Not a number, after an overflow: the fault of one clip alone, or of this test's model.
+    assert broken == 0
+}
+
+/// Row `n` of an int8 matrix of the random model times `x`, plus its bias.
+priv fn row(weights: [u8], n: u64, x: [f32]) -> f32 {
+    let sum: f64 = 0.0
+    for k in 0..x.len() {
+        let byte = weights[n * x.len() + k].to_f64()
+        sum += (if byte < 128.0 { byte } else { byte - 256.0 }) * x[k].to_f64()
+    }
+    (sum * std.f32.from_bits(std.bytes.load_u32_le(weights, CODES + n * 4)).to_f64() + 0.25).to_f32()
+}
+
+/// A feed-forward must compute what the model defines, from the weights as they are stored: for frames multiplied in twos
+/// of groups, and for a group left over.
+priv fn check_feed_forward(gpu: metal.Gpu, e: Encoder, weights: [u8])
+    needs { metal.Sys, std.Unsafe } fails { metal.Error }
+{
+    let s = Stream.new(gpu, 3)?
+    s.arrange([3 * GROUP])
+    let before = noise(3 * GROUP * WIDTH, 3.0, 9)
+    s.residual.write_floats(0, before)
+    let c = gpu.commands()
+    let enc = c.encoder(.Concurrent)
+    e.blocks(enc, s, 0, 1, [])
+    enc.end()
+    let _ = c.commit().wait()?
+    let after: Vec<f32> = [0.0 for _ in 0..before.len()]
+    s.residual.read_floats(0, mut after)
+    for t in [2u64, 13, 21] {
+        let at: Vec<u64> = [(t / GROUP * WIDTH + k) * GROUP + t % GROUP for k in 0..WIDTH]
+        let square: f32 = 0.0
+        for i in at { square += before[i] * before[i] }
+        let x: Vec<f32> = [before[i] * 0.25 / (square / WIDTH.to_f32()).sqrt() for i in at]
+        let hidden: Vec<f32> = []
+        for n in 0..FEED {
+            let gate = row(weights, n, x)
+            hidden.push(gate / (1.0 + (-gate).exp()) * row(weights, FEED + n, x))
+        }
+        let difference: f32 = 0.0
+        let size: f32 = 0.0
+        for n in 0..WIDTH {
+            let added = 0.5 * row(weights, n, hidden)
+            let error = after[at[n]] - before[at[n]] - added
+            difference += error * error
+            size += added * added
+        }
+        assert (difference / size).sqrt() < 0.01
+    }
+}
+
+@tag("slow")
+test "the encoder keeps clips apart and multiplies as the model says" {
+    provide { std.sys.Host, metal.Sys, std.Unsafe } {
+        let dir = std.r#test.TempDir.with_prefix("vein-encoder")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let pool = metal.Pool.open()
+        defer metal.Pool.close(move pool)
+        let gpu = metal.Gpu.open("build/vein.metallib")?
+        let folder = model.Folder.new()
+        add_random(mut folder)
+        folder.write(dir.join("plain"))?
+        let plain = model.Model.open(dir.join("plain"))?
+        defer model.Model.close(move plain)?
+        pack(gpu, plain, gpu.wrap(plain.weights())?, |p| folder.add_packed(p))?
+        folder.write(dir.path())?
+        let m = model.Model.open(dir.path())?
+        defer model.Model.close(move m)?
+        for multiply in [Multiply.Simdgroups, .Tensor32, .Tensor64] {
+            let e = Encoder.load(gpu, m, Weights.open(gpu, m, multiply)?)?
+            check_batch(gpu, e)?
+            check_feed_forward(gpu, e, folder.weights)?
+        }
+    }
+}

@@ -1,0 +1,45 @@
+namespace decoder
+
+/// The matrices of a layer that a step multiplies by: rows, inputs, and whether the second half of the rows gates the first.
+priv const MATRICES: [(str, u64, u64, bool); 6] = [
+    ("self.qkv", 2 * WIDTH, WIDTH, false), ("self.o", WIDTH, WIDTH, false), ("cross.q", WIDTH, WIDTH, false)
+    ("cross.o", WIDTH, WIDTH, false), ("mlp.gu", 2 * HIDDEN, WIDTH, true), ("mlp.down", WIDTH, HIDDEN, false)
+]
+
+/// Hands `write` every matrix of `m` in the order the multiply for eight rows reads it (pack.metal), named like
+/// `dec.0.self.qkv.packed.w`. `weights` is the GPU's view of `m`.
+pub fn pack(gpu: metal.Gpu, m: model.Model, weights: metal.Buffer, write: |model.Packed| -> () fails E) needs { metal.Sys, std.Unsafe }
+    fails { metal.Error, model.Error, E }
+{
+    for i in 0..LAYERS {
+        for (name, rows, cols, gated) in MATRICES {
+            write(rearranged(gpu, m, weights, "dec.$i.$name", rows, cols, gated)?)?
+        }
+    }
+    write(rearranged(gpu, m, weights, "dec.head", model.VOCABULARY, WIDTH, false)?)?
+}
+
+priv fn rearranged(gpu: metal.Gpu, m: model.Model, weights: metal.Buffer, name: str, rows: u64, cols: u64, gated: bool) -> model.Packed
+    needs { metal.Sys, std.Unsafe } fails { metal.Error, model.Error }
+{
+    let from = codes(m, "$name.w", rows, cols)?
+    let (size, scales) = (rows * cols / 2, rows * cols / 8)
+    let out = gpu.buffer(size + scales, .Shared)?
+    defer out.release()
+    let pack_codes = gpu.pipeline("decoder_pack", [])?
+    let pack_scales = gpu.pipeline("decoder_pack_scales", [])?
+    let c = gpu.commands()
+    let e = c.encoder(.Concurrent)
+    e.set_words(2, [rows.to_u32(), cols.to_u32(), if gated { 2 } else { 1 }])
+    e.set_pipeline(pack_codes)
+    e.set_buffer(0, weights, from.at)
+    e.set_buffer(1, out, 0)
+    e.dispatch(metal.Size { w: cols / 8, h: rows / 32 }, metal.Size { w: 32 })
+    e.set_pipeline(pack_scales)
+    e.set_buffer(0, weights, from.scales)
+    e.set_buffer(1, out, size)
+    e.dispatch(metal.Size { w: 1, h: cols / 32, d: rows / 32 }, metal.Size { w: 32 })
+    e.end()
+    let _ = c.commit().wait()?
+    model.Packed { name: "$name.packed.w", kind: .Q4, rows, cols, codes: out.bytes(0, size), scales: out.bytes(size, scales) }
+}

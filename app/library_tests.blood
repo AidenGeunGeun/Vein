@@ -1,0 +1,40 @@
+namespace app
+
+test "a transcript never replaces another one of the same name, and a title can change its capitals alone" {
+    provide { std.sys.Host, window.Sys } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            for id in ["first", "second"] {
+                let about = About { id: id.clone(), date: "2026-12-22 14:00:12", length: Time { seconds: 60 }, language: "ko", source: "/a.m4a", missing: [], gaps: [], ended: .Stopped, heard: .Speech }
+                put(about, "운영체제", about.markdown([Paragraph { at: Time { seconds: 0 }, text: id.clone() }]))?
+            }
+            let found = entries()?
+            assert found.len() == 2
+            for e in found {
+                assert std.sys.Fs.read_text(e.path)?.contains("[0:00:00] ${e.about.id}\n")
+                assert e.title().starts_with("운영체제")
+            }
+            for title in ["OS lecture", "OS Lecture"] {
+                for e in entries()? { if e.about.id == "first" { rename(e, title)? } }
+            }
+            assert [e.title() for e in entries()? if e.about.id == "first"] == ["OS Lecture"]
+            // Blood's small letters make these two one name. The volume does not.
+            for (id, title) in [("first", "İstanbul"), ("second", "istanbul"), ("first", "istanbul")] {
+                for e in entries()? { if e.about.id == id { rename(e, title)? } }
+            }
+            let titles = [e.title() for e in entries()?]
+            titles.sort()
+            assert titles == ["istanbul", "istanbul 2"]
+            // Another program's files in the folder are not ours to list, and nothing unfinished is left there.
+            assert std.sys.Fs.list(library())?.len() == 2
+        }
+    }
+}
+
+test "a recording that nobody named says its day once" {
+    let date = "2026-12-04 07:05:12"
+    assert file_name(date, unnamed(date)) == "Recording-2026-Dec-04-0705"
+    assert file_name(date, "운영체제") == "2026-12-04 운영체제"
+}

@@ -1,0 +1,255 @@
+diff --git a/Sources/CohereMetal/Engine.swift b/Sources/CohereMetal/Engine.swift
+index 3fa8f4d..6293ee4 100644
+--- a/Sources/CohereMetal/Engine.swift
++++ b/Sources/CohereMetal/Engine.swift
+@@ -78,6 +78,68 @@ public final class Engine {
+     }
+     var dec: DecoderRefs!
+     var encRefs: EncoderRefs!
++
++    /// A tile of the sequence matrix multiply; `parts` splits K when it is more than one.
++    public struct Tile: Hashable { public let rows, columns, simdgroups, parts: Int }
++    /// One multiply of the encoder at one of gemmSamples' lengths.
++    public struct Multiply: Hashable {
++        public let N, K: Int, epi: Int32, M: Int
++        public init(N: Int, K: Int, epi: Int32, M: Int) { (self.N, self.K, self.epi, self.M) = (N, K, epi, M) }
++    }
++    /// What `tilesweep` chose for the 2.15B model on an M4 Pro. The tables below cover only Nano's shapes there.
++    static let int8Tiles: [Multiply: Tile] = [
++        Multiply(N: 1280, K: 1280, epi: 2, M: 38): Tile(rows: 8, columns: 32, simdgroups: 2, parts: 4),
++        Multiply(N: 1280, K: 1280, epi: 4, M: 38): Tile(rows: 16, columns: 16, simdgroups: 1, parts: 1),
++        Multiply(N: 1280, K: 3840, epi: 4, M: 38): Tile(rows: 8, columns: 32, simdgroups: 2, parts: 2),
++        Multiply(N: 3840, K: 1280, epi: 0, M: 38): Tile(rows: 8, columns: 32, simdgroups: 2, parts: 2),
++        Multiply(N: 3840, K: 1280, epi: 1, M: 38): Tile(rows: 8, columns: 32, simdgroups: 1, parts: 1),
++        Multiply(N: 1280, K: 1280, epi: 2, M: 75): Tile(rows: 32, columns: 32, simdgroups: 4, parts: 1),
++        Multiply(N: 1280, K: 1280, epi: 4, M: 75): Tile(rows: 16, columns: 32, simdgroups: 2, parts: 4),
++        Multiply(N: 1280, K: 3840, epi: 4, M: 75): Tile(rows: 16, columns: 32, simdgroups: 2, parts: 2),
++        Multiply(N: 3840, K: 1280, epi: 0, M: 75): Tile(rows: 16, columns: 32, simdgroups: 2, parts: 1),
++        Multiply(N: 1280, K: 1280, epi: 4, M: 138): Tile(rows: 16, columns: 16, simdgroups: 1, parts: 1),
++        Multiply(N: 1280, K: 3840, epi: 4, M: 138): Tile(rows: 16, columns: 16, simdgroups: 1, parts: 1),
++        Multiply(N: 3840, K: 1280, epi: 0, M: 138): Tile(rows: 16, columns: 32, simdgroups: 1, parts: 1),
++        Multiply(N: 1280, K: 1280, epi: 2, M: 213): Tile(rows: 16, columns: 32, simdgroups: 2, parts: 2),
++        Multiply(N: 1280, K: 1280, epi: 4, M: 213): Tile(rows: 16, columns: 64, simdgroups: 4, parts: 1),
++        Multiply(N: 1280, K: 3840, epi: 4, M: 213): Tile(rows: 32, columns: 32, simdgroups: 1, parts: 1),
++        Multiply(N: 3840, K: 1280, epi: 0, M: 213): Tile(rows: 16, columns: 32, simdgroups: 1, parts: 1),
++        Multiply(N: 3840, K: 1280, epi: 1, M: 213): Tile(rows: 32, columns: 16, simdgroups: 1, parts: 1),
++        Multiply(N: 1280, K: 1280, epi: 2, M: 400): Tile(rows: 16, columns: 32, simdgroups: 1, parts: 1),
++        Multiply(N: 1280, K: 1280, epi: 4, M: 400): Tile(rows: 32, columns: 32, simdgroups: 2, parts: 1),
++        Multiply(N: 1280, K: 3840, epi: 4, M: 400): Tile(rows: 32, columns: 128, simdgroups: 4, parts: 1),
++        Multiply(N: 3840, K: 1280, epi: 0, M: 400): Tile(rows: 16, columns: 32, simdgroups: 2, parts: 1),
++        Multiply(N: 3840, K: 1280, epi: 1, M: 400): Tile(rows: 64, columns: 32, simdgroups: 4, parts: 1),
++    ]
++    static let halfTiles: [Multiply: Tile] = [
++        Multiply(N: 1280, K: 1280, epi: 2, M: 38): Tile(rows: 16, columns: 32, simdgroups: 2, parts: 1),
++        Multiply(N: 1280, K: 3840, epi: 4, M: 38): Tile(rows: 16, columns: 32, simdgroups: 2, parts: 2),
++        Multiply(N: 3840, K: 1280, epi: 0, M: 38): Tile(rows: 8, columns: 64, simdgroups: 2, parts: 4),
++        Multiply(N: 3840, K: 1280, epi: 1, M: 38): Tile(rows: 16, columns: 64, simdgroups: 2, parts: 1),
++        Multiply(N: 1280, K: 1280, epi: 2, M: 75): Tile(rows: 16, columns: 32, simdgroups: 2, parts: 2),
++        Multiply(N: 1280, K: 1280, epi: 4, M: 75): Tile(rows: 16, columns: 32, simdgroups: 2, parts: 1),
++        Multiply(N: 1280, K: 3840, epi: 4, M: 75): Tile(rows: 16, columns: 64, simdgroups: 4, parts: 1),
++        Multiply(N: 3840, K: 1280, epi: 0, M: 75): Tile(rows: 64, columns: 32, simdgroups: 4, parts: 1),
++        Multiply(N: 3840, K: 1280, epi: 1, M: 75): Tile(rows: 16, columns: 64, simdgroups: 4, parts: 1),
++        Multiply(N: 1280, K: 1280, epi: 2, M: 138): Tile(rows: 8, columns: 64, simdgroups: 2, parts: 1),
++        Multiply(N: 1280, K: 1280, epi: 4, M: 138): Tile(rows: 16, columns: 64, simdgroups: 4, parts: 1),
++        Multiply(N: 1280, K: 3840, epi: 4, M: 138): Tile(rows: 16, columns: 32, simdgroups: 2, parts: 4),
++        Multiply(N: 3840, K: 1280, epi: 0, M: 138): Tile(rows: 8, columns: 128, simdgroups: 4, parts: 1),
++        Multiply(N: 3840, K: 1280, epi: 1, M: 138): Tile(rows: 32, columns: 32, simdgroups: 1, parts: 1),
++        Multiply(N: 1280, K: 1280, epi: 2, M: 213): Tile(rows: 32, columns: 32, simdgroups: 2, parts: 1),
++        Multiply(N: 1280, K: 3840, epi: 4, M: 213): Tile(rows: 16, columns: 32, simdgroups: 2, parts: 1),
++        Multiply(N: 3840, K: 1280, epi: 0, M: 213): Tile(rows: 8, columns: 64, simdgroups: 2, parts: 1),
++        Multiply(N: 3840, K: 1280, epi: 1, M: 213): Tile(rows: 16, columns: 32, simdgroups: 2, parts: 1),
++        Multiply(N: 1280, K: 1280, epi: 2, M: 400): Tile(rows: 16, columns: 32, simdgroups: 2, parts: 4),
++        Multiply(N: 1280, K: 3840, epi: 4, M: 400): Tile(rows: 32, columns: 32, simdgroups: 2, parts: 1),
++        Multiply(N: 3840, K: 1280, epi: 1, M: 400): Tile(rows: 32, columns: 32, simdgroups: 1, parts: 1),
++    ]
++    /// Tiles that go before the tables below; `tilesweep` changes them.
++    public var trials: [Multiply: Tile] = [:]
++    private var resolve: (() throws -> EncoderRefs)!
++    public func applyTrials() throws { encRefs = try resolve() }
++    public var encoderIsInt8: Bool { model.entries["enc.0.ff1.gu.w"]?.dtype == "i8" }
++    private var crossKVCopy: MTLBuffer?
+     /// The word timestamp heads and their tokenizer, made the first time timestamps are asked for (Engine+Timestamps.swift).
+     var alignment: (heads: AlignmentHeads, tokenizer: AlignmentTokenizer)?
+     /// Lazy research state for word-gated micro-beam search (--beam, OFF by default).
+@@ -159,7 +221,8 @@ public final class Engine {
+         let crossBytes = L * maxT3 * 2 * DD * 2
+         let cacheBytes = L * cfg.decoder.kv_heads * maxLen * cfg.decoder.head_dim * 2
+         let tileBytes = (Self.subTileRows * 2 + 1) * 64 * 256 * 2
+-        sub0 = bp(max(tileBytes, sub1Bytes, crossBytes, cacheBytes))
++        let splitKBytes = D == 1280 ? 4 * maxT3 * 2 * F * 4 : 0  // four partial sums of the widest gated multiply
++        sub0 = bp(max(tileBytes, sub1Bytes, crossBytes, cacheBytes, splitKBytes))
+         sub1 = bp(max(sub1Bytes, sub2Bytes, maxT3 * D * 4, crossBytes))
+         sub1p = sub0
+         sub2 = sub1
+@@ -218,7 +281,11 @@ public final class Engine {
+         try warmPipelines()
+         guard cfg.decoder.dim == 1024 else { throw EngineError.badModel("dec_next expects a decoder width of 1024") }
+         guard cfg.prompts.values.allSatisfy({ $0.values.allSatisfy { $0.count <= Engine.maxRows } }) else { throw EngineError.badModel("prompt longer than \(Engine.maxRows)") }
+-        encRefs = try resolveEncoder(subConv0W: subConv0WOff, subDw1W: subDw1WOff, subDw2W: subDw2WOff, encDwW: encDwWOffs)
++        resolve = { [unowned self] in
++            try resolveEncoder(subConv0W: subConv0WOff, subDw1W: subDw1WOff, subDw2W: subDw2WOff, encDwW: encDwWOffs)
++        }
++        if gpu.profile == .apple9Compact && D == 1280 { trials = encoderIsInt8 ? Self.int8Tiles : Self.halfTiles }
++        encRefs = try resolve()
+         try quantizeDecoder(int4: int4, rows: rows)
+     }
+ 
+@@ -448,12 +515,15 @@ public final class Engine {
+             let scaleOff = isQ8 ? model.offset(wt + ".s") : -1
+             let prefix = isQ8 ? "gemm_q8" : "gemm"
+             func makeOp(_ M: Int) throws -> GemmOp {
+-                if let sk = Engine.gemmSplitK(profile: gpu.profile, isQ8: isQ8, M: M, N: N, K: K, epi: epi) {
++                let trial = trials[Multiply(N: N, K: K, epi: epi.rawValue, M: M)]
++                let split = trial.map { $0.parts > 1 ? (tm: $0.rows, tn: $0.columns, sgs: $0.simdgroups, sk: $0.parts) : nil }
++                if let sk = split ?? Engine.gemmSplitK(profile: gpu.profile, isQ8: isQ8, M: M, N: N, K: K, epi: epi) {
+                     let pSplit = try gpu.pipeline("\(prefix)_splitk\(sk.sk)_\(sk.tm)x\(sk.tn)_\(sk.sgs)", ints: [0: epi.rawValue], bools: [1: hasBias])
+                     let pRed = try gpu.pipeline("gemm_splitk\(sk.sk)_reduce", ints: [0: epi.rawValue], bools: [1: hasBias, 8: isQ8])
+                     return .splitK(split: pSplit, reduce: pRed, tm: sk.tm, tn: sk.tn, sgs: sk.sgs, sk: sk.sk)
+                 }
+-                let t = Engine.gemmTile(profile: gpu.profile, isQ8: isQ8, M: M, N: N, K: K, paired: paired)
++                let t = trial.map { ($0.rows, $0.columns, $0.simdgroups) }
++                    ?? Engine.gemmTile(profile: gpu.profile, isQ8: isQ8, M: M, N: N, K: K, paired: paired)
+                 let p = try gpu.pipeline("\(prefix)_\(t.0)x\(t.1)_\(t.2)", ints: [0: epi.rawValue], bools: [1: hasBias])
+                 return .single(p, tm: t.0, tn: t.1, sgs: t.2)
+             }
+@@ -484,7 +554,8 @@ public final class Engine {
+                 convDwB: model.offset(o + "conv.dw.b"))
+         }
+         let kvOffsets = (0..<dc.layers).map { model.offset("dec.\($0).cross.kv.w") }
+-        let kvCopy = try Self.copyInterleavedCrossKV(model.buffer, offsets: kvOffsets, layerBytes: 2 * DD * D * 2)
++        let kvCopy = try crossKVCopy ?? Self.copyInterleavedCrossKV(model.buffer, offsets: kvOffsets, layerBytes: 2 * DD * D * 2)
++        crossKVCopy = kvCopy
+         return EncoderRefs(
+             melFrames: try gpu.pipeline("mel_frames"),
+             melStats: try gpu.pipeline("mel_stats"),
+diff --git a/Sources/CohereMetal/Probe.swift b/Sources/CohereMetal/Probe.swift
+index 16d6dbc..844495a 100644
+--- a/Sources/CohereMetal/Probe.swift
++++ b/Sources/CohereMetal/Probe.swift
+@@ -59,7 +59,10 @@ public enum GemmProbe {
+         return true
+     }
+ 
+-    public static func run(gpu: GPU, M: Int, N: Int, K: Int, epi: Int32 = 5, iterations: Int = 48, q8: Bool = false) throws {
++    /// Returns the five fastest tiles and the fastest of each split of K, by their time alone.
++    @discardableResult
++    public static func run(gpu: GPU, M: Int, N: Int, K: Int, epi: Int32 = 5, iterations: Int = 48, q8: Bool = false) throws
++        -> [Engine.Tile] {
+         let paired = epi == 1 || epi == 2
+         let rows = paired ? 2 * N : N
+         var x = [Float](repeating: 0, count: M * K), w = [Float](repeating: 0, count: rows * K)
+@@ -120,7 +123,7 @@ public enum GemmProbe {
+         }
+         var line = String(format: "%@M=%4d N=%4d K=%4d %@:", q8 ? "[Q8] " : "", M, N, K, paired ? "paired" : "")
+         let prefix = q8 ? "gemm_q8" : "gemm"
+-        var results: [(String, Double)] = []
++        var results: [(String, Double)] = [], fastest: [(tile: Engine.Tile, seconds: Double)] = []
+         for (tm, tn, g) in (q8 ? q8Tiles : tiles) {
+             let pipe = try gpu.pipeline("\(prefix)_\(tm)x\(tn)_\(g)", ints: [0: epi], bools: [1: false])
+             func encode(_ enc: MTLComputeCommandEncoder, _ wb: MTLBuffer) {
+@@ -185,14 +188,16 @@ public enum GemmProbe {
+                 best = min(best, (cb.gpuEndTime - cb.gpuStartTime) / Double(iterations))
+             }
+             results.append(("\(tm)x\(tn)/\(g)", best * 1e6))
++            fastest.append((Engine.Tile(rows: tm, columns: tn, simdgroups: g, parts: 1), best))
+         }
+         results.sort { $0.1 < $1.1 }
++        var tiles = fastest.sorted { $0.seconds < $1.seconds }.prefix(5).map(\.tile)
+         for (name, us) in results.prefix(5) { line += String(format: " %@ %.1f", name, us) }
+ 
+         if K >= 768 && (epi == 0 || epi == 1 || epi == 2 || epi == 4 || epi == 5) {
+             let bPart = gpu.buffer(bytes: 4 * M * rows * 4)
+             for sk in [2, 4] {
+-                var skBest = Double.infinity, skName = ""
++                var skBest = Double.infinity, skName = "", skTile: Engine.Tile?
+                 let pRed = try gpu.pipeline("gemm_splitk\(sk)_reduce", ints: [0: epi], bools: [1: false, 8: q8])
+                 for (tm, tn, g) in splitKTiles {
+                     if sk == 4 && tm == 32 { continue }
+@@ -230,12 +235,14 @@ public enum GemmProbe {
+                         e.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+                         bestSK = min(bestSK, (cb.gpuEndTime - cb.gpuStartTime) / Double(iterations))
+                     }
+-                    if bestSK < skBest { skBest = bestSK; skName = "\(tm)x\(tn)/\(g)" }
++                    if bestSK < skBest { skBest = bestSK; skName = "\(tm)x\(tn)/\(g)"; skTile = .init(rows: tm, columns: tn, simdgroups: g, parts: sk) }
+                 }
++                if let skTile { tiles.append(skTile) }
+                 line += String(format: "  [sk%d %@: %.1f µs]", sk, skName, skBest * 1e6)
+             }
+         }
+         print(line)
++        return tiles
+     }
+ }
+ 
+diff --git a/Sources/cohere-metal/main.swift b/Sources/cohere-metal/main.swift
+index 8e972f6..be2c063 100644
+--- a/Sources/cohere-metal/main.swift
++++ b/Sources/cohere-metal/main.swift
+@@ -497,6 +497,49 @@ do {
+             }
+         }
+ 
++    case "tilesweep":
++        // tilesweep <audio of 35 s> [runs]: the encoder multiplies of the loaded 2.15B model at 3, 5, 12, 17 and 35 s.
++        // gemmbench's fastest tiles for each go through the whole engine in turns; the lowest median encoder time stays.
++        guard args.count > 1 else { fail(usage) }
++        setlinebuf(stdout)
++        let engine = try loadedEngine().engine, gpu = try GPU()
++        let audio = try readAudio(args[1]), runs = args.count > 2 ? Int(args[2]) ?? 8 : 8
++        let q8 = engine.encoderIsInt8
++        engine.trials = [:]
++        let shapes: [(N: Int, K: Int, epi: Int32)] = [(3840, 1280, 1), (1280, 3840, 4), (3840, 1280, 0), (1280, 1280, 2), (1280, 1280, 4)]
++        for (seconds, rows, sample) in [(35, 438, 400), (12, 150, 138), (5, 63, 75), (17, 213, 213), (3, 38, 38)] {
++            let clip = Array(audio.prefix(seconds * 16000))
++            func medians(_ choices: [[Engine.Multiply: Engine.Tile]]) throws -> [Double] {
++                var times = [[Double]](repeating: [], count: choices.count)
++                for run in 0..<runs {
++                    for i in run % 2 == 0 ? Array(choices.indices) : choices.indices.reversed() {
++                        engine.trials = choices[i]
++                        try engine.applyTrials()
++                        times[i].append(try engine.transcribe(clip, mode: .verbatim, language: language).timing.encoder * 1000)
++                    }
++                }
++                return times.map { $0.sorted()[runs / 2] }
++            }
++            let shipped = engine.trials
++            var best = shipped
++            for (N, K, epi) in shapes {
++                let key = Engine.Multiply(N: N, K: K, epi: epi, M: sample)
++                let tiles = try GemmProbe.run(gpu: gpu, M: rows, N: N, K: K, epi: epi, q8: q8)
++                let choices = [best] + tiles.map { best.merging([key: $0]) { $1 } }
++                let times = try medians(choices)
++                let winner = times.indices.min { times[$0] < times[$1] }!
++                best = choices[winner]
++                print("\(seconds) s, \(N)x\(K) epilogue \(epi): " + zip(["as before"] + tiles.map { "\($0.rows)x\($0.columns)/\($0.simdgroups) in \($0.parts)" }, times)
++                    .map { String(format: "%@ %.2f", $0, $1) }.joined(separator: ", "))
++            }
++            let final = try medians([shipped, best])
++            print(String(format: "%d s: shipped tiles %.2f ms, chosen %.2f ms", seconds, final[0], final[1]))
++            engine.trials = best
++        }
++        for (key, tile) in engine.trials.sorted(by: { ($0.key.M, $0.key.N, $0.key.K, $0.key.epi) < ($1.key.M, $1.key.N, $1.key.K, $1.key.epi) }) {
++            print("M \(key.M) N \(key.N) K \(key.K) epilogue \(key.epi): (\(tile.rows), \(tile.columns), \(tile.simdgroups)) parts \(tile.parts)")
++        }
++
+     case "gemvbench":
+         // Times the int8 matrix-vector kernel (decoder) for each rows-per-simdgroup.
+         let gpu = try GPU()
+diff --git a/tools/export.py b/tools/export.py
+index 8a6c1cb..f15cfa6 100644
+--- a/tools/export.py
++++ b/tools/export.py
+@@ -117,9 +117,11 @@ def main() -> None:
+     from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+ 
+     snapshot, source_repo, revision = checkpoint_snapshot(args.model_dir)
+-    model = AutoModelForSpeechSeq2Seq.from_pretrained(snapshot, dtype=torch.float32).eval()
++    model = AutoModelForSpeechSeq2Seq.from_pretrained(snapshot, dtype=torch.bfloat16).eval()
+     processor = AutoProcessor.from_pretrained(snapshot)
+-    sd = {k: v.detach().float() for k, v in model.state_dict().items()}
++    class Widened(dict):  # as fp32 only while it is used: the whole model would take 8.6 GB
++        def __getitem__(self, name): return super().__getitem__(name).detach().float()
++    sd = Widened(model.state_dict())
+     enc_cfg, dec_cfg = model.config.encoder_config, model.config.decoder_config
+ 
+     architecture = (enc_cfg.num_hidden_layers, enc_cfg.hidden_size, enc_cfg.intermediate_size, dec_cfg.num_hidden_layers)

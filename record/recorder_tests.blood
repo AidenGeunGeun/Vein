@@ -1,0 +1,985 @@
+/// Whole recordings on a Mac of our own. Its devices play tones by its clock, and its time passes only while every task sleeps, so
+/// that hours take seconds and nothing depends on how busy the real one is.
+namespace record
+
+priv const OUTPUT: u32 = 10
+priv const MICROPHONE: u32 = 20
+priv const TAP: u32 = 30
+/// The devices around the tap and around a second one beside it. What happens to the first happens to both.
+priv const TAPPED: u32 = 31
+priv const TAPPED_TOO: u32 = 32
+priv const SECOND: u64 = 1000000000
+
+/// What a device plays over a hum that never ends: a tone, all the time or in one of three turns of two seconds.
+@derive(Copy) priv struct Tone { hertz: f64, loud: f64, turn: Option<u64> = .None }
+priv const HUM: Tone = Tone { hertz: 50.0, loud: 0.0003 }
+
+priv struct Speaker {
+    id: u32
+    /// Samples per second by its own word, and how many millionths more it really takes.
+    rate: f64 = 48000.0
+    fast: f64 = 0.0
+    tone: Tone
+    /// It is there and has no format.
+    mute: bool = false
+    /// What macOS says of it if it is a microphone.
+    name: str = ""
+    kind: Kind = .Own
+    permission: Permission = .Allowed
+    there: bool = true
+    /// Brings exact silence, and as macOS has been seen to do, only until it is opened anew.
+    silent: bool = false
+    stuck: bool = false
+    /// Counts on, but its sound gets lost.
+    drops: bool = false
+    /// Does not start.
+    broken: bool = false
+    /// Seconds that macOS takes to set it up for Vein, and then to start it.
+    set_up: f64 = 0.0
+    start_up: f64 = 0.0
+    /// Seconds that macOS takes to let go of it.
+    closing: f64 = 0.0
+    /// Runs already for another app, so that its first block began so many seconds before.
+    early: f64 = 0.0
+    /// Until when macOS holds up whoever opens it, lets go of it, or asks something of it. For the output also who asks what plays.
+    held: u64 = 0
+    memory: Option<u64> = .None
+    counted: f64 = 0.0
+    /// When its next block begins.
+    begins: f64 = 0.0
+}
+
+/// What happens to this Mac at a time.
+priv enum Change { Set { speaker: Speaker }, LidCloses, Shut { shut: bool }, Standard { id: u32 } }
+
+/// One in which a device is opened has its number. Beside one that runs, that is a task more than those with work.
+/// One that was called is free only when its sleeper has got up.
+@derive(Copy, Eq) priv enum Bed { Free, Asleep { until: u64, opens: u32 }, Called }
+
+priv struct Mac {
+    now: u64 = SECOND
+    slept: u64 = 0
+    speakers: Vec<Speaker>
+    changes: Vec<(u64, Change)> = []
+    standard: u32 = MICROPHONE
+    shut: bool = false
+    /// What each task still has to do: the person's, and one for each device. Those with something to do make use of the time, and
+    /// each has a bed.
+    work: [u64; 3] = [1, 0, 0]
+    beds: [Bed; 5] = [.Free; 5]
+}
+
+priv shareable service World {
+    /// Sets a device up as it is from now on, or from some seconds after now.
+    fn set(speaker: Speaker, after: f64)
+    /// The Mac sleeps.
+    fn close_the_lid(after: f64)
+    /// The Mac goes on with a screen of its own.
+    fn shut(shut: bool, after: f64)
+    fn is_shut() -> bool
+    /// macOS takes another microphone than before.
+    fn prefer(id: u32, after: f64)
+    fn preferred() -> u32
+    fn microphones() -> Vec<Microphone>
+    fn speaker(id: u32) -> Speaker
+    /// Starts the device's callbacks into that memory, or stops them.
+    fn run(id: u32, memory: Option<u64>)
+    fn now() -> u64
+    fn slept() -> u64
+    /// Gives the task of a device something to do, or the person's.
+    fn give(device: Option<Device>)
+    /// It has done that.
+    fn done(device: Option<Device>)
+    /// It may be to open a device.
+    fn sleep(ns: u64, opens: u32)
+}
+
+priv shareable extern service Hands {
+    priv fn put(to: u64, @ptr sound: [f32], bytes: u64) -> u64 = "memcpy"
+    priv fn list(to: u64, @ptr numbers: [u64], bytes: u64) -> u64 = "memcpy"
+    priv fn usleep(us: u32) -> i32 = "usleep"
+    priv fn places(mut to: Places, from: u64, bytes: u64) -> u64 = "memcpy"
+}
+
+priv fn Tone.at(t: Tone, seconds: f64) -> f64 {
+    let speaks = match t.turn { .None => true, .Some(n) => (seconds / 2.0).to_u64() % 3 == n }
+    HUM.loud * (std.f64.TAU * HUM.hertz * seconds).sin() + if speaks { t.loud * (std.f64.TAU * t.hertz * seconds).sin() } else { 0.0 }
+}
+
+/// Seconds between two samples.
+priv fn Speaker.step(s: Speaker) -> f64 { 1.0 / (s.rate * (1.0 + s.fast / 1e6)) }
+/// When the next block is complete.
+priv fn Speaker.due(s: Speaker) -> u64 { ((s.begins + FRAMES.to_f64() * s.step()) * 1e9).to_u64() }
+
+priv fn Speaker.bring(mut s: Speaker, memory: u64) needs { Realtime, Memory, Hands } {
+    let sound: Vec<f32> = [if s.silent || s.stuck { 0.0 } else { s.tone.at(s.begins + i.to_f64() * s.step()).to_f32() } for i in 0..FRAMES.to_u64()]
+    let bytes = FRAMES.to_u64() * 4
+    let theirs = Memory.map(0, bytes + 64, READ_AND_WRITE, PRIVATE_AND_EMPTY, -1, 0)
+    let _ = Hands.list(theirs, [1, 1 | bytes << 32, theirs + 64], 24)
+    let _ = Hands.put(theirs + 64, sound, bytes)
+    let places = Places { arrived: 0, taken: 0, lost: 0, slots: 0, last: 0, room: 0 }
+    let _ = Hands.places(mut places, memory, PLACES)
+    if !s.drops { let _ = sound_arrived(0, 0, theirs, Moment { sample: s.counted, host: (s.begins * 1e9).round().to_u64() }, 0, 0, places) }
+    let _ = Memory.unmap(theirs, bytes + 64)
+    s.begins += FRAMES.to_f64() * s.step()
+    s.counted += FRAMES.to_f64()
+}
+
+priv fn Mac.new() -> Mac { Mac { speakers: [OUT, CALL, Speaker { id: TAPPED_TOO, ..CALL }, OWN, HEADSET, USB, IPHONE] } }
+
+/// Lets time pass until then, with the changes and the blocks that come meanwhile.
+priv fn Mac.pass(mut m: Mac, until: u64) needs { Realtime, Memory, Hands } {
+    loop {
+        let next = until
+        for s in m.speakers { if s.there && s.memory is .Some(_) { next = std.num.min(next, s.due()) } }
+        for (at, _) in m.changes { next = std.num.min(next, at) }
+        m.now = std.num.max(m.now, next)
+        let due: Vec<Change> = [c.1.clone() for c in m.changes if c.0 <= next]
+        if !due.is_empty() {
+            m.changes = [c.clone() for c in m.changes if c.0 > next]
+            for change in due { match change {
+                .Set { speaker } => for s in mut m.speakers { if s.id == speaker.id || s.id == TAPPED_TOO && speaker.id == TAPPED {
+                    let begins = if s.rate == speaker.rate { s.begins } else { next.to_f64() / 1e9 }
+                    s = Speaker { id: s.id, memory: s.memory, counted: s.counted, begins, ..speaker.clone() }
+                } }
+                .LidCloses => m.slept += 60 * SECOND
+                .Shut { shut } => m.shut = shut
+                .Standard { id } => m.standard = id
+            } }
+            continue
+        }
+        for s in mut m.speakers { if s.there && s.memory is .Some(memory) && s.due() <= next { s.bring(memory) } }
+        if next == until { return }
+    }
+}
+
+/// Once all sleep, time passes until the first shall wake. Gives the beds of those that do.
+priv fn Mac.wake(mut m: Mac) -> Vec<u64> needs { Realtime, Memory, Hands } {
+    let woken: Vec<u64> = []
+    let first = std.u64.MAX
+    let sleeping: u64 = 0
+    for bed in m.beds { if bed is .Asleep { until, opens } {
+        first = std.num.min(first, until)
+        if opens == 0 || !m.speakers.any({ s => s.memory is .Some(_) && s.id != opens && is_tap(s.id) == is_tap(opens) }) { sleeping += 1 }
+    } }
+    if sleeping == 0 || sleeping < [w for w in m.work if w > 0].len() { return woken }
+    m.pass(first)
+    for i in 0..m.beds.len() { if m.beds[i] is .Asleep { until, .. } && until <= first { m.beds[i] = .Called; woken.push(i) } }
+    woken
+}
+
+priv layer World.New: World needs { Realtime, Memory, Hands } {
+    let mac: std.sync.Mutex<Mac> = std.sync.Mutex.new(Mac.new())
+    let bells: [std.sync.Semaphore; 5] = [std.sync.Semaphore.new(0), std.sync.Semaphore.new(0), std.sync.Semaphore.new(0), std.sync.Semaphore.new(0), std.sync.Semaphore.new(0)]
+
+    fn set(speaker: Speaker, after: f64) {
+        mac.with { mut m =>
+            m.changes.push((m.now + (after * 1e9).to_u64(), .Set { speaker: speaker.clone() }))
+            if after == 0.0 { m.pass(m.now) }
+        }
+    }
+    fn close_the_lid(after: f64) { mac.with { mut m => m.changes.push((m.now + (after * 1e9).to_u64(), .LidCloses)) } }
+    fn shut(shut: bool, after: f64) { mac.with { mut m => m.changes.push((m.now + (after * 1e9).to_u64(), .Shut { shut })); if after == 0.0 { m.pass(m.now) } } }
+    fn is_shut() -> bool { mac.with { mut m => m.shut } }
+    fn prefer(id: u32, after: f64) { mac.with { mut m => m.changes.push((m.now + (after * 1e9).to_u64(), .Standard { id })); if after == 0.0 { m.pass(m.now) } } }
+    fn preferred() -> u32 { mac.with { mut m => m.standard } }
+    fn microphones() -> Vec<Microphone> {
+        mac.with { mut m => [Microphone { uid: s.name.clone(), name: s.name.clone(), device: s.id, kind: s.kind } for s in m.speakers if s.there && s.name != ""] }
+    }
+    fn speaker(id: u32) -> Speaker { mac.with { mut m => m.speakers[m.speakers.find_index({ s => s.id == id }) ?? 0].clone() } }
+    fn run(id: u32, memory: Option<u64>) {
+        let woken = mac.with { mut m =>
+            for s in mut m.speakers { if s.id == id {
+                s.memory = memory
+                s.stuck = false
+                if memory is .Some(_) { s.begins = m.now.to_f64() / 1e9 - s.early }
+            } }
+            m.wake()
+        }
+        for bed in woken { bells[bed].release(1) }
+    }
+    fn now() -> u64 { mac.with { mut m => m.now } }
+    fn slept() -> u64 { mac.with { mut m => m.slept } }
+    fn give(device: Option<Device>) { mac.with { mut m => m.work[task_of(device)] += 1 } }
+    fn done(device: Option<Device>) {
+        let woken = mac.with { mut m => m.work[task_of(device)] -= 1; m.wake() }
+        for bed in woken { bells[bed].release(1) }
+    }
+    fn sleep(ns: u64, opens: u32) {
+        // Nobody counts a task that is only waking up to open a device. Without this, seconds of this time pass until it has.
+        let _ = Hands.usleep(1000)
+        let (mine, woken) = mac.with { mut m =>
+            let mine = m.beds.find_index({ b => b is .Free }) ?? 0
+            m.beds[mine] = .Asleep { until: m.now + ns, opens }
+            (mine, m.wake())
+        }
+        for bed in woken { bells[bed].release(1) }
+        bells[mine].acquire(1)
+        // Nobody waits for the one with a device: maybe all others are asleep.
+        let next = mac.with { mut m => m.beds[mine] = .Free; if opens == 0 { [] } else { m.wake() } }
+        for bed in next { bells[bed].release(1) }
+    }
+}
+priv fn task_of(device: Option<Device>) -> u64 { match device { .None => 0, .Some(.Mac) => 1, .Some(.Microphone) => 2 } }
+
+/// Whole numbers of waves in a tenth of a second and in nothing shorter, so that sound in the wrong place shows.
+priv const CALL: Speaker = Speaker { id: TAPPED, tone: Tone { hertz: 1010.0, loud: 0.4 } }
+priv const OUT: Speaker = Speaker { id: OUTPUT, ..CALL }
+priv const OWN: Speaker = Speaker { id: MICROPHONE, name: "MacBook Pro Microphone", tone: Tone { hertz: 1510.0, loud: 0.3 } }
+/// These are not there until a test connects them.
+priv const HEADSET: Speaker = Speaker { id: 21, name: "Buds", kind: .Other, tone: Tone { hertz: 2010.0, loud: 0.3 }, there: false }
+priv const USB: Speaker = Speaker { id: 22, name: "USB Microphone", kind: .Other, tone: Tone { hertz: 2510.0, loud: 0.3 }, there: false }
+priv const IPHONE: Speaker = Speaker { id: 23, name: "iPhone Microphone", kind: .Phone, tone: Tone { hertz: 3010.0, loud: 0.3 }, there: false }
+
+/// The devices of [[World]]. No call reaches a real one.
+priv layer Pretended: Devices needs { World } {
+    fn permission(device: Device) -> Permission { World.speaker(if device is .Mac { TAPPED } else { MICROPHONE }).permission }
+    fn ask(_device: Device) {}
+    fn number(_object: u32, selector: u32, _scope: u32) -> Option<u32> {
+        match selector {
+            DEFAULT_OUTPUT => .Some(OUTPUT)
+            DEFAULT_INPUT => .Some(World.preferred())
+            _ => .None
+        }
+    }
+    fn rate(device: u32, _scope: u32) -> Option<f64> {
+        hold(device)
+        let s = World.speaker(device)
+        if s.there && !s.mute { .Some(s.rate) } else { .None }
+    }
+    fn others_play() -> bool { hold(OUTPUT); true }
+    fn microphones() -> Vec<Microphone> { World.microphones() }
+    fn lid_closed() -> bool { World.is_shut() }
+    fn tap() -> (u32, u32) fails { Error } { (TAP, if World.speaker(TAPPED).memory is .None { TAPPED } else { TAPPED_TOO }) }
+    fn untap(_tap: u32, _device: u32) {}
+    fn set_block(device: u32, _frames: u32) { World.sleep((World.speaker(device).set_up * 1e9).to_u64(), device) }
+    fn attach(_device: u32, memory: u64) -> u64 fails { Error } { memory }
+    fn detach(_device: u32, _callback: u64) {}
+    fn start(device: u32, memory: u64) fails { Error } {
+        hold(device)
+        World.sleep((World.speaker(device).start_up * 1e9).to_u64(), device)
+        if World.speaker(device).broken { fail .System { what: "start the device", code: -1 } }
+        World.run(device, .Some(memory))
+    }
+    fn stop(device: u32, _callback: u64) {
+        World.run(device, .None)
+        World.sleep((World.speaker(device).closing * 1e9).to_u64(), device)
+        let until = World.speaker(device).held
+        if until > World.now() { World.sleep(until - World.now(), device) }
+    }
+    fn awake() -> u64 { World.now() }
+    fn slept() -> u64 { World.slept() }
+    fn nanos(host: u64) -> u64 { host }
+}
+
+priv fn is_tap(id: u32) -> bool { id == TAPPED || id == TAPPED_TOO }
+
+priv fn hold(device: u32) needs { World } {
+    let until = World.speaker(device).held
+    let s = World.speaker(device)
+    if until > World.now() { World.sleep(until - World.now(), if s.memory is .None && device != OUTPUT { device } else { 0 }) }
+}
+
+priv layer Passing: std.sys.Clock needs { World } {
+    fn now() -> u64 { World.now() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) { World.sleep(d.ns.to_u64(), 0) }
+}
+
+priv layer Lab = { std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, Realtime, Memory, Files, Sys, Hands, World.New, Pretended, Passing, Recorder.Live }
+
+/// All of a sound file at our rate.
+priv fn all_of(path: str) -> Vec<f32> needs { Files } fails { Error } {
+    let until = (length(path)? * RATE.to_f64()).round().to_u64()
+    let t = Track { device: .Mac, pieces: [Piece { path: path.clone(), from: 0, until, pace: 1.0 }], piece: 0, file: .None, sound: [], begins: 0, frame: 0, block: Files.allocate(AT_ONCE, 4) }
+    defer t.close()
+    let sound = Vec.filled(until, 0.0f32)
+    t.read(mut sound)?
+    sound
+}
+
+/// How loud a tone is in every tenth of a second. Less where it is not at the moment at which it was played.
+priv fn heard(sound: [f32], tone: Tone) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for n in 0..sound.len() / 4800 {
+        let sum: f64 = 0.0
+        // The recording began a second after the Mac.
+        for i in 0..4800 { sum += sound[n * 4800 + i].to_f64() * (std.f64.TAU * tone.hertz * i.to_f64() / 48000.0).sin() }
+        out.push(sum / 2400.0)
+    }
+    out
+}
+
+/// Whether so loud a tone is there from one second to another, but for the tenths at both ends.
+priv fn there(levels: [f64], loud: f64, from: f64, until: f64) -> bool {
+    let (first, last) = ((from * 10.0).ceil().to_u64() + 1, (until * 10.0).to_u64() - 1)
+    first < last && last <= levels.len() && [level for level in levels[first..last] if (level - loud).abs() > 0.01].is_empty()
+}
+
+/// What the person sees: how it goes at a moment, and how many seconds starting and stopping take.
+priv struct Seen { state: State, started: f64, stopped: f64 }
+
+/// A finished recording as the engine hears it, and how loud the tones of both devices are in its M4A.
+priv struct Kept { f: Finished, read: Vec<f32>, call: Vec<f64>, own: Vec<f64>, seen: Seen }
+
+/// A click so many seconds after the start, and whether it does something. With `pick` it chooses that microphone instead, and with 0
+/// Automatic.
+@derive(Copy) priv struct Click { at: f64, device: Device = .Microphone, on: bool = false, works: bool = true, pick: Option<u32> = .None }
+
+priv fn pick(id: u32) needs { World, Recorder } {
+    let name = World.speaker(id).name.clone()
+    Recorder.choose(if id == 0 { .None } else { .Some(Chosen { uid: name.clone(), name }) })
+}
+
+priv fn wait(until: f64) needs { World } { World.sleep(((until - World.now().to_f64() / 1e9) * 1e9).round().to_u64(), 0) }
+priv fn seconds() -> f64 needs { World } { World.now().to_f64() / 1e9 }
+
+/// Records for so long with these clicks, and looks at it after `look` seconds: what lies on the disk then also goes to `left`.
+priv fn use(source: Source, folder: str, left: str, length: f64, look: f64, clicks: [Click]) -> Seen
+    needs { std.sys.Fs, World, Recorder } fails { Error }
+{
+    let begin = seconds()
+    for device in source.devices() { World.give(.Some(device)) }
+    Recorder.start(source, folder)?
+    let started = seconds() - begin
+    let state: State = .Idle
+    let odd: Option<f64> = .None
+    for i in 0..=clicks.len() {
+        let next = if i < clicks.len() { clicks[i].at } else { length }
+        if look <= next && state is .Idle {
+            wait(begin + look)
+            state = Recorder.state()
+            for file in std.sys.Fs.list(folder) ?? [] {
+                if !(file.kind is .File) { continue }
+                std.sys.Fs.write(std.path.join(left, file.name), std.sys.Fs.read(std.path.join(folder, file.name)) ?? []) ?? ()
+            }
+        }
+        wait(begin + next)
+        if i == clicks.len() { break }
+        let c = clicks[i]
+        if c.pick is .Some(id) { pick(id); continue }
+        // As the app does whenever a microphone comes or goes.
+        let _ = Recorder.look()
+        if c.on && c.works { World.give(.Some(c.device)) }
+        if (Recorder.turn(folder, c.device, c.on) ?? false) != c.works { odd = .Some(c.at) }
+    }
+    let end = seconds()
+    let _ = Recorder.stop(folder)
+    if odd is .Some(at) { fail .System { what: "click at $at", code: 0 } }
+    Seen { state, started, stopped: seconds() - end }
+}
+
+/// Hears a device as often as it is turned on.
+priv fn hear_all(device: Device, times: u64) needs { World, Recorder } {
+    for _ in 0..times {
+        Recorder.listen(device)
+        World.done(.Some(device))
+    }
+}
+
+/// Records for so long on this Mac, or until its lid closes. With `killed` Vein goes down after `look` seconds.
+priv fn recorded(source: Source, length: f64, look: f64 = 1.0, killed: bool = false, clicks: Vec<Click> = []) -> Kept
+    needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks, Files, World, Recorder } fails { Error, std.sys.IoError }
+{
+    let dir = std.r#test.TempDir.new()?
+    defer dir.close()?
+    let folder = dir.path().clone()
+    let _ = Recorder.look()
+    let left = std.path.join(folder, "left")
+    std.sys.Fs.make_dir_all(left)?
+    let times = [[d for d in source.devices() if d == device].len() + [c.at for c in clicks if c.device == device && c.on && c.works].len() for device in [Device.Mac, .Microphone]]
+    let used = scope {
+        let mac = fork { hear_all(.Mac, times[0]) }
+        let microphone = fork { hear_all(.Microphone, times[1]) }
+        let used = try use(source, folder, left, length, look, clicks)
+        World.done(.None)
+        mac.join_ok()
+        microphone.join_ok()
+        used
+    }
+    World.give(.None)
+    let seen = used?
+    let ended = Recorder.ended()
+    let log = read_log(folder)?
+    if !(log[log.len() - 1] is .Ended { .. }) { fail Error.System { what: "leave a recording alone that is over", code: 0 } }
+    let over = if killed { left } else { ended }
+    let read: Vec<f32> = []
+    let f = Recorder.measure(over)?
+    Recorder.read(over, .None, { piece => read.append_copy(piece.to_vec()) })?
+    Recorder.encode(over)?
+    let encoded = all_of(sound_in(over))?
+    let (call, own) = (heard(encoded, CALL.tone), heard(encoded, OWN.tone))
+    // The text is made of the one and the person hears the other. A shift by one sample would be a hundred times as much.
+    let apart: f64 = 0.0
+    for i in 0..std.num.min(read.len(), encoded.len()) { let d = (read[i] - encoded[i]).to_f64(); apart += d * d }
+    if read.len() != encoded.len() || apart / read.len().to_f64() > 0.0001 { fail Error.System { what: "encode what was read", code: 0 } }
+    Kept { f, read, call, own, seen }
+}
+
+/// Whether a recording is what its devices played while they were on or heard, sample by sample up to its last block. After a click a
+/// device may start a block late, but it is never heard while it is off.
+priv fn right(r: Kept, on: [Want], clicks: [Click]) -> bool {
+    let block = 4096.0 / 48000.0
+    for i in 0..((r.f.seconds - block) * 48000.0).to_u64() {
+        let at = i.to_f64() / 48000.0
+        // A device's samples do not lie exactly on those of the recording.
+        if clicks.any({ c => (at - c.at).abs() < 0.0001 }) { continue }
+        let due: f64 = 0.0
+        let late: f64 = 0.0
+        for w in on {
+            if at < w.from || at >= w.until { continue }
+            // The recording began a second after the Mac.
+            let tone = (if w.device is .Mac { CALL } else { OWN }).tone.at(1.0 + at)
+            due += tone
+            if clicks.any({ c => c.on && c.device == w.device && at >= c.at && at < c.at + block }) { late += tone }
+        }
+        let off = r.read[i].to_f64() - due
+        // Less than what a shift by one sample makes.
+        if off.abs() >= 0.035 && (off + late).abs() >= 0.035 { return false }
+    }
+    true
+}
+
+test "the Mac's sound goes on without a gap when a headset's output changes its format and the tap does not" {
+    provide { Lab } {
+        World.set(Speaker { id: OUTPUT, rate: 24000.0, ..CALL }, 4.0)
+        World.close_the_lid(8.0)
+        let r = recorded(.Mac, 60.0)?
+        assert r.f.gaps.is_empty() && r.f.end == .Stopped && r.f.seconds >= 8.0 && r.f.seconds < 8.5 && there(r.call, 0.4, 0.0, 7.8)
+    }
+}
+
+test "a device that changes its own rate is heard at the right speed before and after, with one gap between" {
+    for (source, device) in [(Source.Mac, CALL), (Source.Microphone, OWN)] {
+        provide { Lab } {
+            World.set(Speaker { rate: 24000.0, ..device }, 4.0)
+            let r = recorded(source, 8.0)?
+            assert r.f.gaps.len() == 1 && r.f.gaps[0].side is .None
+            let (from, until) = (r.f.gaps[0].at, r.f.gaps[0].at + r.f.gaps[0].seconds)
+            let levels = if source is .Mac { r.call } else { r.own }
+            assert from > 3.8 && until < 6.0 && there(levels, device.tone.loud, 0.0, from) && there(levels, device.tone.loud, until, 7.8)
+        }
+    }
+}
+
+@tag("slow")
+test "both sides lie at their times although their clocks differ and both ran before" {
+    provide { Lab } {
+        World.set(Speaker { fast: -100.0, early: 0.2003, ..CALL }, 0.0)
+        World.set(Speaker { rate: 44100.0, fast: 100.0, early: 0.0503, ..OWN }, 0.0)
+        let r = recorded(.Both, 60.0)?
+        assert r.f.gaps.is_empty() && there(r.call, 0.4, 0.0, 59.8) && there(r.own, 0.3, 0.0, 59.8)
+    }
+}
+
+@tag("slow")
+test "a side that goes on hears what the other misses, and the gap has its side" {
+    provide { Lab } {
+        World.set(Speaker { there: false, ..OWN }, 4.0)
+        World.set(OWN, 12.0)
+        let r = recorded(.Both, 20.0, 10.0)?
+        assert r.seen.state is .Recording { first, second, .. } && second is .Some(own)
+            && first.trouble is .None && first.level > 0.35 && own.trouble == .Some(.NoMicrophone) && own.level == 0.0
+        assert r.f.gaps.len() == 1 && r.f.gaps[0].side == .Some(.Microphone)
+        let (from, until) = (r.f.gaps[0].at, r.f.gaps[0].at + r.f.gaps[0].seconds)
+        assert from > 3.8 && from < 4.1 && until > 13.4 && until < 14.0
+        assert there(r.call, 0.4, 0.0, 19.8) && there(r.own, 0.3, 0.0, from) && there(r.own, 0.3, until, 19.8)
+    }
+}
+
+@tag("slow")
+test "no side waits for one that macOS holds up, at the start, while it is opened, or at the end" {
+    for (device, other, after) in [(OWN, CALL, 0.0f64), (CALL, OWN, 0.0), (OUT, OWN, 0.0), (OWN, CALL, 4.0), (CALL, OWN, 4.0), (OUT, OWN, 4.0)] {
+        provide { Lab } {
+            World.set(Speaker { held: World.now() + 60 * SECOND, ..device }, after)
+            let r = recorded(.Both, 10.0, 8.0)?
+            assert r.seen.started < 1.0 && r.seen.stopped < 3.1 && r.f.seconds < 10.1
+            assert r.seen.state is .Recording { first, second, .. } && second is .Some(own)
+                && (if device.id == MICROPHONE { own } else { first }).trouble == .Some(.NothingHeard)
+            assert r.f.gaps.len() == 1 && (r.f.gaps[0].at - after).abs() < 0.2
+            assert (r.f.gaps[0].at + r.f.gaps[0].seconds - r.f.seconds).abs() < 0.001
+            let (levels, side): (Vec<f64>, Device) = if device.id == MICROPHONE { (r.call, .Microphone) } else { (r.own, .Mac) }
+            assert r.f.gaps[0].side == .Some(side) && there(levels, other.tone.loud, 0.0, 9.8)
+        }
+    }
+    provide { Lab } {
+        for device in [CALL, OWN] { World.set(Speaker { held: World.now() + 60 * SECOND, ..device }, 0.0) }
+        let r = recorded(.Both, 10.0)?
+        assert r.seen.started < 3.1 && r.seen.stopped < 1.0 && r.read.all({ x => x == 0.0 })
+    }
+}
+
+@tag("slow")
+test "a recording that a crash cuts off keeps both sides up to a moment ago, and says which side misses what" {
+    provide { Lab } {
+        let call = Speaker { fast: 100.0, ..CALL }
+        for (drops, after) in [(false, 0.0f64), (true, 3.0), (false, 3.5), (true, 9.0), (false, 10.0)] { World.set(Speaker { drops, ..call.clone() }, after) }
+        for (rate, drops, after) in [(48000.0f64, true, 0.0f64), (48000.0, false, 6.0), (24000.0, false, 8.0)] { World.set(Speaker { rate, drops, ..OWN }, after) }
+        let r = recorded(.Both, 20.0, 15.0, true)?
+        assert r.f.end == .Interrupted && r.f.seconds > 14.8 && r.f.seconds < 15.1
+        let expected: [(Option<Device>, f64, f64); 6] = [
+            (.Some(.Microphone), 0.0, 3.0), (.None, 3.0, 3.5), (.Some(.Microphone), 3.5, 6.0), (.Some(.Microphone), 8.0, 9.0), (.None, 9.0, 9.5), (.Some(.Mac), 9.5, 10.0)
+        ]
+        assert r.f.gaps.len() == expected.len()
+        for i in 0..expected.len() {
+            let (side, from, until) = expected[i]
+            let gap = r.f.gaps[i]
+            assert gap.side == side && (gap.at - from).abs() < 0.1 && (gap.at + gap.seconds - until).abs() < 0.1
+        }
+        for (from, until) in [(0.0f64, 2.9f64), (3.6, 8.9), (10.1, 14.8)] { assert there(r.call, 0.4, from, until) }
+        for (from, until) in [(6.1f64, 7.9f64), (9.6, 14.8)] { assert there(r.own, 0.3, from, until) }
+    }
+}
+
+test "sound that came late, just before a crash, is kept" {
+    provide { Lab } {
+        World.set(Speaker { drops: true, ..OWN }, 0.0)
+        World.set(OWN, 7.0)
+        let r = recorded(.Microphone, 20.0, 9.0, true)?
+        assert r.f.gaps.len() == 1 && r.f.seconds > 8.8 && there(r.own, 0.3, 7.1, 8.8)
+    }
+}
+
+@tag("slow")
+test "a tap that dies in the middle of a sound is opened anew, and what it lost is told" {
+    provide { Lab } {
+        World.set(Speaker { stuck: true, ..CALL }, 5.0)
+        let r = recorded(.Both, 60.0, 45.0)?
+        assert r.seen.state is .Recording { first, gaps: told, .. } && first.trouble is .None && told == r.f.gaps
+        assert r.f.gaps.len() == 1 && r.f.gaps[0].side == .Some(.Mac)
+        let opened = r.f.gaps[0].at + r.f.gaps[0].seconds
+        assert (r.f.gaps[0].at - 5.0).abs() < 0.1 && opened > 14.9 && opened < 15.5 && there(r.call, 0.4, opened, 59.8)
+    }
+}
+
+@tag("slow")
+test "a player that starts at any moment leaves nothing missing, also while the tap is doubted" {
+    for i in 0..6u64 {
+        provide { Lab } {
+            let starts = 9.9 + i.to_f64() * 0.083
+            World.set(Speaker { silent: true, ..CALL }, 0.0)
+            World.set(CALL, starts)
+            let r = recorded(.Mac, 14.0)?
+            // Of the block that was under way it is heard from its start.
+            assert r.f.gaps.is_empty() && there(r.call, 0.4, starts, 13.8)
+        }
+    }
+}
+
+@tag("slow")
+test "a silent microphone is shown and is not missing" {
+    provide { Lab } {
+        World.set(Speaker { silent: true, ..OWN }, 5.0)
+        let r = recorded(.Both, 60.0, 45.0)?
+        assert r.f.gaps.is_empty() && r.seen.state.side(.Microphone) is .Some(own) && own.trouble == .Some(.NothingHeard)
+    }
+}
+
+/// How loud a microphone is in every tenth of a second.
+priv fn Kept.of(r: Kept, one: Speaker) -> Vec<f64> { heard(r.read, one.tone) }
+
+test "a choice takes over without a gap, and what macOS prefers changes nothing" {
+    provide { Lab } {
+        World.set(Speaker { there: true, ..USB }, 0.0)
+        World.set(Speaker { there: true, ..HEADSET }, 0.0)
+        World.prefer(HEADSET.id, 2.0)
+        let r = recorded(.Microphone, 14.0, 1.0, false, [Click { at: 4.0, pick: .Some(USB.id) }, Click { at: 9.0, pick: .Some(0) }])?
+        assert r.f.gaps.is_empty() && there(r.of(OWN), 0.3, 0.0, 4.0) && there(r.of(USB), 0.3, 4.4, 9.0) && there(r.of(OWN), 0.3, 9.4, 13.8)
+    }
+}
+
+@tag("slow")
+test "a chosen microphone that goes is replaced, and taken again once it is back and warm" {
+    provide { Lab } {
+        World.set(Speaker { there: true, ..HEADSET }, 0.0)
+        World.set(HEADSET, 4.0)
+        World.set(Speaker { there: true, silent: true, ..HEADSET }, 10.0)
+        World.set(Speaker { there: true, ..HEADSET }, 12.3)
+        pick(HEADSET.id)
+        let r = recorded(.Both, 16.0)?
+        assert told(r.f.gaps, [(.Some(.Microphone), 3.95, 4.05)]) && there(r.call, 0.4, 0.0, 15.8)
+        assert there(r.of(HEADSET), 0.3, 0.0, 4.0) && there(r.of(OWN), 0.3, 4.2, 12.3) && there(r.of(HEADSET), 0.3, 12.6, 15.8)
+    }
+}
+
+@tag("slow")
+test "a recording begins without a microphone, and only after the first one was there one can be missing" {
+    for killed in [false, true] {
+        provide { Lab } {
+            World.set(Speaker { there: false, ..OWN }, 0.0)
+            World.set(Speaker { there: true, ..IPHONE }, 0.0)
+            World.set(Speaker { there: true, ..USB }, 5.0)
+            World.set(USB, 10.0)
+            let r = recorded(.Both, 15.0, 14.0, killed)?
+            assert told(r.f.gaps, [(.Some(.Microphone), 10.0, if killed { 14.0 } else { 15.0 })]) && there(r.of(USB), 0.3, 6.7, 9.9)
+        }
+    }
+    provide { Lab } {
+        World.set(Speaker { there: false, ..OWN }, 0.0)
+        let r = recorded(.Both, 8.0, 5.0, false, [Click { at: 6.0, device: .Microphone, on: false }])?
+        assert r.f.gaps.is_empty() && r.seen.state.side(.Microphone) is .Some(own) && own.trouble == .Some(.Awaited) && !own.heard
+        let alone = try { Recorder.start(.Microphone, "")?; Option<Error>.None } catch { why => .Some(why) }
+        assert alone == .Some(.NoMicrophone)
+    }
+}
+
+@tag("slow")
+test "a microphone that does not open or brings nothing at all counts as gone" {
+    for (chosen, gap) in [(Speaker { broken: true, ..HEADSET }, false), (Speaker { drops: true, ..HEADSET }, true)] {
+        provide { Lab } {
+            World.set(Speaker { there: true, ..chosen }, 0.0)
+            // Meanwhile the recording must not count as refused.
+            World.set(Speaker { start_up: 0.3, ..OWN }, 0.0)
+            pick(HEADSET.id)
+            let r = recorded(.Microphone, 12.0, 8.0)?
+            assert Recorder.microphones().chosen is .Some(_) && there(r.of(OWN), 0.3, if gap { 5.7 } else { 0.5 }, 11.8)
+            assert r.f.gaps.len() == (if gap { 1u64 } else { 0 })
+        }
+    }
+}
+
+@tag("slow")
+test "a choice that macOS holds up, or that is taken back, costs nothing of the one that is heard" {
+    provide { Lab } {
+        World.set(Speaker { there: true, set_up: 60.0, ..USB }, 0.0)
+        let r = recorded(.Both, 14.0, 12.0, false, [Click { at: 4.0, pick: .Some(USB.id) }])?
+        assert r.f.gaps.is_empty() && there(r.of(OWN), 0.3, 0.0, 13.8) && r.seen.stopped < 1.0
+    }
+    provide { Lab } {
+        World.set(Speaker { there: true, closing: 60.0, ..OWN }, 0.0)
+        // It runs already for another app, but what it heard before the choice is not for Vein.
+        World.set(Speaker { there: true, early: 0.2003, ..USB }, 0.0)
+        let r = recorded(.Both, 14.0, 12.0, false, [Click { at: 4.0, pick: .Some(USB.id) }])?
+        assert r.f.gaps.is_empty() && there(r.of(OWN), 0.3, 0.0, 4.0) && there(r.of(USB), 0.3, 4.4, 13.8) && r.seen.stopped < 1.0
+    }
+    provide { Lab } {
+        World.set(Speaker { there: true, silent: true, ..HEADSET }, 0.0)
+        World.set(Speaker { there: true, ..HEADSET }, 5.0)
+        let r = recorded(.Microphone, 8.0, 1.0, false, [Click { at: 4.0, pick: .Some(HEADSET.id) }, Click { at: 4.5, pick: .Some(0) }])?
+        assert r.f.gaps.is_empty() && there(r.of(OWN), 0.3, 0.0, 7.8)
+    }
+}
+
+@tag("slow")
+test "a chosen microphone without a format counts as gone, also from the middle on" {
+    for from in [0.0f64, 4.0] {
+        provide { Lab } {
+            World.set(Speaker { there: true, ..USB }, 0.0)
+            World.set(Speaker { there: true, mute: true, ..USB }, from)
+            pick(USB.id)
+            let r = recorded(.Both, 10.0)?
+            assert there(r.of(OWN), 0.3, if from == 0.0 { 0.2 } else { 5.8 }, 9.8) && r.f.gaps.len() == (if from == 0.0 { 0u64 } else { 1 })
+        }
+    }
+}
+
+@tag("slow")
+test "a new tap keeps its first sound, and what an old one that has stopped had before is not doubted" {
+    provide { Lab } {
+        World.set(Speaker { silent: true, ..CALL }, 0.0)
+        World.set(Speaker { stuck: true, ..CALL }, 10.04)
+        World.set(Speaker { silent: true, ..CALL }, 10.6)
+        let r = recorded(.Mac, 14.0)?
+        assert r.f.gaps.len() == 1 && there(r.call, 0.4, r.f.gaps[0].at + r.f.gaps[0].seconds, 10.6)
+    }
+    provide { Lab } {
+        World.set(Speaker { silent: true, ..CALL }, 0.0)
+        World.set(Speaker { drops: true, ..CALL }, 9.95)
+        World.set(Speaker { id: TAPPED_TOO, ..CALL }, 9.96)
+        let r = recorded(.Mac, 14.0)?
+        assert r.f.gaps.all({ g => g.at > 9.8 }) && there(r.call, 0.4, 10.2, 13.8)
+    }
+    // One that hears nothing while the old one does is not taken.
+    provide { Lab } {
+        World.set(Speaker { silent: true, ..CALL }, 0.0)
+        World.set(CALL, 10.05)
+        World.set(Speaker { id: TAPPED_TOO, silent: true, ..CALL }, 10.05)
+        assert there(recorded(.Mac, 15.0)?.call, 0.4, 10.3, 14.8)
+    }
+}
+
+@tag("slow")
+test "a lid that closes cuts the Mac's own microphone off" {
+    for usb in [false, true] {
+        provide { Lab } {
+            World.set(Speaker { there: usb, ..USB }, 0.0)
+            World.shut(true, 4.0)
+            World.shut(false, 8.0)
+            let r = recorded(.Both, 12.0)?
+            if usb { assert r.f.gaps.is_empty() && there(r.of(USB), 0.3, 4.4, 8.0) }
+            else { assert r.f.gaps.len() == 1 && (r.f.gaps[0].at - 4.0).abs() < 0.1 && r.f.gaps[0].seconds < 5.7 }
+            assert there(r.of(OWN), 0.3, 0.0, 4.0) && there(r.of(OWN), 0.3, 9.8, 11.8)
+        }
+    }
+}
+
+@tag("slow")
+test "sound that stays away while a device is opened anew is one gap, whether it comes back or not" {
+    for (back, until) in [(19.0f64, 19.0f64), (60.0, 30.0)] {
+        provide { Lab } {
+            World.set(Speaker { drops: true, ..OWN }, 4.0)
+            World.set(OWN, back)
+            let r = recorded(.Both, 30.0)?
+            assert r.f.gaps.len() == 1 && r.f.gaps[0].side == .Some(.Microphone)
+            assert (r.f.gaps[0].at - 4.0).abs() < 0.1 && (r.f.gaps[0].at + r.f.gaps[0].seconds - until).abs() < 0.1
+            // Where it does not come back, nothing is left to hear.
+            assert back > 30.0 || there(r.own, 0.3, until, 29.8)
+        }
+    }
+}
+
+@tag("slow")
+test "what a device brings after the end changes nothing, and none is opened any more" {
+    provide { Lab } {
+        World.set(Speaker { drops: true, ..OWN }, 4.0)
+        World.set(Speaker { drops: true, held: World.now() + 22 * SECOND, ..OWN }, 18.0)
+        World.set(OWN, 21.0)
+        let r = recorded(.Both, 20.0)?
+        assert r.f.gaps.len() == 1 && (r.f.gaps[0].at - 4.0).abs() < 0.1 && r.f.gaps[0].at + r.f.gaps[0].seconds == r.f.seconds
+    }
+    provide { Lab } {
+        World.set(Speaker { rate: 24000.0, ..OWN }, 4.0)
+        World.set(Speaker { rate: 24000.0, held: World.now() + 20 * SECOND, ..OWN }, 5.0)
+        let _ = recorded(.Both, 8.0)?
+        assert World.speaker(MICROPHONE).begins < 6.0
+    }
+}
+
+test "sleep ends a recording also while none of its devices is heard" {
+    provide { Lab } {
+        for device in [CALL, OWN] { World.set(Speaker { rate: 24000.0, ..device }, 4.0) }
+        World.close_the_lid(4.5)
+        let r = recorded(.Both, 15.0, 12.0)?
+        assert r.seen.state is .Idle && r.f.seconds > 4.4 && r.f.seconds < 4.7
+    }
+}
+
+/// Mac and microphone, on and off as somebody clicks, and when each is on. Three times a side comes back within a block.
+priv const CLICKS: [Click; 13] = [
+    Click { at: 2.0, device: .Microphone, on: true }, Click { at: 4.0, device: .Microphone, on: false }, Click { at: 4.03, device: .Microphone, on: true }
+    Click { at: 4.05, device: .Microphone, on: false }, Click { at: 4.07, device: .Microphone, on: true }, Click { at: 7.0, device: .Mac, on: false }
+    Click { at: 7.04, device: .Mac, on: true }, Click { at: 8.0, device: .Microphone, on: false }, Click { at: 8.3, device: .Microphone, on: true }
+    Click { at: 9.0123, device: .Mac, on: false }, Click { at: 12.5, device: .Mac, on: true }, Click { at: 13.0, device: .Microphone, on: false }
+    Click { at: 15.0, device: .Microphone, on: true }
+]
+priv const ON: [Want; 8] = [
+    Want { device: .Mac, from: 0.0, until: 7.0 }, Want { device: .Mac, from: 7.04, until: 9.0123 }, Want { device: .Mac, from: 12.5, until: 99.0 }
+    Want { device: .Microphone, from: 2.0, until: 4.0 }, Want { device: .Microphone, from: 4.03, until: 4.05 }, Want { device: .Microphone, from: 4.07, until: 8.0 }
+    Want { device: .Microphone, from: 8.3, until: 13.0 }, Want { device: .Microphone, from: 15.0, until: 99.0 }
+]
+
+@tag("slow")
+test "each side is turned on and off while it records, and each part lies at its time, also after a crash" {
+    for killed in [false, true] {
+        provide { Lab } {
+            let r = recorded(.Mac, 20.0, 17.0, killed, CLICKS.to_vec())?
+            assert r.f.gaps.is_empty() && r.f.end == (if killed { End.Interrupted } else { .Stopped })
+            assert (r.f.seconds - if killed { 17.0 } else { 20.0 }).abs() < 0.15
+            assert right(r, ON, CLICKS)
+        }
+    }
+}
+
+/// Whether the recording has just these gaps, to within a tenth of a second: whose they are, from when and until when.
+priv fn told(gaps: [Gap], expected: [(Option<Device>, f64, f64)]) -> bool {
+    if gaps.len() != expected.len() { return false }
+    for i in 0..gaps.len() {
+        let (side, from, until) = expected[i]
+        if gaps[i].side != side || (gaps[i].at - from).abs() > 0.1 || (gaps[i].at + gaps[i].seconds - until).abs() > 0.1 { return false }
+    }
+    true
+}
+
+@tag("slow")
+test "a side that macOS holds up while it is turned off and on keeps what it heard, and nothing from between" {
+    provide { Lab } {
+        World.set(Speaker { held: World.now() + 9 * SECOND, ..OWN }, 5.0)
+        let clicks: [Click; 2] = [Click { at: 6.0, device: .Microphone, on: false }, Click { at: 7.5, device: .Microphone, on: true }]
+        let r = recorded(.Both, 14.0, 8.0, false, clicks.to_vec())?
+        let on = [
+            Want { device: .Mac, from: 0.0, until: 99.0 }
+            Want { device: .Microphone, from: 0.0, until: 6.0 }, Want { device: .Microphone, from: 7.5, until: 99.0 }
+        ]
+        assert r.f.gaps.is_empty() && right(r, on, clicks)
+    }
+    // While it is opened. Until it is heard, the other stays on.
+    provide { Lab } {
+        World.set(Speaker { held: World.now() + 8 * SECOND, ..OWN }, 0.0)
+        let clicks: [Click; 5] = [
+            Click { at: 2.0, device: .Microphone, on: true }, Click { at: 3.0, device: .Mac, on: false, works: false }, Click { at: 4.0, device: .Microphone, on: false }
+            Click { at: 4.5, device: .Microphone, on: true }, Click { at: 9.0, device: .Mac, on: false }
+        ]
+        let r = recorded(.Mac, 14.0, 7.8, false, clicks.to_vec())?
+        assert r.seen.state is .Recording { source, first, second, .. } && second is .Some(own)
+            && source == .Both && first.heard && !own.heard && own.trouble == .Some(.NothingHeard)
+        assert told(r.f.gaps, [(.Some(.Microphone), 2.0, 4.0), (.Some(.Microphone), 4.5, 8.0)])
+        assert right(r, [Want { device: .Mac, from: 0.0, until: 9.0 }, Want { device: .Microphone, from: 8.0, until: 99.0 }], clicks)
+    }
+}
+
+test "a device that is turned off again before macOS lets Vein open it is not opened, and all of its time is missing" {
+    provide { Lab } {
+        World.set(Speaker { held: World.now() + 10 * SECOND, ..OWN }, 0.0)
+        let clicks: [Click; 4] = [
+            Click { at: 2.0, device: .Microphone, on: true }, Click { at: 3.5, device: .Microphone, on: false }
+            Click { at: 4.0, device: .Microphone, on: true }, Click { at: 6.5, device: .Microphone, on: false }
+        ]
+        let r = recorded(.Mac, 12.0, 11.0, false, clicks.to_vec())?
+        assert World.speaker(MICROPHONE).begins == 0.0
+        assert told(r.f.gaps, [(.Some(.Microphone), 2.0, 3.5), (.Some(.Microphone), 4.0, 6.5)])
+    }
+}
+
+@tag("slow")
+test "the only device that sound comes from stays on until sound comes from the other, and what that one lost is told" {
+    for (lost, at, from) in [(Speaker { drops: true, ..OWN }, 0.0f64, 1.5f64), (Speaker { drops: true, ..OWN }, 2.0, 1.95), (Speaker { there: false, ..OWN }, 4.0, 3.92)] {
+        provide { Lab } {
+            World.set(lost, at)
+            World.set(OWN, 6.03)
+            let clicks: [Click; 5] = [
+                Click { at: 1.5, device: .Microphone, on: true }, Click { at: 5.5, device: .Mac, on: false, works: false }, Click { at: 6.0, device: .Microphone, on: false }
+                Click { at: 6.05, device: .Microphone, on: true }, Click { at: 8.0, device: .Mac, on: false }
+            ]
+            let r = recorded(.Mac, 10.0, 7.5, false, clicks.to_vec())?
+            let expected: [(Option<Device>, f64, f64); 1] = [(.Some(.Microphone), from, 6.0)]
+            assert told(r.f.gaps, expected) && r.seen.state is .Recording { gaps, .. } && told(gaps, expected)
+            assert there(r.call, 0.4, 0.0, 7.9) && there(r.own, 0.3, 7.5, 9.8)
+        }
+    }
+}
+
+@tag("slow")
+test "what a side loses while it is on is told, and is a gap of everything while the other is off" {
+    provide { Lab } {
+        for (speaker, drops, after) in [(OWN, true, 5.0f64), (OWN, false, 11.0), (CALL, true, 13.0), (CALL, false, 16.0)] { World.set(Speaker { drops, ..speaker }, after) }
+        let clicks: [Click; 4] = [
+            Click { at: 6.0, device: .Microphone, on: false }, Click { at: 7.0, device: .Microphone, on: true }
+            Click { at: 14.0, device: .Microphone, on: false }, Click { at: 15.0, device: .Microphone, on: true }
+        ]
+        let r = recorded(.Both, 20.0, 19.0, false, clicks.to_vec())?
+        let expected: [(Option<Device>, f64, f64); 5] = [(.Some(.Microphone), 5.0, 6.0), (.Some(.Microphone), 7.0, 11.0), (.Some(.Mac), 13.0, 14.0), (.None, 14.0, 15.0), (.Some(.Mac), 15.0, 16.0)]
+        assert told(r.f.gaps, expected) && r.seen.state is .Recording { gaps, .. } && told(gaps, expected)
+        let (own, back, call, on) = (r.f.gaps[0].at, r.f.gaps[1].at + r.f.gaps[1].seconds, r.f.gaps[2].at, r.f.gaps[4].at + r.f.gaps[4].seconds)
+        assert right(r, [
+            Want { device: .Mac, from: 0.0, until: call }, Want { device: .Mac, from: on, until: 99.0 }
+            Want { device: .Microphone, from: 0.0, until: own }, Want { device: .Microphone, from: back, until: 14.0 }, Want { device: .Microphone, from: 15.0, until: 99.0 }
+        ], clicks)
+    }
+}
+
+@tag("slow")
+test "a microphone that macOS is still setting up when it is not wanted any more does not start" {
+    // Stop, then the switch.
+    for (length, clicks) in [(5.0f64, 0u64), (12.0, 1)] {
+        provide { Lab } {
+            World.set(Speaker { set_up: 8.0, ..OWN }, 0.0)
+            let off: [Click; 1] = [Click { at: 5.0, device: .Microphone, on: false }]
+            let r = recorded(.Both, length, 1.0, false, off[0..clicks].to_vec())?
+            assert World.speaker(MICROPHONE).begins == 0.0 && r.seen.stopped < 1.0 && told(r.f.gaps, [(.Some(.Microphone), 0.0, 5.0)])
+        }
+    }
+    provide { Lab } {
+        World.set(Speaker { set_up: 8.0, ..OWN }, 0.0)
+        World.close_the_lid(4.0)
+        let _ = recorded(.Microphone, 12.0)?
+        assert World.speaker(MICROPHONE).begins == 0.0
+    }
+    provide { Lab } {
+        World.set(Speaker { set_up: 8.0, ..OWN }, 0.0)
+        Recorder.overhear(.Microphone, || seconds() < 5.0, { _ => {} })?
+        assert World.speaker(MICROPHONE).begins == 0.0
+    }
+}
+
+@tag("slow")
+test "a microphone that starts only when it is not wanted any more is let go before it brings a block" {
+    provide { Lab } {
+        World.set(Speaker { start_up: 5.5, ..OWN }, 0.0)
+        // macOS holds up the end of the other side.
+        World.set(Speaker { held: World.now() + 20 * SECOND, ..CALL }, 4.0)
+        let r = recorded(.Both, 5.0)?
+        assert World.speaker(MICROPHONE).counted == 0.0 && r.seen.stopped < 3.1
+    }
+    provide { Lab } {
+        World.set(Speaker { start_up: 6.0, ..OWN }, 0.0)
+        World.set(Speaker { start_up: 6.0, held: World.now() + 10 * SECOND, ..OWN }, 4.5)
+        World.close_the_lid(4.0)
+        let _ = recorded(.Microphone, 12.0)?
+        assert World.speaker(MICROPHONE).counted == 0.0
+    }
+    // What is missing is known even if macOS does not let go of the microphone before the recording ends.
+    provide { Lab } {
+        // That it brings nothing makes Vein start it again after ten seconds.
+        World.set(Speaker { drops: true, start_up: 1.0, ..OWN }, 3.0)
+        World.set(Speaker { drops: true, start_up: 1.0, held: World.now() + 40 * SECOND, ..OWN }, 13.7)
+        let r = recorded(.Both, 20.0, 1.0, false, [Click { at: 13.6, device: .Microphone, on: false }])?
+        assert told(r.f.gaps, [(.Some(.Microphone), 3.0, 13.6)])
+    }
+    provide { Lab } {
+        World.set(Speaker { start_up: 5.5, ..OWN }, 0.0)
+        Recorder.overhear(.Microphone, || seconds() < 5.0, { _ => {} })?
+        assert World.speaker(MICROPHONE).counted == 0.0
+    }
+}
+
+/// Why nothing begins, before any device is touched.
+priv fn refused() -> Option<Error> needs { Recorder } {
+    try { Recorder.start(.Both, "")?; .None } catch { why => .Some(why) }
+}
+
+test "a side that macOS refuses is named before anything begins, and one that does not start leaves the other alone" {
+    provide { Lab } {
+        World.set(Speaker { permission: .Refused, ..OWN }, 0.0)
+        assert refused() == .Some(.NotAllowed { device: .Microphone, permission: .Refused })
+    }
+    for (device, source) in [(OWN, Source.Microphone), (CALL, Source.Mac)] {
+        provide { Lab } {
+            World.set(Speaker { broken: true, ..device }, 0.0)
+            let r = recorded(.Both, 5.0)?
+            let (levels, side, loud): (Vec<f64>, Device, f64) = if source is .Microphone { (r.call, .Microphone, 0.4) } else { (r.own, .Mac, 0.3) }
+            assert r.f.gaps.len() == 1 && r.f.gaps[0].side == .Some(side) && r.f.gaps[0].seconds == r.f.seconds
+            assert there(levels, loud, 0.0, 4.8)
+            let alone: Option<Error> = try { let _ = recorded(source, 5.0)?; .None } catch { std.sys.IoError { .. } => .None, why => .Some(why) }
+            assert alone is .Some(.System { .. })
+            // The first level says that the device runs.
+            let heard = false
+            let failed = try { Recorder.overhear(if source is .Microphone { .Microphone } else { .Mac }, || true, { _ => heard = true })?; false } catch { why => why is .System { .. } }
+            assert failed && !heard
+        }
+    }
+}
+
+@tag("slow")
+test "a quiet voice becomes as loud as the call" {
+    provide { Lab } {
+        World.set(Speaker { tone: Tone { turn: .Some(0), ..CALL.tone }, ..CALL }, 0.0)
+        World.set(Speaker { tone: Tone { loud: 0.03, turn: .Some(1), ..OWN.tone }, ..OWN }, 0.0)
+        let r = recorded(.Both, 30.0)?
+        // The first turn of the call begins with the Mac, a second before the recording.
+        assert there(r.own, 0.4, 1.0, 3.0) && there(r.call, 0.4, 5.0, 7.0)
+    }
+}
+
+@tag("slow")
+test "a voice is made louder only beside the call, by how loud it is there, and not on the word of a few seconds" {
+    for (off, loud) in [(39.0f64, 0.4f64), (15.5, 0.03)] {
+        provide { Lab } {
+            World.set(Speaker { tone: Tone { turn: .Some(0), ..CALL.tone }, ..CALL }, 0.0)
+            World.set(Speaker { tone: Tone { loud: 0.03, turn: .Some(1), ..OWN.tone }, ..OWN }, 12.0)
+            let r = recorded(.Microphone, 40.0, 1.0, false, [Click { at: 12.0, device: .Mac, on: true }, Click { at: off, device: .Mac, on: false }])?
+            assert there(r.own, 0.3, 0.0, 12.0) && there(r.own, loud, 13.0, 15.0)
+        }
+    }
+}
+
+test "whoever only listens sees how loud it is, until they have seen enough" {
+    provide { Lab } {
+        for (device, loud) in [(Device.Mac, 0.4f32), (.Microphone, 0.3)] {
+            let seen: Vec<f32> = []
+            let end = seconds() + 1.5
+            Recorder.overhear(device, || seconds() < end, { level => seen.push(level) })?
+            assert seen.len() == 50 && seen[0] == 0.0 && (seen[49] - loud).abs() < 0.02
+        }
+    }
+}

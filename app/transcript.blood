@@ -1,0 +1,253 @@
+/// A transcript as text: Markdown with a header that says what it is of, then paragraphs that each start with their time.
+namespace app
+
+/// A place in a recording in whole seconds, written as 1:02:35.
+@derive(Copy, Eq, Ord, std.Json) pub struct Time { pub seconds: u64 }
+
+/// The time of a sample.
+fn Time.of(sample: u64) -> Time { Time { seconds: sample / audio.RATE } }
+
+fn Time.text(t: Time) -> str { "${t.seconds / 3600}:${two(t.seconds / 60 % 60)}:${two(t.seconds % 60)}" }
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Reads 1:02:35, and 62:35 or 3755 too.
+fn Time.parse(text: str) -> Time fails { std.Malformed, std.Overflow } {
+    let seconds: u64 = 0
+    for part in text.split(":") { seconds = seconds.checked_mul(60)?.checked_add(std.num.parse_u64(part)?)? }
+    Time { seconds }
+}
+
+/// From one time to another, written as 0:31:10-0:31:44. With a side it is about that one alone: microphone 0:31:10-0:31:44.
+@derive(Copy, Eq, std.Json) pub struct Span { pub from: Time, pub until: Time, pub side: Option<record.Device> = .None }
+
+fn Span.text(s: Span) -> str { "${prefix(s.side)}${s.from.text()}-${s.until.text()}" }
+
+priv const SIDES: [Option<record.Device>; 3] = [.None, .Some(.Mac), .Some(.Microphone)]
+priv fn prefix(side: Option<record.Device>) -> str { match side { .None => "", .Some(.Mac) => "mac ", .Some(.Microphone) => "microphone " } }
+fn texts(spans: [Span]) -> Vec<str> { [s.text() for s in spans] }
+priv fn Span.parse(text: str) -> Span fails { std.NotFound, std.Malformed, std.Overflow } {
+    let dash = text.find("-")?
+    let side: Option<record.Device> = .None
+    for s in SIDES { if text.starts_with(prefix(s)) { side = s } }
+    Span { from: Time.parse(text[prefix(side).len()..dash])?, until: Time.parse(text[dash + 1..text.len()])?, side }
+}
+
+impl cli.Value for Time {
+    fn kind() -> cli.Kind { .One }
+    fn choices() -> Vec<str> { [] }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
+        let text = texts[texts.len() - 1].clone()
+        Time.parse(text) catch { _ => fail cli.ValueError { text, expected: "must be a time such as 1:02:35" } }
+    }
+}
+
+/// Until when words are missing. With a side only its words are, because the other was heard.
+@derive(Copy, Eq) pub struct Lost { pub until: Time, pub side: Option<record.Device> = .None }
+
+/// What was said from `at` on. With `lost`, words are missing between there and that time.
+pub struct Paragraph { pub at: Time, pub text: str, pub lost: Option<Lost> = .None, pub from_microphone: bool = false }
+
+/// Whether a transcript tells what the microphone heard from what the Mac played. `Together`: it does not, although both were on.
+@derive(Copy, Eq) pub enum Sides { One, Apart, Together }
+
+/// What can be heard in a recording. `Unknown`: also speech in a language that the model does not know, where the text is wrong.
+@derive(Copy, Eq) pub enum Heard { Speech, Unknown, NoSpeech, NoSound }
+
+/// In a language it does not know, the model often repeats itself until the decoder has no room left. In the others it never did, so
+/// a tenth of the parts is enough to tell (docs/evidence.md).
+fn Heard.of(said: [vein.Said]) -> Heard {
+    let cut = [s.cut for s in said if s.cut].len()
+    if cut > 0 && 10 * cut >= said.len() { .Unknown } else if said.any({ s => !s.words.is_empty() }) { .Speech } else { .NoSpeech }
+}
+
+/// What a transcript's header says. The title is not in it: that is the file's name, and a person may change it.
+pub struct About {
+    pub id: str
+    /// When the recording was made, as in 2026-12-22 14:00:12.
+    pub date: str
+    pub length: Time
+    pub language: str
+    pub source: str
+    /// Where words are missing.
+    pub missing: Vec<Span>
+    /// Those of these places where there is no sound either, so that transcribing again does not help.
+    pub gaps: Vec<Span>
+    /// How the recording ended, where Vein made it.
+    pub ended: record.End
+    pub heard: Heard
+    pub sides: Sides = .One
+}
+
+fn About.of(job: Job, take: Take, length: Time, said: [Paragraph], heard: Heard, sides: Sides) -> About {
+    let missing: Vec<Span> = []
+    for p in said { if p.lost is .Some(lost) { missing.push(Span { from: p.at, until: lost.until, side: lost.side }) } }
+    About {
+        id: job.id.clone(), date: job.date.clone(), length, language: job.spoken().code, source: take.sound.clone()
+        missing, gaps: take.gaps.clone(), ended: take.ended, heard, sides
+    }
+}
+
+fn About.markdown(a: About, said: [Paragraph]) -> str {
+    let out = "---\nid: ${a.id}\ndate: ${a.date}\nlength: ${a.length.text()}\nlanguage: ${a.language}\nsource: ${std.json.encode(a.source)}\n"
+    if !a.missing.is_empty() { out.push("missing: ${std.text.join(texts(a.missing), ", ")}\n") }
+    if !a.gaps.is_empty() { out.push("gaps: ${std.text.join(texts(a.gaps), ", ")}\n") }
+    if a.ended != .Stopped { out.push("ended: ${std.json.encode(a.ended)}\n") }
+    match a.heard { .Speech => {}, .Unknown => out.push("speech: $UNKNOWN\n"), .NoSpeech => out.push("speech: none\n"), .NoSound => out.push("sound: none\n") }
+    if a.sides != .One { out.push("${a.sides.line()}\n") }
+    out.push("---\n")
+    for p in said {
+        if p.text.is_empty() && p.lost is .None { continue }
+        out.push("\n[${p.at.text()}]")
+        if !p.text.is_empty() { out.push(" ${p.words()}") }
+        if p.lost is .Some(lost) { out.push(" ${mark(lost.side)}${lost.until.text()}]") }
+        out.push("\n")
+    }
+    match a.heard { .Speech | .Unknown => {}, .NoSpeech => out.push("\n$NO_SPEECH\n"), .NoSound => out.push("\n$NO_SOUND\n") }
+    out
+}
+
+/// What stands after the time of a paragraph, and in what one copies.
+fn Paragraph.words(p: Paragraph) -> str { if p.from_microphone { "${window.MIC}${p.text}" } else { p.text.clone() } }
+
+/// Says it to somebody who knows nothing of Vein.
+fn Sides.line(s: Sides) -> str { match s { .One => "", .Apart => "sides: $APART", .Together => "sides: $TOGETHER" } }
+priv const APART: str = "apart (\"Mic\" is what the microphone heard, everything else is what the Mac played)"
+priv const TOGETHER: str = "together (the microphone also heard the Mac's loudspeakers, so nothing here tells who said what)"
+
+/// How the words after a paragraph start that say until when others are missing, and what stands in place of any.
+priv fn mark(side: Option<record.Device>) -> str { "[${prefix(side)}missing until " }
+priv const NO_SPEECH: str = "(no speech)"
+priv const NO_SOUND: str = "(no sound)"
+priv const UNKNOWN: str = "unknown language"
+
+const HEADER_END: str = "\n---\n"
+
+/// The header at the start of `text`, unless it is not one of ours.
+fn About.read(text: str) -> Option<About> {
+    let end = text.find(HEADER_END) ?? return .None
+    let fields: Map<str, str> = Map.new()
+    for line in text[0..end].lines() {
+        let colon = line.find(": ") ?? continue
+        fields.insert(line[0..colon].clone(), line[colon + 2..line.len()].clone())
+    }
+    // Other places take the date apart, and a person may have edited it.
+    if !shaped(fields.get("date") ?? "", "0000-00-00 00:00:00") { return .None }
+    try {
+        .Some(About {
+            id: fields.get("id")?
+            date: fields.get("date")?
+            length: Time.parse(fields.get("length")?)?
+            language: fields.get("language")?
+            source: std.json.decode<str>(fields.get("source")?)?
+            missing: spans_in(fields, "missing")
+            gaps: spans_in(fields, "gaps")
+            ended: std.json.decode<record.End>(fields.get("ended") ?? "") ?? .Stopped
+            heard: if fields.contains("sound") { .NoSound }
+                else if (fields.get("speech") ?? "") == UNKNOWN { .Unknown }
+                else if fields.contains("speech") { .NoSpeech }
+                else { .Speech }
+            sides: match (fields.get("sides") ?? "").split(" ")[0] { "apart" => .Apart, "together" => .Together, _ => .One }
+        })
+    } catch { std.NotFound { .. } | std.Malformed { .. } | std.Overflow { .. } | std.json.Bad { .. } => .None }
+}
+
+priv fn spans_in(fields: Map<str, str>, name: str) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for s in (fields.get(name) ?? "").split(", ") { out.push(Span.parse(s) ?? continue) }
+    out
+}
+
+/// Whether `text` is like `shape`, in which a 0 stands for any digit.
+fn shaped(text: str, shape: str) -> bool {
+    if text.len() != shape.len() { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if shape.byte(i) == '0' && (c < '0' || c > '9') || shape.byte(i) != '0' && c != shape.byte(i) { return false }
+    }
+    true
+}
+
+/// Part of a transcript, and the time of the paragraph after it where there was no room for that one.
+pub struct Page { pub text: str, pub next: Option<Time> }
+
+/// The paragraphs of `text` from the first that is still going on at `from`, up to those that start at `to`: as many whole ones as `room`
+/// bytes take, but at least one if there is any. Those of one time stay together, because a page is found by its time.
+fn page(text: str, from: Time, to: Option<Time>, room: u64) -> Page {
+    let starts = starts_in(text)
+    let shown: Vec<window.Paragraph> = [p.shown() for p in all_paragraphs(text)]
+    let first: u64 = 0
+    while first + 1 < starts.len() && starts[first].time < from && starts[first + 1].time <= from { first += 1 }
+    // At its own time a paragraph begins the page, so that the next page never turns back.
+    if starts[first].time < from {
+        while first > 0 && shown[first].aside { first -= 1 }
+        for i in 0..first { if !shown[i].aside && window.ends(shown, i, f64.INFINITY) > from.seconds.to_f64() { first = i; break } }
+    }
+    let end = first
+    while end < starts.len() {
+        let next = starts[end].time
+        if to is .Some(stop) && next >= stop { break }
+        let after = if end + 1 < starts.len() { starts[end + 1].at } else { text.len() }
+        if end > first && next > starts[end - 1].time && after - starts[first].at > room {
+            return Page { text: text[starts[first].at..starts[end].at].trim(), next: .Some(next) }
+        }
+        end += 1
+    }
+    Page { text: text[starts[first].at..if end < starts.len() { starts[end].at } else { text.len() }].trim(), next: .None }
+}
+
+/// What [[About.markdown]] wrote, and whatever a person has changed in it since.
+fn spoken(text: str) -> Vec<Paragraph> { [p.clone() for p in all_paragraphs(text) if p.lost is .Some(_) || !p.text.is_empty()] }
+
+/// One for each of the [[starts_in]] a text, also where nothing is said.
+priv fn all_paragraphs(text: str) -> Vec<Paragraph> {
+    let starts = starts_in(text)
+    let apart = About.read(text) is .Some(about) && about.sides is .Apart
+    let said: Vec<Paragraph> = []
+    for i in 0..starts.len() {
+        let end = if i + 1 < starts.len() { starts[i + 1].at } else { text.len() }
+        let p = text[starts[i].at..end].trim()
+        for nothing in [NO_SPEECH, NO_SOUND] { if p.ends_with(nothing) { p = p[0..p.len() - nothing.len()].trim() } }
+        let words = if time_of(p) is .Some(_) { p[(p.find("]") ?? 0) + 1..p.len()].trim() } else { p.clone() }
+        let lost: Option<Lost> = .None
+        for side in SIDES {
+            let start = words.find(mark(side)) ?? continue
+            if !words.ends_with("]") { continue }
+            lost = try { .Some(Lost { until: Time.parse(words[start + mark(side).len()..words.len() - 1])?, side }) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+            if lost is .Some(_) { words = words[0..start].trim(); break }
+        }
+        let from_microphone = apart && words.starts_with(window.MIC)
+        if from_microphone { words = words[window.MIC.len()..].trim() }
+        said.push(Paragraph { at: starts[i].time, text: words, lost, from_microphone })
+    }
+    said
+}
+
+/// As the window has it. A gap of one side is aside, because the other goes on.
+fn Paragraph.shown(p: Paragraph) -> window.Paragraph {
+    window.Paragraph { at: .Some(p.at.seconds), text: p.text.clone(), microphone: p.from_microphone, aside: p.text.is_empty() && p.lost is .Some(lost) && lost.side is .Some(_) }
+}
+
+/// Where a paragraph starts, and its time.
+@derive(Copy) priv struct Start { priv at: u64, priv time: Time }
+
+/// The first one starts right after the header, whether it has a time or not. Lines without a time belong to the one before.
+priv fn starts_in(text: str) -> Vec<Start> {
+    let at = try { text.find(HEADER_END)? + HEADER_END.len() } catch { std.NotFound { .. } => 0 }
+    let starts = [Start { at, time: Time { seconds: 0 } }]
+    while at < text.len() {
+        let end = text.find_from("\n", at) ?? text.len()
+        if time_of(text[at..end]) is .Some(time) {
+            if starts.len() == 1 && text[starts[0].at..at].trim().is_empty() { starts.clear() }
+            starts.push(Start { at, time })
+        }
+        at = end + 1
+    }
+    starts
+}
+
+/// The time in brackets with which a paragraph starts.
+priv fn time_of(line: str) -> Option<Time> {
+    if !line.starts_with("[") { return .None }
+    let end = line.find("]") ?? return .None
+    try { .Some(Time.parse(line[1..end])?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}

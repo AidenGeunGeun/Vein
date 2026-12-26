@@ -1,0 +1,561 @@
+/// What one device brings to a recording, from its start to its end.
+namespace record
+
+/// How often the sound that arrived is written down.
+priv const TURN_MS: i64 = 50
+/// How often what is written is made safe against a loss of power.
+priv const SAVE_NS: u64 = 5000000000
+/// How often the device and the disk are looked at.
+priv const LOOK_NS: u64 = 1000000000
+/// How long a device that has just come, or changed its rate, is left alone before it is opened.
+priv const SETTLE_NS: u64 = 1500000000
+/// How long the Mac must have been away to have slept: far more than can pass between two readings of a clock, since a mistake
+/// ends the recording.
+priv const NAP_NS: u64 = 2000000000
+/// Seconds of exact silence, while there should be sound, after which a device is opened anew. macOS is known to hand out
+/// nothing but silence at times, and only this ends it. Each time in vain doubles the wait.
+priv const DOUBT: f64 = 10.0
+priv const MOST_DOUBT: f64 = 60.0
+/// How long a device may bring nothing at all, not even silence, before it counts as broken.
+priv const NOTHING_NS: u64 = 5000000000
+/// How long a microphone that takes over may bring silence first. A headset does while it changes over.
+priv const WARM_UP_NS: u64 = 1500000000
+/// Seconds that the sound of two devices overlaps when one takes over, more than their times can differ by.
+priv const OVERLAP: f64 = 0.05
+/// Seconds that are not worth a word when a device is turned off.
+priv const SMALL: f64 = 0.01
+/// With less free space than this a recording ends, so that its M4A still fits.
+priv const LEAST_FREE: u64 = 500000000
+
+/// Why a device is not listened to any more, or was not at all.
+@derive(Copy) priv enum Turn {
+    /// The recording is over, or the device is off and all of its sound is written.
+    Over
+    /// Another device or rate has taken its place.
+    Changed
+    /// It brings nothing but silence.
+    Silent
+    /// The one that was opened beside it brings sound by now.
+    Relieved
+    /// It was turned off and on again, but brings nothing any more.
+    Stuck
+    /// It could not be opened.
+    Refused
+}
+
+/// How far the recording is, and the time during which the device is on. Whoever had to wait for macOS may find that both ended long ago,
+/// or that the recording is gone from the desk.
+@derive(Copy) priv enum Course { On, Off { at: u64 }, Ended { at: u64 }, Gone }
+
+/// What is known of a device in the recording that runs.
+struct Progress {
+    priv device: Device
+    priv folder: str
+    /// On the clock that stands still while the Mac sleeps.
+    priv began: u64
+    /// How long the Mac had slept by then.
+    priv slept: u64
+    /// Which of the desk's intervals it hears. The rest is about the time of this one.
+    priv interval: u64
+    /// When the device was turned on, in seconds from the start.
+    priv from: f64
+    /// Where the sound on disk ends. Without any it is where the device was turned on.
+    priv written: f64
+    /// Whether sound should have followed there.
+    priv missing: bool
+    /// Up to where nothing speaks against the silence: the end of the last sound, or the last moment when no other app had an
+    /// output open.
+    priv confirmed_until: f64
+    /// How often the device was opened anew since, because of the silence.
+    priv silent_reopens: i32
+    priv trouble: Option<Trouble>
+    /// The microphones that are there, or the output that the Mac plays on, and from when on each may be opened.
+    priv there: Vec<(u32, u64)>
+    /// The one of them that is heard, or was last.
+    priv place: Option<u32>
+}
+
+/// Seconds from the start to a moment.
+priv fn Progress.at(p: Progress, awake: u64) -> f64 { (awake - p.began).to_f64() / 1e9 }
+
+/// The device as it was turned on last, if it is on.
+priv fn Progress.begin(device: Device, desk: std.sync.Mutex<Desk>) -> Option<Progress> {
+    desk.with { mut d =>
+        let .Some(r) = d.run else { return Option<Progress>.None }
+        let interval = d.on(device) ?? return .None
+        let from = r.at(d.intervals[interval].from)
+        .Some(Progress {
+            device, folder: r.folder.clone(), began: r.began, slept: r.slept, interval, from
+            written: from, missing: false, confirmed_until: from, silent_reopens: 0, trouble: .None, there: [], place: .None
+        })
+    }
+}
+
+/// The device that should be heard now, and from when on it may be opened.
+priv fn Progress.look(mut p: Progress, desk: std.sync.Mutex<Desk>) -> Option<(u32, u64)> needs { Devices } {
+    let there: Vec<u32> = []
+    let best: Option<u32> = .None
+    match p.device {
+        .Mac => if output() is .Some(o) { there = [o]; best = .Some(o) }
+        .Microphone => {
+            let all = microphones_of(desk)
+            there = [m.device for m in all.all]
+            best = all.best_device()
+        }
+    }
+    let settled = Devices.awake() + SETTLE_NS
+    p.there.retain { t => there.contains(t.0) }
+    for d in there { if !p.there.any({ t => t.0 == d }) { p.there.push((d, settled)) } }
+    if best is .Some(b) { p.there.find({ t => t.0 == b }) } else { .None }
+}
+
+/// Leaves a device alone for a while.
+priv fn Progress.settle(mut p: Progress, device: u32) needs { Devices } {
+    for t in mut p.there { if t.0 == device { t.1 = Devices.awake() + SETTLE_NS } }
+}
+
+/// Tells whoever asks which microphone is heard, or that it is none.
+priv fn Progress.hears(p: Progress, desk: std.sync.Mutex<Desk>, microphone: Option<u32>) {
+    if p.device is .Microphone { desk.with { mut d => if d.runs(p.folder) { d.heard = microphone; d.failed.retain { f => microphone != .Some(f) } } } }
+}
+
+/// Lets another microphone be taken instead of this one, if there is any.
+priv fn Progress.fails(p: Progress, desk: std.sync.Mutex<Desk>, device: Option<u32>) {
+    if p.device is .Microphone && device is .Some(x) { desk.with { mut d => if d.runs(p.folder) { d.fails(x) } } }
+}
+
+/// Tells the app how it goes with the device, and asks how it does with the recording. Sleep ends that: who closes the Mac after a
+/// class must not find it recording at home.
+priv fn Progress.course(p: Progress, desk: std.sync.Mutex<Desk>) -> Course needs { Devices } {
+    let slept = Devices.slept() > p.slept + NAP_NS
+    desk.with { mut d =>
+        if !d.runs(p.folder) { return .Gone }
+        d.intervals[p.interval].trouble = p.trouble
+        if slept { d.end_by(.Stopped) }
+        if d.end is .Some((_, at)) { .Ended { at } } else if d.intervals[p.interval].until is .Some(at) { .Off { at } } else { .On }
+    }
+}
+
+/// Says that the device is open, or why it is not. Once it was open, that stays so.
+priv fn Progress.enter(p: Progress, desk: std.sync.Mutex<Desk>, stage: Stage) {
+    desk.with { mut d =>
+        if d.runs(p.folder) && !(d.intervals[p.interval].stage is .Opened) { d.intervals[p.interval].stage = stage.clone() }
+    }
+}
+
+/// The number that the next file of the device has, once it is on the desk. None if no sound of the device is wanted any more.
+priv fn Progress.new_file(p: Progress, desk: std.sync.Mutex<Desk>) -> Option<u64> {
+    desk.with { mut d =>
+        if !d.runs(p.folder) || d.end is .Some(_) || d.on(p.device) is .None { return Option<u64>.None }
+        let before = [f.device for f in d.files if f.device == p.device].len()
+        d.files.push(File { device: p.device, open: true })
+        .Some(before)
+    }
+}
+
+priv fn Progress.file_closed(p: Progress, desk: std.sync.Mutex<Desk>) {
+    desk.with { mut d => if d.runs(p.folder) { for f in mut d.files { if f.device == p.device { f.open = false } } } }
+}
+
+/// Lets the whole recording end.
+priv fn Progress.give_up(p: Progress, desk: std.sync.Mutex<Desk>, why: std.sys.IoError) needs { Devices } {
+    p.end(desk, if why.kind is .Other { code } && code == std.os.ENOSPC { .DiskFull } else { .Interrupted })
+}
+priv fn Progress.end(p: Progress, desk: std.sync.Mutex<Desk>, why: End) needs { Devices } {
+    desk.with { mut d => if d.runs(p.folder) { d.end_by(why) } }
+}
+
+/// Tells what was missing when the device was turned off at `until`, and goes on to the time when it is turned on again. False if it
+/// is not.
+priv fn Progress.next(mut p: Progress, desk: std.sync.Mutex<Desk>, until: f64) -> bool needs { std.sys.Fs, Devices } {
+    let absent = desk.with { mut d => d.runs(p.folder) && d.intervals[p.interval].stage is .Absent }
+    if !absent && until - p.written > (if p.written > p.from { SMALL } else { TAIL }) { p.miss(desk, p.written, until) }
+    let interval: Option<(u64, f64)> = desk.with { mut d =>
+        let .Some(r) = d.run else { return .None }
+        if r.folder != p.folder { return .None }
+        for i in p.interval + 1..d.intervals.len() { if d.intervals[i].device == p.device { return .Some((i, r.at(d.intervals[i].from))) } }
+        .None
+    }
+    let .Some((next, from)) = interval else { return false }
+    p.interval = next
+    p.start_at(from)
+    true
+}
+
+/// Begins with the time during which the device is on from that second on.
+priv fn Progress.start_at(mut p: Progress, from: f64) {
+    p.from = from
+    p.written = from
+    p.missing = false
+    p.confirmed_until = from
+    p.silent_reopens = 0
+    p.trouble = .None
+}
+
+/// Whether the recording wants sound of the device now, perhaps because it was turned off and on again. If it does not, this tells what
+/// was missing until it was turned off, before macOS can hold up whoever lets go of the device.
+priv fn Progress.wanted(mut p: Progress, desk: std.sync.Mutex<Desk>) -> bool needs { std.sys.Fs, Devices } {
+    match p.course(desk) {
+        .On => true
+        .Off { at } => {
+            if desk.with({ mut d => d.on(p.device) is .Some(_) }) { return true }
+            let _ = p.next(desk, p.at(at))
+            false
+        }
+        .Ended { .. } | .Gone => false
+    }
+}
+
+/// Hears a device for as long as the recording on the desk wants it.
+priv fn hear(device: Device, desk: std.sync.Mutex<Desk>, over: std.sync.Channel<str>)
+    needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Realtime, Memory, Devices, Sys }
+{
+    let begun = Progress.begin(device, desk)
+    let .Some(p) = move begun else { return }
+    let _ = p.look(desk)
+    // Those that are there from the start need no time.
+    for t in mut p.there { t.1 = 0 }
+    while find(desk, mut p) {
+        let turn: Turn = try {
+            listen(Capture.open(p.microphone(), || p.wanted(desk))?, desk, over, mut p)
+        } catch {
+            Unwanted {} => { conclude(desk, over, p.folder); .Over }
+            why => {
+                p.fails(desk, p.place)
+                // As long as there is another microphone, it is not refused.
+                if p.device is .Mac || microphones_of(desk).best() is .None { p.enter(desk, .Refused { why }) }
+                .Refused
+            }
+        }
+        match turn {
+            // What macOS is asked from here on could hold up the next recording.
+            .Over => return
+            .Changed => p.missing = true
+            .Silent => p.silent_reopens += 1
+            .Stuck | .Refused | .Relieved => {}
+        }
+        if turn is .Changed | .Refused && p.place is .Some(d) { p.settle(d) }
+    }
+    conclude(desk, over, p.folder)
+}
+
+/// What [[Capture.open]] has to open.
+priv fn Progress.microphone(p: Progress) -> Option<u32> { if p.device is .Microphone { p.place } else { .None } }
+
+/// Waits for a device to listen to, for as long as it takes. False once it is off or the recording is over.
+priv fn find(desk: std.sync.Mutex<Desk>, mut p: Progress) -> bool
+    needs { std.sys.Clock, std.sys.Fs, Devices }
+{
+    let seen: Option<(u32, f64)> = .None
+    loop {
+        let best = p.look(desk)
+        let rate: Option<f64> = if best is .Some((d, _)) { Devices.rate(d, if p.device is .Mac { PLAYED } else { INPUT }) } else { .None }
+        if best is .None && p.device is .Microphone { p.trouble = .Some(.NoMicrophone) }
+        // After everything that macOS can hold up.
+        match p.course(desk) {
+            .On => {}
+            // It may have been turned off again by now.
+            .Off { at } => { if !p.next(desk, p.at(at)) { return false }; continue }
+            .Ended { .. } | .Gone => return false
+        }
+        if best is .Some((device, settled)) && rate is .Some(hertz) {
+            if seen is .Some((d, before)) && d == device && before != hertz { p.settle(device) }
+            else if Devices.awake() >= settled {
+                p.place = .Some(device)
+                p.arrive(desk) catch { problem => p.give_up(desk, problem) }
+                return true
+            }
+            seen = .Some((device, hertz))
+        } else if best is .Some((device, settled)) && Devices.awake() >= settled { p.fails(desk, .Some(device)) }
+        std.sys.Clock.sleep(std.time.millis(TURN_MS))
+    }
+}
+
+/// Lets the time of a microphone begin now if none was there before. Until then nothing was missed.
+priv fn Progress.arrive(mut p: Progress, desk: std.sync.Mutex<Desk>) needs { std.sys.Fs, Devices } fails { std.sys.IoError } {
+    let from: Option<f64> = desk.with { mut d =>
+        let .Some(r) = d.run else { return .None }
+        if r.folder != p.folder || !(d.intervals[p.interval].stage is .Absent) { return .None }
+        let now = Devices.awake()
+        d.intervals[p.interval].from = now
+        d.intervals[p.interval].stage = .Opening
+        note(p.folder, .Turned { source: r.source, at: r.at(now) })?
+        .Some(r.at(now))
+    }
+    if from is .Some(at) { p.start_at(at) }
+}
+
+/// Writes down what a device brings, and then the one that takes over from it, until none is the right one, or it is off or the
+/// recording is over. By then its file is closed: only after that Vein lets go of the device, because macOS may hold it up there.
+priv fn listen(move c: Capture, desk: std.sync.Mutex<Desk>, over: std.sync.Channel<str>, mut p: Progress) -> Turn
+    needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Realtime, Memory, Devices, Sys }
+{
+    // The Mac may have slept while macOS started the device, which ends the recording.
+    let _ = p.course(desk)
+    // The one that is heard, and the one that takes over.
+    let open = Vec.new_linear<Capture>()
+    open.push_linear(move c)
+    defer close_all(move open)
+    // Another task opens the second one and closes the first, because macOS may hold that up while the other goes on.
+    let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
+    defer std.sync.Channel.close_drain(move jobs) { move j => match move j { .Open { .. } => {}, .Close { capture } => Capture.close(move capture) } }
+    let opened: std.sync.Channel<Vec<Capture>> = std.sync.Channel.new(1)
+    defer std.sync.Channel.close_drain(move opened) { move c => close_all(move c) }
+    let (device, folder) = (p.device, p.folder.clone())
+    scope {
+        let opening = fork { do_jobs(device, folder, desk, jobs, opened) }
+        let turn: Turn = .Relieved
+        while turn is .Relieved {
+            let .Some(number) = p.new_file(desk) else {
+                let _ = p.wanted(desk)
+                // First of all, because it runs, and the end of the recording may have to wait for the other device.
+                while open.try_remove(0) is .Some(one) { Capture.close(move one) }
+                turn = .Over
+                break
+            }
+            turn = try { write_down(mut open, jobs, opened, number, desk, mut p)? } catch { problem => { p.give_up(desk, problem); .Over } }
+            p.file_closed(desk)
+            if turn is .Relieved { if open.try_remove(0) is .Some(old) { let _ = give(jobs, .Close { capture: move old }) } }
+        }
+        p.hears(desk, .None)
+        conclude(desk, over, p.folder)
+        // What is being opened may hold it up here.
+        while open.try_remove(0) is .Some(one) { Capture.close(move one) }
+        std.sync.Channel.close(jobs)
+        opening.join_ok()
+        turn
+    }
+}
+
+priv fn close_all(move all: Vec<Capture>) needs { Devices, Memory } { Vec.drain_with(move all) { move c => Capture.close(move c) } }
+
+/// What macOS may hold up while a device is written down.
+priv linear enum Job { Open { microphone: Option<u32> }, Close { capture: Capture } }
+
+/// Does it here if nobody takes jobs any more. False if there is nobody to open one.
+priv fn give(jobs: std.sync.Channel<Job>, move job: Job) -> bool needs { Devices, Memory } {
+    match jobs.try_send(move job) {
+        .Ok(_) => return true
+        .Err(.Full { item } | .Closed { item }) => match move item { .Open { .. } => {}, .Close { capture } => Capture.close(move capture) }
+    }
+    false
+}
+
+/// Opens a device for as long as the recording hears that side, and that microphone is the one to hear. An empty answer is one that did
+/// not open.
+priv fn do_jobs(device: Device, folder: str, desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, opened: std.sync.Channel<Vec<Capture>>)
+    needs { Devices, Memory }
+{
+    while try { jobs.recv()? } is .Ok(job) {
+        let microphone: Option<u32> = .None
+        match move job {
+            .Open { microphone: m } => microphone = m
+            .Close { capture } => { Capture.close(move capture); continue }
+        }
+        let one = Vec.new_linear<Capture>()
+        let fails = false
+        try { one.push_linear(Capture.open(microphone, || desk.with({ mut d => d.runs(folder) && d.end is .None && d.on(device) is .Some(_) }) && (microphone is .None || last_seen(desk).best_device() == microphone))?) } catch {
+            Unwanted {} => fails = false
+            Error.NotAllowed { .. } | Error.NoMicrophone | Error.Busy | Error.DiskFull | Error.System { .. } => fails = true
+        }
+        if fails && microphone is .Some(m) { desk.with { mut d => if d.runs(folder) { d.fails(m) } } }
+        // There is room, because only one is asked for at a time.
+        match opened.try_send(move one) { .Ok(_) => {}, .Err(.Full { item } | .Closed { item }) => close_all(move item) }
+    }
+}
+
+/// Writes down what the first of these brings, and opens the one that takes over beside it, so that nothing is lost in between.
+priv fn write_down(mut open: Vec<Capture>, jobs: std.sync.Channel<Job>, opened: std.sync.Channel<Vec<Capture>>, number: u64, desk: std.sync.Mutex<Desk>, mut p: Progress) -> Turn
+    needs { std.sys.Clock, std.sys.Fs, Realtime, Memory, Devices, Sys } fails { std.sys.IoError }
+{
+    let rate = open[0].rate
+    // When a device was opened last.
+    let since = p.at(open[0].started)
+    // Whether another one is being opened.
+    let waits = false
+    let s = Stretch.open(sound_path(p.folder, p.device, number), rate, open[0].started)?
+    defer Stretch.close(move s)
+    note(p.folder, .Stretch { device: p.device, at: since, rate })?
+    p.enter(desk, .Opened)
+
+    let sound = Vec.filled(open[0].handover.places.room, 0.0f32)
+    let saved = Devices.awake()
+    let looked = Devices.awake()
+    loop {
+        std.sys.Clock.sleep(std.time.millis(TURN_MS))
+        // Before the sound is taken, so that none of another rate gets into this file.
+        let holds = open[0].holds()
+        if Devices.awake() - looked > LOOK_NS {
+            looked = Devices.awake()
+            if p.device is .Mac && !Devices.others_play() {
+                p.confirmed_until = p.at(looked)
+                p.silent_reopens = 0
+            }
+            if free_bytes(p.folder) < LEAST_FREE { p.end(desk, .DiskFull) }
+        }
+        // After everything that macOS can hold up.
+        let course = p.course(desk)
+        if course is .Gone { return .Over }
+        if !holds { note(p.folder, s.mark(p.device))?; return .Changed }
+        let end = if course is .Ended { at } { at } else { std.u64.MAX }
+        let interval = p.interval
+        let drained = drain_blocks(open[0], mut s, desk, mut p, mut sound, end)?
+        if drained is .Gone { return .Over }
+        let now = Devices.awake()
+        let turn: Option<Turn> = .None
+        if drained is .Off || course is .Ended { .. } { turn = .Some(.Over) }
+        // It has been turned off, but no block tells that all has come from before.
+        else if course is .Off { at: t } && p.interval == interval {
+            if (now - t).to_f64() / 1e9 * rate > 2.0 * sound.len().to_f64() {
+                turn = .Some(if p.next(desk, p.at(t)) { .Stuck } else { .Over })
+            }
+        }
+        if turn is .Some(_) || now - saved > SAVE_NS {
+            saved = Devices.awake()
+            s.save()?
+            note(p.folder, s.mark(p.device))?
+        }
+        if turn is .Some(t) { return t }
+        let quiet = p.at(now) - p.confirmed_until
+        p.trouble = if quiet > DOUBT && p.silent_reopens > 0 { .Some(.NothingHeard) } else { .None }
+        let patience = std.num.min(DOUBT * (1u64 << std.num.min(p.silent_reopens, 3).to_u64()).to_f64(), MOST_DOUBT)
+        let doubt = quiet > DOUBT && p.at(now) - since > patience
+        let other: Option<u32> = .None
+        if p.device is .Microphone {
+            if now > s.until() + NOTHING_NS { p.fails(desk, p.place) } else if s.until() > open[0].started { p.hears(desk, p.place) }
+            let .Some((best, settled)) = p.look(desk) else { return .Changed }
+            if p.place != Option.Some(best) && now >= settled { other = .Some(best) }
+        }
+        if waits && opened.try_recv() is .Ok(one) {
+            if one.is_empty() { p.silent_reopens += 1 }
+            Vec.drain_with(move one) { move c => open.push_linear(move c) }
+            waits = false
+            since = p.at(now)
+        }
+        if open.len() == 2 {
+            // Another choice may have been made since.
+            let done = if p.device is .Microphone && other != .Some(open[1].device) { Option.Some(false) } else { p.relieved(desk, mut open[1]) }
+            if done == .Some(true) { return .Relieved }
+            if done == .Some(false) && open.try_remove(1) is .Some(next) { let _ = give(jobs, .Close { capture: move next }) }
+        } else if !waits && (other is .Some(_) || doubt) {
+            if p.device is .Microphone && other is .None { return .Silent }
+            waits = give(jobs, .Open { microphone: other })
+        }
+    }
+}
+
+/// Whether `next` can take over: once its first sound has come, and the one before is written past that. False if it brings nothing.
+priv fn Progress.relieved(mut p: Progress, desk: std.sync.Mutex<Desk>, mut next: Capture) -> Option<bool>
+    needs { std.sys.Fs, Realtime, Memory, Devices }
+{
+    let now = Devices.awake()
+    let sound = Vec.filled(next.handover.places.room, 0.0f32)
+    while next.handover.peek(mut sound) is .Some(block) {
+        let begun = Devices.nanos(block.at.host)
+        let quiet = silent(sound[0..block.frames])
+        if p.device is .Microphone && quiet && begun < next.started + WARM_UP_NS {
+            let _ = next.handover.take(mut sound)
+            continue
+        }
+        let until = p.at(begun) + block.frames.to_f64() / next.rate
+        // One that has died is not waited for.
+        let both = p.written >= until + OVERLAP
+        if !both && p.at(now) < until + 1.0 { return .None }
+        if p.device is .Microphone { p.place = .Some(next.device) } else {
+            p.silent_reopens += 1
+            // The other way round it is the new one that hears nothing.
+            if both && quiet && p.confirmed_until > p.at(begun) { return .Some(false) }
+            // The same moment is silent in the old tap and not in the new one. So the old one had died, and with it all since its last sound.
+            if both && !quiet && p.confirmed_until <= p.at(begun) { p.miss(desk, p.confirmed_until, p.at(begun)) }
+        }
+        // What neither has is missing.
+        if p.written < p.at(begun) { p.missing = true }
+        // From here on its sound counts, also where the one before still has some.
+        next.started = std.num.max(next.started, begun)
+        return .Some(true)
+    }
+    if now < next.started + NOTHING_NS { return .None }
+    p.fails(desk, .Some(next.device))
+    p.silent_reopens += 1
+    .Some(false)
+}
+
+/// How it stands with the device after the blocks that have arrived.
+@derive(Copy) priv enum Drained {
+    On
+    /// A block has come from after it was turned off, and it is not on again.
+    Off
+    /// The recording is gone from the desk.
+    Gone
+}
+
+/// Writes down what has arrived from before `end`. Of a block only that counts during which the device was on, which can be several
+/// times. The desk knows by now of every turn while it lasted, because macOS hands it over at its end.
+priv fn drain_blocks(c: Capture, mut s: Stretch, desk: std.sync.Mutex<Desk>, mut p: Progress, mut sound: [f32], end: u64) -> Drained
+    needs { std.sys.Fs, Realtime, Memory, Devices } fails { std.sys.IoError }
+{
+    while c.handover.take(mut sound) is .Some(block) {
+        let begun = Devices.nanos(block.at.host)
+        if begun >= end { break }
+        loop {
+            let interval: Option<(u64, Option<u64>)> = desk.with { mut d =>
+                if d.runs(p.folder) { .Some((d.intervals[p.interval].from, d.intervals[p.interval].until)) } else { .None }
+            }
+            let .Some((from, until)) = interval else { return .Gone }
+            // A device that runs already, for another app, may bring sound from before it was started for us.
+            let start = frame_at(std.num.max(from, c.started), begun, c.rate, block.frames)
+            let stop = if until is .Some(t) { frame_at(t, begun, c.rate, block.frames) } else { block.frames }
+            if start < stop {
+                let at = begun + (start.to_f64() / c.rate * 1e9).to_u64()
+                take_down(c, mut s, desk, mut p, block.at.sample + start.to_f64(), at, sound[start..stop])?
+            }
+            let .Some(t) = until else { break }
+            if stop == block.frames { break }
+            if !p.next(desk, p.at(t)) { return .Off }
+        }
+    }
+    .On
+}
+
+/// The first frame of a block that was taken at the moment `t` or later.
+priv fn frame_at(t: u64, begun: u64, rate: f64, frames: u64) -> u64 {
+    std.num.clamp(((t.to_i64() - begun.to_i64()).to_f64() / 1e9 * rate).ceil(), 0.0, frames.to_f64()).to_u64()
+}
+
+/// Writes down a part of a block, in all of which the device was on. It begins at the device's count `counted`, and at the moment `begun`.
+priv fn take_down(c: Capture, mut s: Stretch, desk: std.sync.Mutex<Desk>, mut p: Progress, counted: f64, begun: u64, mono: [f32])
+    needs { std.sys.Fs, Devices } fails { std.sys.IoError }
+{
+    desk.with { mut d => if d.runs(p.folder) { d.intervals[p.interval].levels.add(begun, mono, c.rate) } }
+    let first = s.first is .None
+    let missing = s.write(counted, begun, mono)?
+    let end = p.at(s.until())
+    let begin = end - mono.len().to_f64() / c.rate
+    // The first sound of all may take its time, as with a headset that has to change over. After a silence the device was opened anew at
+    // once, so that little is lost if sound came until then.
+    let late = begin - p.written > LATE
+    if late || p.written > p.from && (if first { p.missing } else { missing > 0.0 }) { p.miss(desk, p.written, begin) }
+    p.missing = false
+    p.written = end
+    if !silent(mono) {
+        p.confirmed_until = end
+        p.silent_reopens = 0
+    }
+}
+
+/// Notes that sound is missing.
+priv fn Progress.miss(mut p: Progress, desk: std.sync.Mutex<Desk>, from: f64, until: f64)
+    needs { std.sys.Fs, Devices }
+{
+    let hole = Hole { device: p.device, from, until }
+    desk.with { mut d => if d.runs(p.folder) { d.holes.push(hole) } }
+    // Silence from before it is told by now, or never.
+    p.confirmed_until = until
+    p.silent_reopens = 0
+    note(p.folder, .Missing { hole }) catch { problem => p.give_up(desk, problem) }
+}
+
+priv fn silent(sound: [f32]) -> bool {
+    for x in sound { if x != 0.0 { return false } }
+    true
+}

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key><string>io.github.aidengeungeun.vein</string>
+	<key>CFBundleName</key><string>Vein</string>
+	<key>CFBundleExecutable</key><string>Vein</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleShortVersionString</key><string>0.1.0</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleLocalizations</key><array><string>en</string></array>
+	<key>ATSApplicationFontsPath</key><string>Fonts</string>
+	<key>CFBundleIconFile</key><string>Vein</string>
+	<key>CFBundleIconName</key><string>Vein</string>
+	<key>NSAccentColorName</key><string>quiet</string>
+	<key>LSMinimumSystemVersion</key><string>26.0</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+	<key>NSPrincipalClass</key><string>NSApplication</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSAudioCaptureUsageDescription</key><string>Vein records what this Mac plays when you start a recording.</string>
+	<key>NSMicrophoneUsageDescription</key><string>Vein records your microphone when you start a recording with it.</string>
+	<key>NSDocumentsFolderUsageDescription</key><string>A recording you want transcribed is in this folder.</string>
+	<key>NSDownloadsFolderUsageDescription</key><string>A recording you want transcribed is in this folder.</string>
+	<key>NSDesktopFolderUsageDescription</key><string>A recording you want transcribed is in this folder.</string>
+</dict>
+</plist>

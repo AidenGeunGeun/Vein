@@ -1,0 +1,13 @@
+diff --git a/metal.m b/metal.m
+index a47f963..7be6a85 100644
+--- a/metal.m
++++ b/metal.m
+@@ -129,7 +129,7 @@ buf dev_weight(device *d, size_t count, const uint16_t *src, int per_token) {
+     _Float16 *dst = buffer(b).contents;
+     /* The checkpoint is mapped. Convert separate pages in parallel
+      * and wait for all readers before the loader releases the mapping. */
+-    const size_t chunk = 131072;
++    const size_t chunk = count / 6 + 1;
+     size_t jobs = (count + chunk - 1) / chunk;
+     dispatch_apply(jobs, DISPATCH_APPLY_AUTO, ^(size_t job) {
+       size_t end = (job + 1) * chunk;

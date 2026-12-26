@@ -1,0 +1,179 @@
+/// A button that is pressed in place: its edge stays where it is, and what is inside goes down and gets darker. The keyboard and VoiceOver
+/// have it from AppKit.
+namespace window
+
+/// `inside` is what goes down, and `shade` what gets darker: a little under the pointer, and more under the finger.
+@derive(Copy) struct Button { view: Obj, inside: Obj, shade: Obj }
+
+priv const OVER: f64 = 0.09
+priv const DOWN: f64 = 0.17
+priv const SMALLER: f64 = 0.91
+
+/// A button that tells `delegate` what to do. What it looks like at rest, under the pointer and under the finger, is in `parts`: what
+/// goes down in it and its shade, or for one that is only text its colour.
+priv fn bare(delegate: Obj, call: std.ffi.CStr, parts: [Obj]) -> Obj needs { Sys } {
+    let c = class_of(c"VeinButton", Sys.button_class(), [
+        (c"mouseDown:", Sys.down_code().raw(), c"v@:@")
+        (c"mouseDragged:", Sys.dragged_code().raw(), c"v@:@")
+        (c"mouseUp:", Sys.up_code().raw(), c"v@:@")
+        (c"mouseEntered:", Sys.entered_code().raw(), c"v@:@")
+        (c"mouseExited:", Sys.left_code().raw(), c"v@:@")
+        (c"resetCursorRects", Sys.point_code().raw(), c"v@:")
+        (c"focusRingMaskBounds", Sys.edges_code().raw(), c"{CGRect={CGPoint=dd}{CGSize=dd}}@:")
+        (c"drawFocusRingMask", Sys.ring_code().raw(), c"v@:")
+    ])
+    let view = Sys.autorelease(Sys.new(c))
+    Sys.set_target(view, delegate)
+    Sys.set_action(view, .Some(Sys.selector(call)))
+    keep(view, parts)
+    let nothing = square(0.0, 0.0, 0.0)
+    Sys.add_tracking(view, Sys.autorelease(Sys.init_tracking(Sys.alloc(Sys.tracking_class()), nothing, ENTER_AND_LEAVE + IN_ACTIVE_APP + WHOLE_VIEW, view, .None)))
+    view
+}
+priv const ENTER_AND_LEAVE: u64 = 1
+priv const IN_ACTIVE_APP: u64 = 0x40
+priv const WHOLE_VIEW: u64 = 0x200
+
+/// A button for a command. Its parts are added by whoever has them. None of them may feel the mouse, because it would keep the click.
+fn Button.open(tag: i64, delegate: Obj, inside: Obj, shade: Obj) -> Button needs { Sys } {
+    let view = bare(delegate, CHOOSE, [inside, shade])
+    Sys.set_transparent(view, true)
+    Sys.set_tag(view, tag)
+    Sys.set_alpha(shade, 0.0)
+    Button { view, inside, shade }
+}
+
+/// A button that is only text: quiet, ink under the pointer, and pale under the finger.
+fn written(delegate: Obj, call: std.ffi.CStr, weight: str) -> Obj needs { Sys } {
+    let view = bare(delegate, call, [])
+    Sys.set_bordered(view, false)
+    Sys.set_font(view, font(weight, SMALL))
+    rest(view, QUIET)
+    view
+}
+
+/// The room of such a button whose words stand at `at`. Beside short words a finger hits it too.
+fn roomy(at: Point, words: Size) -> Rect { Rect { at: Point { x: at.x - AROUND, y: at.y - AROUND }, size: Size { w: words.w + 2.0 * AROUND, h: words.h + 2.0 * AROUND } } }
+
+/// Gives a button that is only text its colour at rest.
+fn rest(written: Obj, name: str) needs { Sys } {
+    keep(written, [color(name)])
+    Sys.set_tint(written, color(name))
+}
+
+/// A button with one of the system's symbols, on a tint.
+fn Button.symbol(tag: i64, delegate: Obj) -> Button needs { Sys } {
+    let whole = square(0.0, 0.0, ICON)
+    let c = class_of(c"VeinSymbol", Sys.image_view_class(), [(c"hitTest:", Sys.nobody_code().raw(), c"@@:{CGPoint=dd}")])
+    let symbol = Sys.image_view(c, icon("plus", SYMBOL))
+    Sys.set_tint(symbol, color(QUIET))
+    Sys.set_heard(symbol, false)
+    place(symbol, whole, WIDTH + HEIGHT)
+    Button.around(tag, delegate, symbol)
+}
+
+/// A button as large as a symbol, with this in it.
+fn Button.around(tag: i64, delegate: Obj, inside: Obj) -> Button needs { Sys } {
+    let whole = square(0.0, 0.0, ICON)
+    let b = Button.open(tag, delegate, inside, veil(INK, whole, WIDTH + HEIGHT))
+    Sys.set_corners(layer(b.shade), CORNERS)
+    place(b.view, whole, 0)
+    Sys.add(b.view, b.shade)
+    Sys.add(b.view, inside)
+    b
+}
+
+/// Gives a button its symbol, and the words for it that a person hears, or sees when the mouse rests on it.
+fn Button.name(b: Button, symbol: str, words: str) needs { Sys } {
+    if b.says(words) { return }
+    if Sys.is_hidden(b.view) { Sys.set_image(b.inside, icon(symbol, SYMBOL)) } else { turn_into(b.inside, symbol) }
+    b.say(words)
+}
+
+priv fn Button.says(b: Button, words: str) -> bool needs { Sys } { (Sys.utf8(Sys.tip(b.view) ?? string("")) ?? "") == words }
+
+/// Lets a symbol turn into another one.
+fn turn_into(view: Obj, symbol: str, points: f64 = SYMBOL) needs { Sys } {
+    let image = icon(symbol, points)
+    if Sys.is_still(Sys.transaction_class()) || calm() { Sys.set_image(view, image) } else { Sys.swap(view, image, Sys.transition(Sys.replace_class())) }
+}
+
+/// VoiceOver reads the title, which a transparent button does not show. Words that are there already stay: the mouse may rest on them.
+fn Button.say(b: Button, words: str) needs { Sys } {
+    if b.says(words) { return }
+    Sys.set_tip(b.view, string(words))
+    Sys.set_title(b.view, string(words))
+}
+
+/// How pale a button is that cannot be used.
+priv const FAINT: f64 = 0.4
+
+/// Whether a click does anything. Text that loses its action stays as readable as it was, where macOS would make a disabled button pale.
+priv fn works(button: Obj) -> bool needs { Sys } { Sys.is_enabled(button) && Sys.action(button) is .Some(_) }
+
+/// The shade is there at once, and fades when it is no longer meant.
+fn shade(button: Obj, to: f64) needs { Sys } {
+    let parts = kept(button)
+    if parts.len() == 1 { return Sys.set_tint(button, if to == 0.0 { parts[0] } else { color(INK) }) }
+    fade(parts[1], to, if to > Sys.alpha(parts[1]) { AT_ONCE } else { CLICK })
+}
+
+priv fn press(button: Obj, down: bool) needs { Sys } {
+    if Sys.is_down(button) == down { return }
+    Sys.set_down(button, down)
+    let feel = if down { ANSWER } else { CLICK }
+    let parts = kept(button)
+    if parts.len() == 1 { fade(button, if down { PALE } else { 1.0 }, feel) } else if !calm() { swell(parts[0], if down { SMALLER } else { 1.0 }, feel) }
+}
+priv const PALE: f64 = 0.65
+
+/// Text that can be clicked says so with a hand.
+@c_fn("vein_point")
+fn point(this: Obj, _method: Selector) {
+    provide { Sys } { if kept(this).len() == 1 && works(this) { Sys.point_with(this, Rect { at: Point {}, size: Sys.frame(this).size }, Sys.hand(Sys.cursor_class())) } }
+}
+
+/// While the keyboard is on a button, macOS draws a ring around this. A transparent one would have none.
+@c_fn("vein_edges")
+fn edges(this: Obj, _method: Selector) -> Rect { provide { Sys } { Rect { at: Point {}, size: Sys.frame(this).size } } }
+
+@c_fn("vein_ring")
+fn ring(this: Obj, _method: Selector) { provide { Sys } { Sys.fill(Sys.oval(Sys.bezier_class(), Rect { at: Point {}, size: Sys.frame(this).size })) } }
+
+@c_fn("vein_down")
+fn down(this: Obj, _method: Selector, event: Obj) {
+    provide { Sys } {
+        if !works(this) || Sys.ignores_double_clicks(this) && Sys.clicks(event) > 1 { return }
+        press(this, true)
+        shade(this, DOWN)
+    }
+}
+
+/// Whoever leaves the button with the finger down has thought better of it, and may come back.
+@c_fn("vein_dragged")
+fn dragged(this: Obj, _method: Selector, event: Obj) {
+    provide { Sys } {
+        if !works(this) { return }
+        let at = Sys.converted(this, Sys.place_of(event), .None)
+        let size = Sys.frame(this).size
+        let on = at.x >= 0.0 && at.y >= 0.0 && at.x < size.w && at.y < size.h
+        press(this, on)
+        shade(this, if on { DOWN } else { 0.0 })
+    }
+}
+
+@c_fn("vein_up")
+fn up(this: Obj, _method: Selector, _event: Obj) {
+    provide { Sys } {
+        if !Sys.is_down(this) { return }
+        press(this, false)
+        shade(this, OVER)
+        let _ = Sys.send_action(this, Sys.action(this), Sys.target(this))
+    }
+}
+
+@c_fn("vein_entered")
+fn entered(this: Obj, _method: Selector, _event: Obj) { provide { Sys } { if works(this) { shade(this, OVER) } } }
+
+@c_fn("vein_left")
+fn left(this: Obj, _method: Selector, _event: Obj) { provide { Sys } { shade(this, 0.0) } }

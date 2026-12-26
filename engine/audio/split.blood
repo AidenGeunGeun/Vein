@@ -1,0 +1,110 @@
+namespace audio
+
+/// Samples `start` up to `end` of a recording.
+@derive(Copy, Eq, Show) pub struct Part { pub start: u64, pub end: u64 }
+
+pub const LONGEST: u64 = 35 * RATE
+/// How much of the next part's sound a part also has, so that no word is only at an edge.
+pub const SHARED: u64 = 2 * RATE
+/// The model often mishears a last part under a second.
+priv const SHORTEST_LAST: u64 = 3 * RATE
+priv const SEARCH: u64 = 2 * RATE
+priv const WINDOW: u64 = 1600
+
+/// Cuts a recording into parts the model takes, none longer than [[LONGEST]]. A part starts at the quietest tenth of a second
+/// among the last two seconds in which it can, and the one before ends [[SHARED]] later. A recording too short to have features has
+/// no parts.
+pub fn split(samples: [f32]) -> Vec<Part> needs { Sys } {
+    let parts: Vec<Part> = []
+    let start: u64 = 0
+    while samples.len() - start > LONGEST {
+        let latest = std.num.min(start + LONGEST - SHARED, samples.len() - SHORTEST_LAST)
+        let next = quietest(samples, latest - SEARCH, latest)
+        parts.push(Part { start, end: std.num.min(next + SHARED, samples.len()) })
+        start = next
+    }
+    if frames(samples.len() - start) >= 2 { parts.push(Part { start, end: samples.len() }) }
+    parts
+}
+
+priv fn quietest(samples: [f32], from: u64, to: u64) -> u64 needs { Sys } {
+    let best = from
+    let least = f32.INFINITY
+    for i in 0..(to - from) / WINDOW {
+        let at = from + i * WINDOW
+        let power = power(samples[at..at + WINDOW])
+        if power < least { least = power; best = at }
+    }
+    best
+}
+
+priv fn power(samples: [f32]) -> f32 needs { Sys } {
+    let power: f32 = 0.0
+    Sys.mean_square(samples, 1, mut power, samples.len())
+    power
+}
+
+/// Where a recording has more than its room at rest, with some of what lies around it. Only what is clearly empty is left out: the model
+/// loses a short remark in a long silence, and hears it once that is gone.
+pub fn occupied(samples: [f32]) -> Vec<Part> {
+    let levels = heights(samples)
+    let empty = std.num.clamp(rest(levels) * ABOVE_REST, NOTHING, LOUD)
+    let all: Vec<Part> = []
+    for i in 0..levels.len() {
+        if levels[i] <= empty { continue }
+        let (start, end) = ((i * MOMENT).saturating_sub(AROUND), std.num.min((i + 1) * MOMENT + AROUND, samples.len()))
+        if !all.is_empty() && start <= all[all.len() - 1].end + 2 * RATE { all[all.len() - 1].end = end } else { all.push(Part { start, end }) }
+    }
+    all
+}
+
+/// Whether nothing stands out of the room at `part`, for which the second on each side of it counts too. A loud room is never quiet, and
+/// neither is one that hisses more than it hums, because both can hide a voice.
+pub fn is_quiet(samples: [f32], part: Part) -> bool {
+    let around = samples[part.start.saturating_sub(RATE)..std.num.min(part.end + RATE, samples.len())]
+    let near = samples[part.start.saturating_sub(RATE / 4)..std.num.min(part.end + RATE / 4, samples.len())]
+    let (hiss, hum) = (rest(heights(around)), rest(powers(around)))
+    hiss <= LOUD && hiss <= hum && highest(heights(near)) <= hiss * STANDS_OUT && highest(powers(near)) <= hum * STANDS_OUT_LOW
+}
+/// 3 dB, and 10 with the low sounds. What the model made up in silent rooms had 2.5 and 9 at most. A voice that is 10 dB over its room has more of
+/// one or the other.
+priv const STANDS_OUT: f32 = 2.0
+priv const STANDS_OUT_LOW: f32 = 10.0
+
+priv fn highest(levels: [f32]) -> f32 {
+    let most: f32 = 0.0
+    for l in levels { most = std.f32.max(most, l) }
+    most
+}
+
+/// The room: the quietest tenth, without the moments in which a device gave nothing at all.
+priv fn rest(levels: [f32]) -> f32 {
+    let sounding: Vec<f32> = [l for l in levels if l > 0.0]
+    if sounding.is_empty() { return 0.0 }
+    sounding.sort_by({ (a: f32, b: f32) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    sounding[sounding.len() / 10]
+}
+
+priv fn heights(samples: [f32]) -> Vec<f32> { [height(samples[i * MOMENT..(i + 1) * MOMENT]) for i in 0..samples.len() / MOMENT] }
+priv fn powers(samples: [f32]) -> Vec<f32> {
+    let all: Vec<f32> = []
+    for i in 0..samples.len() / MOMENT {
+        let sum: f32 = 0.0
+        for x in samples[i * MOMENT..(i + 1) * MOMENT] { sum += x * x }
+        all.push(sum / MOMENT.to_f32())
+    }
+    all
+}
+priv const MOMENT: u64 = RATE / 20
+priv const AROUND: u64 = RATE
+/// Powers of the difference between a sample and the next, in which a hum counts little. The quietest tenth of a recording is the room, and
+/// 7 dB more may be a faint voice. What is louder than −46 dB is never empty: speech over music has no room at rest. Under −90 dB there is nothing.
+priv const ABOVE_REST: f32 = 5.0
+priv const LOUD: f32 = 2.5e-5
+priv const NOTHING: f32 = 1e-9
+
+priv fn height(samples: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    for i in 1..samples.len() { let d = samples[i] - samples[i - 1]; sum += d * d }
+    sum / samples.len().to_f32()
+}

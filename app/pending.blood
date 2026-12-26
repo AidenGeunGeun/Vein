@@ -1,0 +1,63 @@
+/// What the page of a recording without a transcript says.
+namespace app
+
+/// So many `others` are only saved too.
+fn pending(r: Recording, others: u64) -> window.Pending needs { Desk, Readiness, record.Recorder, std.sys.Env, std.sys.Process } {
+    let words = window.WORDS
+    let seconds = seconds_of(r.length)
+    let length = if r.length.is_empty() { "" } else { window.clock(seconds) }
+    let there = has_model()
+    let title = if !there && r.source == folder(r.id) { words.safe.clone() } else { r.title.clone() }
+    match r.state {
+        .Saved => {
+            let quiet = if there && lasts(seconds) is .Some(time) { "$length, ${words.done_in} $time" } else { length }
+            if job(r.id) is .Some(j) { for what in lacks(ended(j)) { quiet = "$quiet · $what" } }
+            window.Pending { title, quiet, button: .Transcribe, others }
+        }
+        .Waiting => window.Pending { title, quiet: by_itself(), button: .Asked }
+        .Transcribing => {
+            let share = r.progress ?? 0.0
+            window.Pending { title, quiet: reached(share, seconds), button: .Runs { share } }
+        }
+        .Failed => {
+            let quiet = if r.error is .Some(p) { reason(p, r.source) } else { "" }
+            let code = if r.error is .Some(p) { p.code.clone() } else { "" }
+            // Of the same file nothing else would come.
+            window.Pending { title: r.title.clone(), quiet, button: if code is "unknown_kind" | "unreadable_sound" | "no_sound" { .Nothing } else { .Transcribe } }
+        }
+        .Recording | .Done | .Deleted => window.Pending { title }
+    }
+}
+
+/// When Vein begins with what it was asked for.
+fn by_itself() -> str needs { Readiness } {
+    let words = window.WORDS.by_itself
+    if Readiness.model() is .Missing { missing } && missing.until(missing.model) is .Some(left) { "$words in about ${minutes(left)}" } else { words }
+}
+
+/// What one has to know about the sound before anybody listens to it.
+priv fn lacks(j: Job) -> Vec<str> {
+    let words = window.WORDS
+    let all: Vec<str> = match j.ended { .Stopped => [], .DiskFull => [words.disk_full.clone()], .Interrupted => [words.interrupted.clone()] }
+    let sides: [Option<record.Device>; 3] = [.None, .Some(.Mac), .Some(.Microphone)]
+    for side in sides {
+        let gone: u64 = 0
+        for g in j.gaps { if g.side == side { gone += g.until.seconds - g.from.seconds } }
+        let whose = if side is .Some(device) { "${called(device)} " } else { "" }
+        if gone > 0 { all.push("$whose${duration(gone)} ${words.missing}") }
+    }
+    all
+}
+
+/// How far a transcript is that is made, as a time in the recording.
+fn reached(share: f64, seconds: u64) -> str { if seconds == 0 { "" } else { "${window.clock((share * seconds.to_f64()).to_u64())} / ${window.clock(seconds)}" } }
+
+fn seconds_of(length: str) -> u64 { (Time.parse(length) ?? Time { seconds: 0 }).seconds }
+
+/// How long so many seconds of sound will take, by the speed that was measured, or nothing before that.
+priv fn lasts(seconds: u64) -> Option<str> needs { Readiness, std.sys.Process } {
+    let speed = speed() ?? return .None
+    let took = (seconds.to_f64() / (speed.both ?? speed.gpu)).ceil().to_u64()
+    if seconds == 0 { return .None }
+    .Some(if took < 60 { "$took s" } else { minutes(took) })
+}

@@ -1,0 +1,87 @@
+namespace app
+
+/// A room at rest, in which somebody speaks from one second to another.
+priv fn room(seconds: u64, speech: [(f64, f64)]) -> Vec<f32> {
+    let all: Vec<f32> = [((i * 7919 % 1000).to_f64() / 1e6 - 0.0005).to_f32() for i in 0..seconds * audio.RATE]
+    for (from, until) in speech { for i in (from * 16000.0).to_u64()..(until * 16000.0).to_u64() { all[i] += (0.2 * (i.to_f64() * 0.4).sin()).to_f32() } }
+    all
+}
+
+/// What the engine would say if it heard these words at these seconds of what it gets.
+priv fn heard_in(a: Audible, words: [(f64, str)]) -> Vec<vein.Said> {
+    let all: Vec<vein.Said> = [vein.Said { part, words: [], cut: false } for part in a.parts]
+    for (at, text) in words {
+        let start = (at * 16000.0).to_u64()
+        let i = a.parts.find_index({ p => start >= p.start && start < p.end }) ?? 0
+        all[i].words.push(vein.Word { text: text.clone(), start, end: start + 3200 })
+    }
+    all
+}
+
+test "a remark over a video is heard without the video, together with the others, and stands where it was said" {
+    provide { audio.Sys } {
+        let a = Audible {}
+        a.add(.Some(.Mac), room(200, [(0.0, 200.0)]))
+        a.add(.Some(.Microphone), room(200, [(60.0, 61.0), (150.0, 151.0)]))
+        // One second around each remark, and no part has sound of both.
+        assert a.samples.len() == 206 * audio.RATE && a.parts[a.parts.len() - 1] == audio.Part { start: 200 * audio.RATE, end: 206 * audio.RATE }
+        // Of a remark in which the model finds no word it hears the stretch again.
+        assert a.wordless(heard_in(a, [(58.0, "노동자들은"), (201.0, "녹음할게.")])) == [audio.Part { start: 203 * audio.RATE, end: 206 * audio.RATE }]
+        let all = a.sentences(heard_in(a, [(58.0, "노동자들은"), (59.5, " 총이"), (61.0, " 없었습니다."), (62.0, " 자치"), (62.3, " 정부가."), (201.0, "녹음할게."), (204.1, " 끌게.")]))
+        let written = std.text.join(["${p.at.seconds} ${p.words()}" for p in paragraphs(move all, [])], "\n")
+        assert written == "58 노동자들은 총이 없었습니다.\n60 Mic: 녹음할게.\n62 자치 정부가.\n150 Mic: 끌게."
+    }
+}
+
+test "only a whole sentence of the Mac at the same moment is an echo" {
+    let all = [mac(10.0, "The workers had almost no guns at first.")[0].clone(), mac(30.0, "네.")[0].clone()]
+    assert microphone(10.3, "The workers have almost no guns at first.")[0].echoes(all)
+    assert !microphone(12.0, "The workers had almost no guns at first.")[0].echoes(all)
+    assert !microphone(10.3, "Who were these people and where did they live?")[0].echoes(all)
+    assert !microphone(30.1, "네.")[0].echoes(all)
+}
+
+test "a remark in letters that nobody at this Mac writes is heard again, and the likeliest text is the one" {
+    provide { audio.Sys } {
+        let a = Audible {}
+        a.add(.Some(.Microphone), room(200, [(60.0, 61.0), (150.0, 151.0)]))
+        let said = heard_in(a, [(1.0, "Okay, 켰어."), (4.1, " 執念完全")])
+        assert a.foreign(said, ["en", "ko"]) == [audio.Part { start: 3 * audio.RATE, end: 6 * audio.RATE }]
+        assert a.foreign(said, ["en", "zh", "ko"]).is_empty()
+        let texts: [(str, f32); 4] = [("執念完全", -0.7), ("완전 통합", -0.2), ("Ishu Ning", -0.6), ("", 0.0)]
+        let best = likeliest(a.foreign(said, ["ko"]), [[0u32], [1], [2], [3]], { parts, prompt =>
+            let (text, sure) = texts[prompt[0].to_u64()]
+            [vein.Said { part: parts[0], words: if text.is_empty() { [] } else { [vein.Word { text: text.clone(), start: 0, end: 1 }] }, sure }]
+        })
+        assert best.len() == 1 && best[0].text() == "완전 통합"
+        // It takes the place of the other, also before words that were heard in the same part.
+        let later = heard_in(a, [(1.0, "執念完全。"), (4.1, " 이제 켰어.")])
+        let first = [vein.Said { part: audio.Part { start: 0, end: 3 * audio.RATE }, words: [vein.Word { text: "완전 통합.", start: audio.RATE, end: 2 * audio.RATE }] }]
+        assert [p.text.clone() for p in paragraphs(a.sentences(a.replaced(later, first)), [])] == ["완전 통합.", "이제 켰어."]
+    }
+}
+
+/// What is left of a sentence of the microphone, while the Mac says the first of these.
+priv fn left_of(text: str) -> str {
+    let all = [mac(10.0, "You can put your hands up now.")[0].clone()]
+    if microphone(10.1, text)[0].own(all) is .Some(s) { std.text.join([w.text.clone() for w in s.words], "") } else { "" }
+}
+
+test "what somebody says into a leak stays, and only the echo goes" {
+    assert left_of("You can put your hands up now.") == ""
+    assert left_of("You can put your hands up now wait.") == " wait."
+    assert left_of("You can put your hands up now OK.") == " OK." && left_of("You can put your hands up now nope.") == " nope."
+    assert left_of("Shall I put them down again?") == "Shall I put them down again?"
+}
+
+/// Whether two minutes become one text if the microphone hears the Mac at these seconds: the model writes the same words for both then.
+priv fn one_text(leaks: [(f64, f64)]) -> bool needs { audio.Sys } {
+    let a = Audible {}
+    a.add(.Some(.Mac), room(120, [(0.0, 120.0)]))
+    a.add(.Some(.Microphone), room(120, leaks))
+    a.doubled({ few => [vein.Said { part, words: [vein.Word { text: "the same long sentence.", start: part.start + audio.RATE, end: part.start + 2 * audio.RATE }] } for part in few.parts] })
+}
+
+test "a leak at the beginning does not make a whole recording one text" {
+    provide { audio.Sys } { assert !one_text([(0.0, 20.0), (70.0, 71.0)]) && one_text([(0.0, 120.0)]) }
+}

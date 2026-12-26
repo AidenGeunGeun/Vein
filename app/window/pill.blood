@@ -1,0 +1,60 @@
+/// A button with words in it, whose ends are round.
+namespace window
+
+/// `fill` covers it once its words have been copied.
+@derive(Copy) struct Pill { button: Button, edge: Obj, fill: Obj }
+
+fn Pill.open(delegate: Obj, tag: i64, words: str, points: f64, room: Size) -> Pill needs { Sys } {
+    let whole = Rect { at: Point {}, size: room }
+    let (inside, shade, edge_, fill) = (label("SemiBold", INK), veil(INK, whole, 0), veil(CLEAR, whole, 0), veil(INK, whole, 0))
+    Sys.set_font(inside, font("SemiBold", points))
+    // As wide as the button, so that other words stand in its middle too.
+    Sys.set_alignment(inside, IN_THE_MIDDLE)
+    let around = veil(CLEAR, whole, 0)
+    Sys.add(around, inside)
+    let button = Button { inside, ..Button.open(tag, delegate, around, shade) }
+    Sys.set_frame(button.view, whole)
+    edge(edge_, QUIET)
+    Sys.set_edge(layer(edge_), HAIRLINE)
+    Sys.set_alpha(fill, 0.0)
+    for part in [fill, shade, edge_] { Sys.set_corners(layer(part), room.h / 2.0) }
+    for part in [fill, shade, edge_, around] { Sys.add(button.view, part) }
+    let pill = Pill { button, edge: edge_, fill }
+    pill.say(words)
+    pill
+}
+
+fn Pill.say(p: Pill, words: str) needs { Sys } {
+    let room = Sys.frame(p.button.view).size
+    Sys.set_string(p.button.inside, string(words))
+    let high = size(p.button.inside).h
+    Sys.set_frame(p.button.inside, Rect { at: Point { y: ((room.h - high) / 2.0).round() }, size: Size { w: room.w, h: high } })
+    Sys.set_title(p.button.view, string(words))
+}
+
+/// Has other words again than those that say what was copied.
+fn Pill.rest(p: Pill, words: str) needs { Sys } {
+    p.say(words)
+    Sys.set_text_color(p.button.inside, color(INK))
+    Sys.set_alpha(p.fill, 0.0)
+    for part in [p.edge, p.fill, p.button.shade] { Sys.set_frame(part, Rect { at: Point {}, size: Sys.frame(p.button.view).size }) }
+}
+
+/// Says that its words have been copied: it fills, and closes around the one word.
+fn Pill.copied(p: Pill, width: f64) needs { Sys } {
+    let words = WORDS.copied
+    let room = Sys.frame(p.button.view).size
+    p.say(words)
+    Sys.set_text_color(p.button.inside, color(PAPER))
+    dissolve(p.button.inside)
+    fade(p.fill, 1.0, ANSWER)
+    for part in [p.edge, p.fill, p.button.shade] {
+        slide(part, Rect { at: Point { x: (room.w - width) / 2.0 }, size: Size { w: width, h: room.h } }, MOVE, 0)
+    }
+    announce(words)
+}
+
+/// Lets VoiceOver say something now.
+priv fn announce(words: str) needs { Sys } {
+    Sys.tell_voice(app(), string("AXAnnouncementRequested"), pairs([(string("AXAnnouncementKey"), string(words)), (string("AXPriorityKey"), number(90.0))]))
+}

@@ -1,0 +1,78 @@
+/// How the words of a recording become sentences, and these the paragraphs of its transcript, in the order in which they were said.
+namespace app
+
+/// A word at its time in the recording. After a last one with `lost`, words are missing up to there.
+struct Placed { word: vein.Word, lost: Option<u64> }
+
+/// What one side says from its first word up to a full stop or a silence.
+struct Sentence { device: Option<record.Device>, words: Vec<vein.Word>, lost: Option<u64> = .None }
+
+fn Sentence.start(s: Sentence) -> u64 { s.words[0].start }
+fn Sentence.end(s: Sentence) -> u64 { s.words[s.words.len() - 1].end }
+
+fn sentences(device: Option<record.Device>, words: [Placed]) -> Vec<Sentence> {
+    let all: Vec<Sentence> = []
+    let open = false
+    for i in 0..words.len() {
+        let w = words[i].word
+        // What was heard again after a cut is not missing.
+        let lost = words[i].lost
+        if lost is .Some(until) && i + 1 < words.len() { lost = .Some(std.num.min(until, words[i + 1].word.start)) }
+        if open {
+            let s = all[all.len() - 1]
+            open = w.start <= s.end() + PAUSE && w.start <= s.start() + LONGEST_SENTENCE
+        }
+        if !open { all.push(Sentence { device, words: [] }) }
+        let n = all.len() - 1
+        all[n].words.push(w.clone())
+        all[n].lost = lost
+        open = words[i].lost is .None && !(i + 1 < words.len() && decoder.ends_sentence(w.text, words[i + 1].word.text))
+    }
+    all
+}
+/// Whoever is silent for so long has ended what they said, also without a full stop.
+priv const PAUSE: u64 = 3 * audio.RATE
+/// Without any full stop for so long, the model puts none.
+priv const LONGEST_SENTENCE: u64 = 60 * audio.RATE
+
+/// The transcript of these sentences: a paragraph for each run of one side, that begins with its first word, and one for each gap.
+/// Where somebody speaks into a sentence, that stays whole.
+fn paragraphs(move said: Vec<Sentence>, gaps: [Span]) -> Vec<Paragraph> {
+    said.sort_by({ (a: Sentence, b: Sentence) -> Ordering => a.start().cmp(b.start()) })
+    let missing = gaps.to_vec()
+    missing.sort_by({ (a: Span, b: Span) -> Ordering => a.from.cmp(b.from) })
+    let all: Vec<Paragraph> = []
+    let gap: u64 = 0
+    // The sentence before, and where its paragraph begins, while that goes on.
+    let run: Option<(u64, u64)> = .None
+    for i in 0..=said.len() {
+        while gap < missing.len() && (i == said.len() || missing[gap].from <= Time.of(said[i].start())) {
+            all.push(Paragraph { at: missing[gap].from, text: "", lost: .Some(Lost { until: missing[gap].until, side: missing[gap].side }) })
+            gap += 1
+            run = .None
+        }
+        if i == said.len() { break }
+        let s = said[i]
+        let goes_on = run is .Some((before, begun)) && said[before].device == s.device && said[before].lost is .None
+            && s.start() <= said[before].end() + SILENCE && s.start() < begun + LONG
+        if !goes_on { all.push(Paragraph { at: Time.of(s.start()), text: "", from_microphone: s.device == .Some(.Microphone) }) }
+        let n = all.len() - 1
+        for w in s.words { all[n].text.push(w.text) }
+        if !goes_on { all[n].text = all[n].text.trim() }
+        if s.lost is .Some(until) { all[n].lost = .Some(Lost { until: Time.of(until + audio.RATE - 1), side: s.device }) }
+        run = .Some((i, if goes_on && run is .Some((_, begun)) { begun } else { s.start() }))
+    }
+    all
+}
+/// No sentence begins in a paragraph that has gone on for so long, or after such a silence.
+priv const LONG: u64 = 30 * audio.RATE
+priv const SILENCE: u64 = 5 * audio.RATE
+
+/// What stands between two texts that follow each other.
+priv fn space_after(before: str) -> str {
+    let last = char_at(before, before.floor_char_boundary(before.len() - 1))
+    // Korean, whose letters stand between the Chinese ones and the wide commas, does have spaces.
+    if last >= "、" && !(last >= "가" && last <= "힣") { "" } else { " " }
+}
+
+priv fn char_at(text: str, at: u64) -> str { text[at..at + std.text.decode_char(text, at).len].clone() }

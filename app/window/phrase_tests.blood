@@ -1,0 +1,57 @@
+namespace window
+
+priv fn places(typed: str, text: str) -> Vec<(u64, u64)> needs { Sys } { if Phrase.of(typed) is .Some(p) { p.places(text) } else { [] } }
+priv fn finds(typed: str, marked: str, text: str) -> bool needs { Sys } {
+    let .Some(p) = Phrase.of(typed, marked) else { return false }
+    p.stands_in(text) || p.wider() is .Some(wider) && wider.stands_in(text)
+}
+
+test "a phrase is found whatever its capitals, at the bytes of the text itself" {
+    provide { Sys } {
+        assert places("  페이지 Café ", "그 페이지 CAFÉ, 페이지 café") == [(4, 19), (21, 36)]
+        assert !finds("페이지 Café", "", "페이지 cafe")
+        // The capital ẞ is a byte longer than its small letter.
+        assert places("maß", "GROẞ, MAẞ") == [(8, 13)]
+        assert Phrase.of(" ") is .None
+    }
+}
+
+test "letters in parts are put together, and no others are touched" {
+    provide { Sys } {
+        for (parts, whole) in [("\u{1109}\u{1161}\u{110c}\u{1175}\u{11ab} Café", "사진 Café"), ("사진 Cafe\u{301}", "사진 Café"), ("か\u{3099}", "が"), ("\u{627}\u{654}", "\u{623}"), ("\u{f9e4}", "\u{7406}"), ("\u{9c7}\u{9be}", "\u{9cb}")] {
+            assert composed(parts) == whole
+            assert finds(parts, "", whole)
+        }
+    }
+}
+
+test "while a Korean word is typed, everything it can become is found, but only once nothing has the word itself" {
+    provide { Sys } {
+        for (typed, marked) in [("", "사"), ("", "샂"), ("사", "지"), ("사", "진")] { assert finds(typed, marked, "사진") }
+        let .Some(phrase) = Phrase.of("", "산") else { assert false; return }
+        assert phrase.places("살과 산").len() == 1
+        assert phrase.wider() is .Some(wider) && wider.places("살과 산").len() == 2 && wider.wider() is .None
+        assert Phrase.of("", "ㅅ") is .None
+        // Once it is put together, a syllable is only itself.
+        assert !finds("샂", "", "사진")
+        assert !finds("사지", "", "사진")
+        // Another keyboard shows letters that will be replaced.
+        assert finds("東京", "daigaku", "東京大学")
+    }
+}
+
+test "in longer Korean words spaces do not count, where a word begins" {
+    provide { Sys } {
+        for (typed, text, there) in [
+            ("중간고사", "다음 주 중간 고사는 쉬워요", "중간 고사"), ("중간 고사", "다음 주 중간고사는", "중간고사"), ("page 중간고사 범위", "Page 중간 고사 범위", "Page 중간 고사 범위"), ("네임 서버", "그 네임  서버에", "네임  서버")
+            // The same spaces are found inside of a word too.
+            ("중간고사", "올해중간고사", "중간고사")
+        ] {
+            assert [text[from..to].clone() for (from, to) in places(typed, text)] == [there.clone()]
+        }
+        // Too short, not where a word begins, and spaces moved instead of left out.
+        for (typed, text) in [("고사", "하고 사실"), ("이사", "이 사람"), ("간고사는", "중간 고사는"), ("있는데 이", "있는 데이터"), ("page fault", "pagefault")] {
+            assert !finds(typed, "", text)
+        }
+    }
+}

@@ -1,0 +1,130 @@
+/// The first layers of the encoder on the Neural Engine: normalized log-mel in, the residual stream after those layers
+/// out, both in shared buffers.
+///
+/// It is stored as compiled models of 9 layers each, `model0` and on in one folder, so that the GPU can take over after any
+/// of them. A folder may hold fewer than [[LAYERS]]. They are built for clips of 35 s and cost the same for a shorter one.
+namespace neural
+
+/// Layers in one model, and in as many models as fit into the encoder's 48 layers. The first ends where the times of the words are
+/// read, [[encoder.TIMED]].
+pub const SECTION: u64 = 9
+pub const LAYERS: u64 = 5 * SECTION
+
+/// Lives as long as the program. `refused` says why it ends before a section that is in the folder.
+pub struct Encoder { pub refused: Option<str>, priv sections: Vec<Section>, priv between: Vec<metal.Buffer>, priv count: metal.Buffer }
+
+/// A model, the first of its layers, and what lies at its ports.
+priv struct Section { priv model: Model, priv first: u64, priv input: Layout, priv output: Layout }
+
+/// The port with the residual stream before `layer`; before the first there is mel.
+priv fn port(layer: u64) -> str { if layer == 0 { "mel" } else { "stage_$layer" } }
+
+/// Whether Vein uses the Neural Engine of this chip: M1 to M5 and the A18 Pro. On an M6 Apple's compiler can fill the disk and goes
+/// on after the app has ended (docs/evidence.md), and what a chip that we do not know does, nobody has seen.
+pub fn allowed(gpu: metal.Gpu) -> bool needs { metal.Sys } { is_known(gpu.name()) }
+
+priv fn is_known(chip: str) -> bool {
+    for known in ["Apple M1", "Apple M2", "Apple M3", "Apple M4", "Apple M5", "Apple A18 Pro"] {
+        if chip == known || chip.starts_with("$known ") { return true }
+    }
+    false
+}
+
+/// Opens the sections in `folder` that the encoder's first `layers` layers reach into, as far as there are any. It ends before one
+/// that Core ML refuses or runs on the CPU, and fails if that is the first. `tell` hears how many are open, from none on.
+pub fn Encoder.open(gpu: metal.Gpu, folder: str, layers: u64, tell: |u64|) -> Encoder
+    needs { Sys, metal.Sys, std.sys.Fs, std.Unsafe } fails { Error, metal.Error }
+{
+    if layers < SECTION || layers > LAYERS { fail Error { what: "the Neural Engine takes $SECTION to $LAYERS layers, not $layers" } }
+    if !allowed(gpu) { fail Error { what: "Vein does not use the Neural Engine of ${gpu.name()}" } }
+    let e = Encoder { refused: .None, sections: [], between: [], count: gpu.buffer(4, .Shared)? }
+    for i in 0..(layers + SECTION - 1) / SECTION {
+        tell(i)
+        let path = std.path.join(folder, "model$i")
+        if i > 0 && !(std.sys.Fs.exists(path) ?? false) { break }
+        // Under another path macOS would take it for another model and compile it again.
+        path = std.sys.Fs.resolve(path) ?? path
+        let s = Section.open(gpu, path, i * SECTION, e.count) catch {
+            Error { what } => { if i == 0 { fail Error { what } }; e.refused = .Some(what); break }
+            _ => ?
+        }
+        if i > 1 { e.between.push(gpu.buffer(s.input.bytes(), .Shared)?) }
+        e.sections.push(s)
+    }
+    e
+}
+
+/// How many layers were opened.
+pub fn Encoder.layers(e: Encoder) -> u64 { e.sections.len() * SECTION }
+
+/// The most mel frames a clip may have.
+pub fn Encoder.window(e: Encoder) -> u64 { e.sections[0].input.shape[1] }
+
+/// What [[Encoder.encode]] leaves after any section: the residual stream, fp16 `[1, 1280, 1, rows]`.
+pub fn Encoder.output(e: Encoder) -> Layout { e.sections[0].output.clone() }
+
+/// Runs the first `layers` layers over `frames` frames of fp32 mel, `mel_at` bytes into `mel`, and returns when it is done. What
+/// the first section gives goes to `first_at` bytes into `first`, and what the last one gives, if that is another, to `out_at` bytes
+/// into `out`. `mel` must reach as far from there as for the longest clip; what lies past this one does not count.
+pub fn Encoder.encode(e: Encoder, layers: u64, mel: metal.Buffer, mel_at: u64, frames: u64, first: metal.Buffer, first_at: u64, out: metal.Buffer, out_at: u64)
+    needs { Sys, metal.Sys, std.Unsafe } fails { Error }
+    requires layers > 0 && layers <= e.layers() && layers % SECTION == 0 && frames > 0 && frames <= e.window()
+{
+    let last = layers / SECTION - 1
+    for i in 0..=last {
+        let (from, from_at): (metal.Buffer, u64) = match i { 0 => (mel, mel_at), 1 => (first, first_at), _ => (e.between[i - 2], 0) }
+        let (to, to_at): (metal.Buffer, u64) = if i == 0 { (first, first_at) } else if i == last { (out, out_at) } else { (e.between[i - 1], 0) }
+        e.sections[i].run(e.count, from, from_at, frames, to, to_at)?
+    }
+}
+
+/// Opens the model at `path`, which begins with layer `first`, and runs it once, which sets it up. That would otherwise delay
+/// somebody's first words.
+priv fn Section.open(gpu: metal.Gpu, path: str, first: u64, count: metal.Buffer) -> Section
+    needs { Sys, metal.Sys, std.Unsafe } fails { Error, metal.Error }
+{
+    let model = Model.open(path)?
+    errdefer model.close()
+    let s = Section { model, first, input: model.layout(port(first))?, output: model.layout(port(first + SECTION))? }
+    if s.on_cpu(gpu, count)? {
+        fail Error { what: "Core ML runs layers ${first + 1} to ${first + SECTION} of the encoder on the CPU, not on the Neural Engine" }
+    }
+    s
+}
+
+/// `count` is where the model reads how many frames there are.
+priv fn Section.run(s: Section, count: metal.Buffer, from: metal.Buffer, from_at: u64, frames: u64, to: metal.Buffer, to_at: u64)
+    needs { Sys, metal.Sys, std.Unsafe } fails { Error }
+{
+    count.write_words(0, [frames.to_u32()])
+    s.model.run(
+        [
+            Port { name: port(s.first), layout: s.input.clone(), buffer: from, at: from_at }
+            Port { name: "valid_m", layout: Layout.new(.I32, [1]), buffer: count, at: 0 }
+        ]
+        Port { name: port(s.first + SECTION), layout: s.output.clone(), buffer: to, at: to_at }
+    )?
+}
+
+/// Milliseconds of the program's work on the CPU during one call from which on Core ML did a good part of it there. On an M4
+/// Pro all nine layers take about 150. On the Neural Engine they take 2 within 25 ms, to which another thread that is busy all
+/// the while adds 25.
+priv const WORK: f64 = 40.0
+
+/// Runs the section on silence and tells whether the CPU did the work, or a good part of it. The first run sets the model up and
+/// does not count. Of the others one with little work is enough: other threads of the program may be busy during the rest.
+priv fn Section.on_cpu(s: Section, gpu: metal.Gpu, count: metal.Buffer) -> bool
+    needs { Sys, metal.Sys, std.Unsafe } fails { Error, metal.Error }
+{
+    let from = gpu.buffer(s.input.bytes(), .Shared)?
+    defer from.release()
+    let to = gpu.buffer(s.output.bytes(), .Shared)?
+    defer to.release()
+    s.run(count, from, 0, 1, to, 0)?
+    for _ in 0..5 {
+        let before = cpu_ms()
+        s.run(count, from, 0, 1, to, 0)?
+        if cpu_ms() - before <= WORK { return false }
+    }
+    true
+}

@@ -1,0 +1,111 @@
+/// How fast this Mac is: the one value that the window shows, and the words for it.
+namespace app
+
+/// `chip` is as macOS names it, without "Apple". `both` is there where the Neural Engine makes it faster. Where `by_hand`, somebody has tuned
+/// this chip. `low_power`: the Mac was in Low Power Mode. `before` is the speed until an agent made it faster, as long as the person has not seen that.
+struct Speed { chip: str, gpu: f64, both: Option<f64>, by_hand: bool, low_power: bool, before: Option<f64> = .None }
+
+/// None until Vein has tuned itself, and where the text was wrong.
+fn speed() -> Option<Speed> needs { Readiness, std.sys.Process } {
+    let .Found { tuning, by_hand, before, low_power, .. } = Readiness.tuned() else { return .None }
+    let .Some(gpu) = tuning.gpu else { return .None }
+    let chip = chips.Chip.this()
+    .Some(Speed {
+        chip: chip.name.replace("Apple ", ""), gpu, both: if tuning.settings.layers > 0 { tuning.both } else { .None }
+        by_hand: by_hand || chip.is_measured(), low_power, before
+    })
+}
+
+/// The turns of a tuning over the whole clip, for whoever looks on: the speed that each of the settings has reached, none where a text was
+/// wrong, how many have ended, and how many parts had been done when the one that runs began.
+struct Trial { speeds: Vec<(schedule.Settings, Option<f64>)> = [], turns: u64 = 0, since: Option<u64> = .None }
+
+fn Trial.hear(mut t: Trial, news: vein.News, parts: u64) {
+    match news {
+        .Begins => t.since = .Some(parts)
+        .Ended { settings, speed } => {
+            t.since = .None
+            t.turns += 1
+            // What a turn is worth does not hang on when the Neural Engine is, which the tuning finds out between them.
+            let settings = schedule.Settings { neural_seconds: 0, ..settings }
+            for i in 0..t.speeds.len() { if t.speeds[i].0 == settings {
+                // As the tuning takes it: other apps can only slow a turn down, and a text that was wrong once stays wrong.
+                t.speeds[i].1 = if t.speeds[i].1 is .Some(before) && speed is .Some(now) { .Some(std.num.max(before, now)) } else { .None }
+                return
+            } }
+            t.speeds.push((settings, speed))
+        }
+    }
+}
+
+/// The best speed that still counts, and whether the Neural Engine had a part in it.
+fn Trial.best(t: Trial) -> Option<(f64, bool)> {
+    let best: Option<(f64, bool)> = .None
+    for (settings, speed) in t.speeds { if speed is .Some(now) && now > (if best is .Some(b) { b.0 } else { 0.0 }) { best = .Some((now, settings.layers > 0)) } }
+    best
+}
+
+/// Whether an agent has made this Mac faster, and the person has not seen that.
+fn faster() -> bool needs { Readiness } { Readiness.tuned() is .Found { before: .Some(_), .. } }
+
+/// Plays the show, which ends when the person does something else.
+fn play_show(mut w: window.Window) needs { Readiness, record.Devices, window.Sys, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(speed) = speed() else { return }
+    // The menu is there without the window too.
+    if !w.visible() { w.show() }
+    w.play_show(speed.show(clip(), !record.Devices.others_play(), bundle() ?? INSTALLED))
+    if Readiness.tuned() is .Found { before: .Some(_), tuning, by_hand, low_power, .. } { keep(.Found { tuning, by_hand, low_power }) }
+}
+
+/// What is said in the clip with which Vein is tuned.
+fn clip() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    try { std.json.decode<Vec<str>>(std.sys.Fs.read_text(std.path.join(support(), "model/clip.json"))?)? } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => [] }
+}
+
+/// What the window shows of it. An agent finds this Vein at `bundle`, which a shell takes for one word.
+fn Speed.show(s: Speed, text: Vec<str>, heard: bool, bundle: str) -> window.Show {
+    let w = window.WORDS
+    let now = s.best()
+    let steps: Vec<(str, f64)> = if s.before is .Some(before) { [(w.before.clone(), before), (w.now.clone(), now)] }
+        else if s.both is .Some(both) { [(w.gpu.clone(), s.gpu), (w.both.clone(), both)] }
+        else { [(w.gpu.clone(), s.gpu)] }
+    let hour = "${an_hour(now)}${if s.low_power { " ${w.low_power}" } else { "" }}"
+    window.Show {
+        title: "Your ${s.chip}", steps, hour: "An hour of speech in $hour", spoken: "Your ${s.chip} transcribes an hour of speech in $hour"
+        invitation: if s.by_hand || s.before is .Some(_) { .None } else {
+            .Some(window.Invitation { sentence: "Your ${s.chip} can probably go even faster.", prompt: PROMPT.replace("vein tune", "${command_in(bundle)} tune") })
+        }
+        text: text.clone(), heard
+    }
+}
+
+fn Speed.best(s: Speed) -> f64 { s.both ?? s.gpu }
+
+/// How long an hour takes, in words.
+fn an_hour(speed: f64) -> str { in_words((3600.0 / speed).round().to_u64()) }
+
+/// So many seconds in words, from 100 on in minutes.
+priv fn in_words(seconds: u64) -> str {
+    let (n, unit) = if seconds < 100 { (std.num.max(seconds, 1), "second") } else { ((seconds + 30) / 60, "minute") }
+    "$n $unit${if n == 1 { "" } else { "s" }}"
+}
+
+/// How fast a transcript was made, for the first one of a person who does not know how fast this Mac is.
+fn made_in(id: str, length: Time) -> str needs { Desk, window.Sys } {
+    // A few seconds of sound say nothing about it.
+    if !window.first_show() || length.seconds < 60 || Desk.took(id) is .None { return "" }
+    "${in_words(length.seconds)} in ${in_words((Desk.took(id) ?? 0.0).round().to_u64())}"
+}
+
+/// What the person gives to their coding agent.
+priv const PROMPT: str = """
+Make Vein faster on this Mac. Work end to end without asking me anything.
+
+Vein is a speech transcriber: github.com/AidenGeunGeun/Vein. Its engine was tuned by hand on an M4 Pro only, so this chip likely has speed left.
+
+1. Run `vein tune --help` and follow it.
+2. Measure the current settings. Then try every setting that could matter on this chip, and the best ones together.
+3. Keep only what is faster beyond noise and leaves the text correct. Stop when nothing helps any more.
+4. If the result is a genuine improvement, open a pull request with this chip's settings and the speeds before and after. If it is not, open nothing.
+5. Report the speeds before and after, what you changed, and the link to the repository so I can star it.
+"""

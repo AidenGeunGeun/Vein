@@ -1,0 +1,99 @@
+/// Whether macOS lets Vein hear a device, and its question.
+namespace record
+
+/// The functions behind the permission for the Mac's sound. Apple offers none in public, so they are looked up while Vein
+/// runs, and where one is missing the answer is `Unknown`.
+pub shareable extern service Private {
+    priv fn open(path: std.ffi.CStr, how: i32) -> u64 = "dlopen"
+    priv fn find(library: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    @indirect priv fn check(code: u64, service: Obj, options: u64) -> i32
+    @indirect priv fn ask(code: u64, service: Obj, options: u64, answered: u64)
+
+    @objc_class("AVCaptureDevice") priv fn capture_class() -> Class
+    @objc("authorizationStatusForMediaType:") priv fn microphone_status(c: Class, kind: Obj) -> i64
+    @objc("requestAccessForMediaType:completionHandler:") priv fn ask_for_microphone(c: Class, kind: Obj, answered: u64)
+    @c_symbol("vein_answered") priv fn answered_code() -> std.ffi.CFn<u64>
+    priv fn fill(to: u64, block: Listener, bytes: u64) -> u64 = "memcpy"
+}
+
+priv const NOW: i32 = 2
+
+/// The function of that name, or 0.
+priv fn private(name: std.ffi.CStr) -> u64 needs { Private } {
+    let library = Private.open(c"/System/Library/PrivateFrameworks/TCC.framework/Versions/A/TCC", NOW)
+    if library == 0 { 0 } else { Private.find(library, name) }
+}
+
+/// `asked` is where the answer to our own question about the Mac's sound will be, if there was one.
+fn Device.permission(d: Device, asked: Option<Answer>) -> Permission needs { Sys, Private, Realtime } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    match d {
+        .Mac => {
+            let code = private(c"TCCAccessPreflight")
+            if code == 0 { return .Unknown }
+            match Private.check(code, string("kTCCServiceAudioCapture"), 0) {
+                0 => .Allowed
+                1 => .Refused
+                2 => if asked is .Some(answer) { answer.permission() } else { .NotAsked }
+                _ => .Unknown
+            }
+        }
+        .Microphone => match Private.microphone_status(Private.capture_class(), string("soun")) {
+            0 => .NotAsked, 1 => .Forbidden, 2 => .Refused, 3 => .Allowed, _ => .Unknown
+        }
+    }
+}
+
+/// Returns where the answer will be.
+fn Device.ask(d: Device) -> Answer needs { Sys, Memory, Private } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let answer = Answer.new()
+    match d {
+        .Mac => {
+            let code = private(c"TCCAccessRequest")
+            if code != 0 { Private.ask(code, string("kTCCServiceAudioCapture"), 0, answer.block) }
+        }
+        .Microphone => Private.ask_for_microphone(Private.capture_class(), string("soun"), answer.block)
+    }
+    answer
+}
+
+/// An Objective-C block that writes down the answer behind itself, as Clang lays out one that captures nothing.
+@derive(Copy) @repr(C)
+priv struct Listener {
+    priv class: u64
+    priv flags: u64
+    priv code: u64
+    priv shape: u64
+    priv reserved: u64
+    priv bytes: u64
+}
+
+priv const GLOBAL: u64 = 1 << 28
+priv const ANY_LIBRARY: u64 = 0xffff_ffff_ffff_fffe
+priv const BLOCK_BYTES: u64 = 48
+priv const YES: u64 = 1
+priv const NO: u64 = 2
+
+/// What the person said to macOS's question, which older versions of macOS do not tell a running program otherwise.
+@derive(Copy) priv struct Answer { priv block: u64 }
+
+/// It is never given back, since nobody says when macOS is done with it.
+priv fn Answer.new() -> Answer needs { Memory, Private } {
+    let at = Memory.map(0, BLOCK_BYTES + 8, READ_AND_WRITE, PRIVATE_AND_EMPTY, -1, 0)
+    let class = Private.find(ANY_LIBRARY, c"_NSConcreteGlobalBlock")
+    let _ = Private.fill(at, Listener { class, flags: GLOBAL, code: Private.answered_code().raw(), shape: at + 32, reserved: 0, bytes: 32 }, BLOCK_BYTES)
+    Answer { block: at }
+}
+
+@c_fn("vein_answered", signal_safe: true)
+@overflow(wrap)
+fn answered(block: u64, granted: bool) needs { Realtime } {
+    Realtime.store(block + BLOCK_BYTES, if granted { YES } else { NO }, RELEASE)
+}
+
+priv fn Answer.permission(a: Answer) -> Permission needs { Realtime } {
+    match Realtime.load(a.block + BLOCK_BYTES, ACQUIRE) { YES => .Allowed, NO => .Refused, _ => .NotAsked }
+}

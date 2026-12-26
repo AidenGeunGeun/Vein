@@ -1,0 +1,124 @@
+/// When each word of a text is said. Cohere's model has a head of its own for that: it reads the encoder's residual stream after the
+/// layer [[encoder.TIMED]] and gives every frame a score for each of its labels, in which the text is written once more. The best
+/// way of these labels through the frames is where the words lie.
+///
+/// `align_word_timestamps` in Transformers does the same (processing_cohere_asr_v2.py, Apache 2.0), but for [[tamed]].
+namespace align
+
+/// How the head writes: single letters, and which two labels next to each other become one, the best first. The labels from [[BYTES]] on
+/// are the 256 bytes, for letters that have none.
+pub struct Labels { letters: Map<u32, u32>, merges: Map<(u32, u32), Merge> }
+@derive(Copy) priv struct Merge { rank: u64, to: u32 }
+priv const BYTES: u32 = 1
+
+/// A label, and where in the text the first letter lies that it stands for.
+@derive(Copy, Eq, Show) pub struct Label { pub number: u32, pub at: u64 }
+
+/// Reads `alignment.json` of a model folder.
+pub fn Labels.open(folder: str) -> Labels needs { std.sys.Fs } fails { model.Error } {
+    let text = std.sys.Fs.read(std.path.join(folder, "alignment.json")) catch {
+        std.sys.IoError { .. } => fail model.Error { what: "no alignment.json in $folder" }
+    }
+    try {
+        let file = std.json.Cursor.new(text)
+        let letters: Map<u32, u32> = Map.new()
+        let entries = file.field("letters")?
+        while entries.next_field()? is .Some(entry) {
+            let letter: u32 = std.text.decode_char(std.text.from_utf8_slice(entry.key_raw)?, 0).c
+            letters.insert(letter, entry.value.decode<u32>()?)
+        }
+        let numbers = file.field("merges")?.decode<Vec<u32>>()?
+        let merges: Map<(u32, u32), Merge> = Map.new()
+        for i in 0..numbers.len() / 3 { merges.insert((numbers[3 * i], numbers[3 * i + 1]), Merge { rank: i, to: numbers[3 * i + 2] }) }
+        for n in numbers { check(n)? }
+        for n in letters.values_view() { check(n)? }
+        Labels { letters, merges }
+    } catch {
+        std.json.Bad { at, .. } => fail model.Error { what: "alignment.json is malformed at byte $at" }
+        std.Malformed { .. } => fail model.Error { what: "alignment.json holds an impossible letter" }
+        _ => ?
+    }
+}
+
+priv fn check(label: u32) fails { model.Error } {
+    if label.to_u64() >= LABELS { fail model.Error { what: "alignment.json names the unknown label $label" } }
+}
+
+/// The labels of the text that the tokens write.
+pub fn Labels.write(l: Labels, vocabulary: decoder.Vocabulary, tokens: [u32]) -> Vec<Label> {
+    let text = vocabulary.text(tokens)
+    // Where no spaces show the words, the head was taught token by token.
+    let pieces = if decoder.is_chinese_or_japanese([text.clone()]) { vocabulary.pieces(tokens) } else { between_spaces(text) }
+    let all: Vec<Label> = []
+    for p in pieces {
+        for label in l.spell(p.text) { all.push(Label { at: p.at + label.at, ..label }) }
+    }
+    all
+}
+
+/// The stretches of `text` between its spaces.
+priv fn between_spaces(text: str) -> Vec<decoder.Piece> {
+    let all: Vec<decoder.Piece> = []
+    let start: u64 = 0
+    for (i, c) in text.char_indices() {
+        if !std.text.is_whitespace(c) { continue }
+        all.push(decoder.Piece { text: text[start..i].clone(), at: start })
+        start = i + std.text.decode_char(text, i).len
+    }
+    all.push(decoder.Piece { text: text[start..].clone(), at: start })
+    all
+}
+
+/// Writes a word, or what one token writes, in labels. A Chinese or Japanese letter without a label gets none: the head never learned their
+/// bytes, which would drift into a pause.
+priv fn Labels.spell(l: Labels, text: str) -> Vec<Label> {
+    // A word begins with a label of its own, which is the blank unless it becomes one with the first letter.
+    let all: Vec<Label> = [Label { number: BLANK, at: 0 }]
+    for (at, letter) in plain(text) {
+        if l.letters.get_view(letter) is .Some(number) { all.push(Label { number: number.to_owned(), at }) } else if !decoder.is_unspaced(letter) {
+            let bytes: [u8] = std.text.from_scalar(letter)
+            for b in bytes { all.push(Label { number: BYTES + b.to_u32(), at }) }
+        }
+    }
+    // The first letter is where the word begins.
+    if all.len() > 1 { all[0].at = all[1].at }
+    loop {
+        let best: Option<Merge> = .None
+        let place: u64 = 0
+        for i in 1..all.len() {
+            let .Some(merge) = l.merges.get_view((all[i - 1].number, all[i].number)) else { continue }
+            if best is .Some(b) && b.rank <= merge.rank { continue }
+            best = .Some(merge.to_owned())
+            place = i
+        }
+        let .Some(merge) = best else { break }
+        all[place - 1].number = merge.to
+        let _ = all.remove(place) ?? break
+    }
+    all.retain { label => label.number != BLANK }
+    all
+}
+
+/// The letters that the head was taught, each with its place in `text`: without case, and without punctuation but the point in a number.
+///
+/// Cohere also turns compatible characters into one, such as ² into 2. The decoder was taught without them too.
+priv fn plain(text: str) -> Vec<(u64, std.text.Char)> {
+    let all: Vec<(u64, std.text.Char)> = [x for x in text.char_indices()]
+    let kept: Vec<(u64, std.text.Char)> = []
+    for i in 0..all.len() {
+        let (at, c) = all[i]
+        let point = (c == POINT || c == ARABIC_POINT) && i > 0 && i + 1 < all.len() && is_digit(all[i - 1].1) && is_digit(all[i + 1].1)
+        if point { kept.push((at, POINT)) } else if std.text.is_alphanumeric(c) {
+            let small = std.text.fold_char(c)
+            // What becomes several letters without case.
+            let more = match small { 'ß' => "ss", 'ΐ' => "\u{3CA}\u{301}", 'ΰ' => "\u{3CB}\u{301}", _ => "" }
+            if more.is_empty() { kept.push((at, small)) }
+            for letter in more.chars() { kept.push((at, letter)) }
+        }
+    }
+    kept
+}
+
+priv const POINT: std.text.Char = 0x2E
+priv const ARABIC_POINT: std.text.Char = 0x66B
+priv fn is_digit(c: std.text.Char) -> bool { std.text.is_alphanumeric(c) && !std.text.is_alphabetic(c) }

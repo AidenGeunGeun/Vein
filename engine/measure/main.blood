@@ -1,0 +1,132 @@
+/// `vein-measure`: transcribes files with a loaded engine and tells where the time from sound in memory to text goes.
+///
+/// Every time gets one JSON line with the start and the end in ms of every piece of work, and a summary on standard error:
+/// how long each unit worked, between which pieces of work the GPU waited, and how many rows a round of the decoder had.
+namespace vein_measure
+
+@derive(cli.Command)
+@cli.Command(name: "vein-measure")
+priv struct Options {
+    @cli.Command(positional: true, value_name: "FILE", help: "Sound files")
+    files: Vec<str>
+    @cli.Command(value_name: "FOLDER", help: "Model")
+    model: str
+    @cli.Command(help: "Language spoken")
+    language: str
+    @cli.Command(value_name: "FOLDER", require: "layers", help: "Encoder for the Neural Engine")
+    neural: Option<str>
+    @cli.Command(require: "neural", help: "Layers the Neural Engine runs on average, 9 to 45")
+    layers: Option<u64>
+    @cli.Command(default: "3", help: "Times each file is transcribed")
+    rounds: u64
+}
+
+@derive(std.Json) priv struct Timeline { file: str, tokens: u64, wall_ms: f64, work: Vec<Work>, rounds: Vec<Round> }
+@derive(std.Json) priv struct Work { unit: str, job: str, first: u64, parts: u64, start: f64, end: f64 }
+/// `recorded` and `committed` are the CPU's part, `start` and `end` the GPU's.
+@derive(std.Json) priv struct Round { recorded: f64, committed: f64, start: f64, end: f64, rows: u64, entered: Vec<u64>, ended: Vec<u64> }
+
+/// Milliseconds the GPU waited in all, and at most, by the work before and after.
+priv struct Wait { between: str, ms: f64, longest: f64 }
+
+priv fn add(mut waits: Vec<Wait>, move between: str, ms: f64) {
+    for i in 0..waits.len() {
+        if waits[i].between == between {
+            waits[i].ms += ms
+            waits[i].longest = std.num.max(waits[i].longest, ms)
+            return
+        }
+    }
+    waits.push(Wait { between, ms, longest: ms })
+}
+
+/// Milliseconds in which at least one of the spans lasts.
+priv fn covered(spans: [metal.Span]) -> f64 { schedule.covered(spans) * 1000.0 }
+
+/// To hundredths.
+priv fn ms(x: f64) -> f64 { (x * 100.0).round() / 100.0 }
+
+priv fn summary(t: schedule.Trace, tokens: u64, start: f64, end: f64) needs { std.sys.Stdio } {
+    let wall = (end - start) * 1000.0
+    let gpu = t.spans(.Gpu)
+    let neural = t.spans(.Neural)
+    let either = gpu.clone()
+    for s in neural { either.push(s) }
+    let idle = wall - covered(gpu)
+    std.sys.Stdio.eprintln("  wall ${ms(wall)} ms, $tokens tokens; GPU idle ${ms(idle)} ms, ${ms(idle / wall * 100.0)}%")
+    let both = covered(gpu) + covered(neural) - covered(either)
+    std.sys.Stdio.eprintln("    added up: encoder ${ms(t.encoder_ms())} ms, decoder ${ms(t.decoder_ms())}; busy: CPU ${ms(covered(t.spans(.Cpu)))}, GPU ${ms(covered(gpu))}, Neural Engine ${ms(covered(neural))}, both at once ${ms(both)}")
+    let rows: u64 = 0
+    for r in t.rounds { rows += r.rows }
+    if rows > 0 { std.sys.Stdio.eprintln("    decoder: ${t.rounds.len()} rounds of ${ms(rows.to_f64() / t.rounds.len().to_f64())} rows") }
+
+    let work: Vec<(str, metal.Span)> = [("encoder", w.span) for w in t.work if w.unit == .Gpu]
+    for r in t.rounds { work.push(("decoder", r.ran)) }
+    work.sort_by_key(|w| w.1.start)
+    let waits: Vec<Wait> = []
+    let at = start
+    let before: str = "start"
+    for (what, span) in work {
+        if span.start > at { add(mut waits, "$before to $what", (span.start - at) * 1000.0) }
+        // The GPU runs some of them at the same time.
+        if span.end > at { at = span.end; before = what.clone() }
+    }
+    add(mut waits, "$before to end", (end - at) * 1000.0)
+    for w in waits { std.sys.Stdio.eprintln("    GPU waits ${w.between}: ${ms(w.ms)} ms, longest ${ms(w.longest)}") }
+}
+
+priv fn since(start: f64, at: f64) -> f64 { ms((at - start) * 1000.0) }
+
+priv fn timeline(t: schedule.Trace, file: str, tokens: u64, start: f64, end: f64) -> Timeline {
+    Timeline {
+        file: file.clone(), tokens, wall_ms: since(start, end)
+        work: [Work { unit: "${w.unit}", job: "${w.job}", first: w.first, parts: w.parts, start: since(start, w.span.start), end: since(start, w.span.end) } for w in t.work]
+        rounds: [
+            Round {
+                recorded: since(start, r.recorded.start), committed: since(start, r.recorded.end), start: since(start, r.ran.start), end: since(start, r.ran.end), rows: r.rows
+                entered: r.entered.clone(), ended: [text.clip for text in r.ended]
+            } for r in t.rounds
+        ]
+    }
+}
+
+priv fn run(o: Options) needs { neural.Sys, metal.Sys, audio.Sys, std.Unsafe, std.sys.Host, std.tasks.Tasks }
+    fails { neural.Error, metal.Error, model.Error, audio.Error, std.os.Errno, std.sys.IoError }
+{
+    let pool = metal.Pool.open()
+    defer metal.Pool.close(move pool)
+    let gpu = metal.Gpu.open("build/vein.metallib")?
+    let m = model.Model.open(o.model)?
+    defer model.Model.close(move m)?
+    let prompt = m.prompt(o.language, .Verbatim)?
+    let e = vein.Engine.load(gpu, m, o.model, .Simdgroups)?
+    defer vein.Engine.close(move e)
+    let opened: Option<neural.Encoder> = .None
+    if o.neural is .Some(folder) && o.layers is .Some(layers) {
+        let encoder = neural.Encoder.open(gpu, folder, layers, { _ => {} })?
+        if encoder.layers() < layers { fail neural.Error { what: "only ${encoder.layers()} layers of $folder run on the Neural Engine, not $layers" } }
+        opened = .Some(encoder)
+    }
+    for file in o.files {
+        let samples = audio.read(file)?
+        std.sys.Stdio.eprintln("$file, ${samples.len() / audio.RATE} s")
+        for _ in 0..o.rounds {
+            let start = metal.now()
+            let heard = e.hear(schedule.Settings { layers: o.layers ?? 0, ..chips.M4_PRO }, opened, samples, audio.split(samples), prompt, schedule.Progress.new()) catch { vein.Stopped {} => return, _ => ? }
+            let end = metal.now()
+            summary(heard.trace, heard.tokens, start, end)
+            std.sys.Stdio.write_out("${std.json.encode(timeline(heard.trace, file, heard.tokens, start, end))}\n")?
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { neural.Sys, metal.Sys, audio.Sys, std.Unsafe, std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        try { run(cli.parse<Options>(std.os.args())?)?; 0 } catch {
+            neural.Error { what } | metal.Error { what } | model.Error { what } | audio.Error { what } => { std.sys.Stdio.eprintln(what); 1 }
+            std.os.Errno { code } => { std.sys.Stdio.eprintln("system error $code"); 1 }
+            std.sys.IoError { .. } => 1
+            usage => cli.report(usage)
+        }
+    }
+}

@@ -1,0 +1,213 @@
+/// Core ML, bound directly: compiled models that read and write memory the GPU also sees, and fail rather than write elsewhere.
+///
+/// The objects made here belong to the pool that is open, so every call opens one.
+namespace neural
+
+@derive(Copy) @repr(transparent) priv struct Obj { priv raw: u64 }
+@derive(Copy) @repr(transparent) priv struct Class { priv raw: u64 }
+
+/// The C and Objective-C calls. Only this namespace makes them.
+pub shareable extern service Sys {
+    @objc("retain") priv fn retain(o: Obj) -> Obj
+    @objc("release") priv fn release(o: Obj)
+    @objc("autorelease") priv fn autorelease(o: Obj) -> Obj
+    @objc("localizedDescription") priv fn describe(e: Obj) -> Obj
+    @objc("UTF8String") priv fn utf8(s: Obj) -> Option<str>
+
+    @objc("alloc") priv fn alloc(c: Class) -> Obj
+    @objc("new") priv fn new(c: Class) -> Obj
+    @objc_class("NSString") priv fn string_class() -> Class
+    @objc("initWithBytes:length:encoding:") priv fn init_string(s: Obj, @ptr bytes: [u8], len: u64, encoding: u64) -> Option<Obj>
+    @objc_class("NSNumber") priv fn number_class() -> Class
+    @objc("numberWithUnsignedLongLong:") priv fn number(c: Class, n: u64) -> Obj
+    @objc_class("NSArray") priv fn array_class() -> Class
+    @objc("arrayWithObjects:count:") priv fn array(c: Class, @ptr items: [Obj], count: u64) -> Obj
+    @objc_class("NSDictionary") priv fn dictionary_class() -> Class
+    @objc("dictionaryWithObjects:forKeys:") priv fn dictionary(c: Class, objects: Obj, keys: Obj) -> Obj
+    @objc_class("NSURL") priv fn url_class() -> Class
+    @objc("fileURLWithPath:") priv fn file_url(c: Class, path: Obj) -> Obj
+
+    @objc_class("MLModelConfiguration") priv fn configuration_class() -> Class
+    @objc("setComputeUnits:") priv fn set_units(config: Obj, units: i64)
+    @objc_class("MLModel") priv fn model_class() -> Class
+    @objc("modelWithContentsOfURL:configuration:error:") priv fn load(c: Class, url: Obj, config: Obj, mut err: Option<Obj>) -> Option<Obj>
+    @objc_class("MLPredictionOptions") priv fn options_class() -> Class
+    @objc("setOutputBackings:") priv fn set_backings(options: Obj, backings: Obj)
+    @objc_class("MLDictionaryFeatureProvider") priv fn features_class() -> Class
+    @objc("initWithDictionary:error:") priv fn init_features(f: Obj, values: Obj, mut err: Option<Obj>) -> Option<Obj>
+    @objc("predictionFromFeatures:options:error:") priv fn predict(m: Obj, input: Obj, options: Obj, mut err: Option<Obj>) -> Option<Obj>
+    @objc("featureValueForName:") priv fn feature(f: Obj, name: Obj) -> Option<Obj>
+    @objc("multiArrayValue") priv fn feature_array(v: Obj) -> Option<Obj>
+
+    @objc("modelDescription") priv fn description(m: Obj) -> Obj
+    @objc("inputDescriptionsByName") priv fn described_inputs(d: Obj) -> Obj
+    @objc("outputDescriptionsByName") priv fn described_outputs(d: Obj) -> Obj
+    @objc("objectForKey:") priv fn lookup(d: Obj, key: Obj) -> Option<Obj>
+    @objc("multiArrayConstraint") priv fn constraint(d: Obj) -> Option<Obj>
+    @objc("dataType") priv fn element(c: Obj) -> i64
+    @objc("shape") priv fn shape(c: Obj) -> Obj
+    @objc("count") priv fn count(a: Obj) -> u64
+    @objc("objectAtIndex:") priv fn item(a: Obj, index: u64) -> Obj
+    @objc("unsignedLongLongValue") priv fn value(n: Obj) -> u64
+
+    @objc_class("MLMultiArray") priv fn tensor_class() -> Class
+    @objc("initWithDataPointer:shape:dataType:strides:deallocator:error:")
+    priv fn init_tensor(a: Obj, base: std.ffi.MutPtr<u8>, shape: Obj, element: i64, strides: Obj, free: Option<Obj>, mut err: Option<Obj>) -> Option<Obj>
+
+    priv fn clock(id: i32) -> u64 = "clock_gettime_nsec_np"
+}
+
+/// What Core ML refused, in its own words where it gave any.
+@derive(Eq, Show) pub struct Error { pub what: str }
+
+priv const UTF8: u64 = 4
+
+priv fn refused(what: str, err: Option<Obj>) -> Error needs { Sys } {
+    let why = match err {
+        .Some(e) => Sys.utf8(Sys.describe(e)) ?? ""
+        .None => "no reason given"
+    }
+    Error { what: "$what: $why" }
+}
+
+priv fn string(s: str) -> Obj needs { Sys } fails { Error } {
+    let bytes: [u8] = s
+    let .Some(text) = Sys.init_string(Sys.alloc(Sys.string_class()), bytes, bytes.len(), UTF8) else {
+        fail Error { what: "not UTF-8: $s" }
+    }
+    Sys.autorelease(text)
+}
+
+priv fn array(items: [Obj]) -> Obj needs { Sys } { Sys.array(Sys.array_class(), items, items.len()) }
+
+priv fn numbers(values: [u64]) -> Obj needs { Sys } {
+    let items: Vec<Obj> = []
+    for v in values { items.push(Sys.number(Sys.number_class(), v)) }
+    array(items)
+}
+
+@derive(Copy, Eq, Show) pub enum Element { F32, F16, I32 }
+
+priv fn Element.code(e: Element) -> i64 {
+    match e { .F32 => 0x10000 + 32, .F16 => 0x10000 + 16, .I32 => 0x20000 + 32 }
+}
+
+pub fn Element.size(e: Element) -> u64 { match e { .F16 => 2, .F32 | .I32 => 4 } }
+
+/// What a model's port holds, and how it lies in memory: rows of the last axis, one after another, `apart` elements from
+/// one to the next.
+pub struct Layout { pub element: Element, pub shape: Vec<u64>, priv apart: u64 }
+
+/// Rows of fp16 start at multiples of 64 bytes, as the Neural Engine wants them.
+pub fn Layout.new(element: Element, shape: Vec<u64>) -> Layout {
+    let n = shape[shape.len() - 1]
+    Layout { element, shape: shape.clone(), apart: if element == .F16 { (n + 31) / 32 * 32 } else { n } }
+}
+
+/// Elements from one row to the next.
+pub fn Layout.stride(l: Layout) -> u64 { l.apart }
+
+pub fn Layout.row_count(l: Layout) -> u64 {
+    let n: u64 = 1
+    for d in l.shape.view_of()[0..l.shape.len() - 1] { n *= d }
+    n
+}
+
+pub fn Layout.bytes(l: Layout) -> u64 { l.row_count() * l.apart * l.element.size() }
+
+priv fn Layout.strides(l: Layout) -> Vec<u64> {
+    let last = l.shape.len() - 1
+    let out: Vec<u64> = [1 for _ in l.shape]
+    let step = l.apart
+    for back in 1..l.shape.len() {
+        out[last - back] = step
+        step *= l.shape[last - back]
+    }
+    out
+}
+
+priv const PROCESS_CPU_TIME: i32 = 12
+
+/// Milliseconds that all threads of this program have worked on the CPU so far. While the Neural Engine runs a call they
+/// only wait; a call that Core ML moved to the CPU works on several of them at once.
+pub fn cpu_ms() -> f64 needs { Sys } { Sys.clock(PROCESS_CPU_TIME).to_f64() / 1e6 }
+
+/// A loaded model, which lives until it is closed.
+@derive(Copy) @repr(transparent) pub struct Model { priv obj: Obj }
+
+priv const CPU_AND_NEURAL_ENGINE: i64 = 3
+
+/// Opens a compiled model (`.mlmodelc`) for the Neural Engine. The first time on a Mac, macOS compiles it for that, which
+/// takes seconds to minutes; the result is cached under the program's name. Core ML always keeps the CPU and does not say
+/// when it falls back to it; [[cpu_ms]] shows it.
+pub fn Model.open(path: str) -> Model needs { Sys, metal.Sys } fails { Error } {
+    let pool = metal.Pool.open()
+    defer metal.Pool.close(move pool)
+    let config = Sys.autorelease(Sys.new(Sys.configuration_class()))
+    Sys.set_units(config, CPU_AND_NEURAL_ENGINE)
+    let err: Option<Obj> = .None
+    let .Some(obj) = Sys.load(Sys.model_class(), Sys.file_url(Sys.url_class(), string(path)?), config, mut err) else { fail refused(path, err) }
+    Model { obj: Sys.retain(obj) }
+}
+
+pub fn Model.close(m: Model) needs { Sys } { Sys.release(m.obj) }
+
+/// What the input or output called `name` holds.
+pub fn Model.layout(m: Model, name: str) -> Layout needs { Sys, metal.Sys } fails { Error } {
+    let pool = metal.Pool.open()
+    defer metal.Pool.close(move pool)
+    let key = string(name)?
+    let all = Sys.description(m.obj)
+    let port: Option<Obj> = .None
+    for ports in [Sys.described_inputs(all), Sys.described_outputs(all)] {
+        if Sys.lookup(ports, key) is .Some(p) { port = .Some(p) }
+    }
+    let .Some(found) = port else { fail Error { what: "the model has no port $name" } }
+    let .Some(c) = Sys.constraint(found) else { fail Error { what: "$name is not a tensor" } }
+    let code = Sys.element(c)
+    for element in [Element.F32, .F16, .I32] {
+        if element.code() == code {
+            let shape = Sys.shape(c)
+            return Layout.new(element, [Sys.value(Sys.item(shape, i)) for i in 0..Sys.count(shape)])
+        }
+    }
+    fail Error { what: "$name holds the unknown type $code" }
+}
+
+/// A model's input or output, and where it lies in a shared buffer.
+pub struct Port { pub name: str, pub layout: Layout, pub buffer: metal.Buffer, pub at: u64 }
+
+priv fn Port.tensor(p: Port) -> Obj
+    needs { Sys, metal.Sys, std.Unsafe } fails { Error } requires p.at + p.layout.bytes() <= p.buffer.len
+{
+    let base = p.buffer.pointer().byte_add(p.at)
+    let err: Option<Obj> = .None
+    let made = Sys.init_tensor(Sys.alloc(Sys.tensor_class()), base, numbers(p.layout.shape), p.layout.element.code(), numbers(p.layout.strides()), .None, mut err)
+    let .Some(tensor) = made else { fail refused(p.name, err) }
+    Sys.autorelease(tensor)
+}
+
+/// Runs the model and returns when `output` is written. Core ML may write it elsewhere without saying so; that fails here,
+/// because a copy would hide the lost time.
+pub fn Model.run(m: Model, inputs: [Port], output: Port) needs { Sys, metal.Sys, std.Unsafe } fails { Error } {
+    let pool = metal.Pool.open()
+    defer metal.Pool.close(move pool)
+    let names: Vec<Obj> = []
+    let tensors: Vec<Obj> = []
+    for p in inputs {
+        names.push(string(p.name)?)
+        tensors.push(p.tensor()?)
+    }
+    let err: Option<Obj> = .None
+    let made = Sys.init_features(Sys.alloc(Sys.features_class()), Sys.dictionary(Sys.dictionary_class(), array(tensors), array(names)), mut err)
+    let .Some(owned) = made else { fail refused("inputs", err) }
+    let features = Sys.autorelease(owned)
+    let name = string(output.name)?
+    let tensor = output.tensor()?
+    let options = Sys.autorelease(Sys.new(Sys.options_class()))
+    Sys.set_backings(options, Sys.dictionary(Sys.dictionary_class(), array([tensor]), array([name])))
+    let .Some(result) = Sys.predict(m.obj, features, options, mut err) else { fail refused("prediction", err) }
+    let wrote: Option<Obj> = if Sys.feature(result, name) is .Some(v) { Sys.feature_array(v) } else { .None }
+    let in_place = if wrote is .Some(w) { w.raw == tensor.raw } else { false }
+    if !in_place { fail Error { what: "Core ML did not write ${output.name} where it was told" } }
+}

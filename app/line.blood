@@ -1,0 +1,125 @@
+/// The line between the command and the app: one request over a Unix socket, one answer back. Only one app runs for a
+/// person, and the first command starts it.
+namespace app
+
+/// Where the app keeps what the person never opens. Other users cannot reach into `~/Library`, which guards the socket too.
+fn support() -> str needs { std.sys.Env } { std.path.join(std.sys.Env.var("HOME") ?? "", "Library/Application Support/Vein") }
+
+priv fn socket() -> str needs { std.sys.Env } { std.path.join(support(), "socket") }
+
+/// An answer takes long only where macOS asks the person something first.
+priv const PATIENCE_MS: i32 = 60_000
+
+/// Asks the app, which starts in the background if it does not run.
+fn ask(request: Request) -> Answer needs { Machine, std.os.Libc } fails { std.sys.IoError, std.os.Errno, std.json.Bad, std.Malformed, Problem } {
+    let before = build()
+    try { talk(connect()?, request)? } catch {
+        Problem { code: "ended", message, next, tell_person } => {
+            await_change()
+            if build() == before { fail Problem { code: "ended", message, next, tell_person } }
+            // It gave way to a newer one, which it does only while it has nothing to do. So it has not begun this either.
+            talk(connect()?, request)?
+        }
+        _ => ?
+    }
+}
+
+/// Asks the app that was asked before. Where the person has quit it meanwhile, a command that only waits does not bring it back.
+fn ask_again(request: Request) -> Answer
+    needs { Machine, std.os.Libc } fails { std.sys.IoError, std.os.Errno, std.json.Bad, std.Malformed, Problem }
+{
+    talk(reach()? ?? fail Problem { code: "ended", message: "Vein has ended. The next command starts it, and it goes on where it was.", next: "vein status" }, request)?
+}
+
+priv fn talk(move app: std.os.Fd, request: Request) -> Answer
+    needs { Machine, std.os.Libc } fails { std.sys.IoError, std.os.Errno, std.json.Bad, std.Malformed, Problem }
+{
+    defer std.sys.Net.close_quiet(move app)
+    say(app, std.json.encode(request))?
+    let waiting = std.os.poll_batch(app.borrow().raw_fd(), std.os.POLLIN)
+    if std.os.Libc.poll(mut waiting, std.ffi.CNfds.from_u64(1), PATIENCE_MS)? == 0 { fail Problem {
+        code: "no_answer", message: "Vein has not answered for a minute.", next: "vein status"
+        tell_person: "macOS may be asking whether Vein may open a folder. Look for its question on this Mac and answer it."
+    } }
+    let answer = hear(app)?
+    if answer.is_empty() { fail Problem { code: "ended", message: "Vein ended before it answered.", next: "vein status" } }
+    std.json.decode<Answer>(answer)?
+}
+
+priv fn connect() -> std.os.Fd needs { Machine, std.os.Libc } fails { std.sys.IoError, std.os.Errno, Problem } {
+    if reach()? is .Some(app) { return app }
+    std.sys.Fs.make_dir_all(support())?
+    // Of several commands at once, the first starts the app and the others wait here until it answers.
+    let starting = std.os.lock_file_blocking(std.path.join(support(), "starting"))?
+    defer std.sys.Fs.close_quiet(move starting)
+    if reach()? is .Some(app) { return app }
+    await_change()
+    open(bundle()?, ["-g"], ["--args", BACKGROUND])?
+    for _ in 0..400 {
+        if reach()? is .Some(app) { return app }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    fail Problem { code: "not_started", message: "Vein was started and does not answer.", next: "vein status" }
+}
+
+/// The app, if one listens. A socket whose app was killed refuses.
+fn reach() -> Option<std.os.Fd> needs { std.sys.Env, std.sys.Unix } fails { std.sys.IoError, Problem } {
+    try { .Some(std.sys.Unix.connect(socket())?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None
+        std.sys.IoError { kind: .Other { code }, .. } if code == std.os.ECONNREFUSED => .None
+        std.sys.IoError { kind: .Denied, .. } => fail Problem {
+            code: "blocked_by_sandbox", next: "vein status"
+            message: "The sandbox of this program does not let it talk to Vein. Run vein outside the sandbox. The transcripts are Markdown files in ${library()}."
+        }
+        _ => ?
+    }
+}
+
+fn runs() -> bool needs { std.sys.Env, std.sys.Unix, std.sys.Net } fails { std.sys.IoError, Problem } {
+    let found = reach()?
+    let .Some(line) = move found else { return false }
+    std.sys.Net.close_quiet(move line)
+    true
+}
+
+/// Starts the app that lies at `path`, or shows the window of the one that runs.
+fn open(path: str, options: [str], arguments: [str]) needs { Machine } fails { std.sys.IoError, Problem } {
+    let c = std.sys.command("/usr/bin/open")
+    // The app has to look for its files in the same home as this command.
+    c.args.push("--env")
+    c.args.push("HOME=${std.sys.Env.var("HOME") ?? ""}")
+    for a in options { c.args.push(a.clone()) }
+    c.args.push(path.clone())
+    for a in arguments { c.args.push(a.clone()) }
+    let _ = std.sys.Process.run(c) catch {
+        std.sys.Nonzero { output } => fail Problem { code: "not_started", message: output.stderr.trim(), next: "vein status" }
+        _ => ?
+    }
+}
+
+/// The folder this program belongs to, Vein.app.
+fn bundle() -> str needs { std.sys.Process } fails { std.sys.IoError } { std.path.normalize(std.path.join(std.sys.Process.self_path()?, "../../..")) }
+
+/// Becomes the one app that answers; fails with `EAGAIN` where another one does. The lock goes when the process ends,
+/// however it ends.
+fn alone() -> std.os.Fd needs { Machine, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    std.sys.Fs.make_dir_all(support())?
+    std.os.lock_file(std.path.join(support(), "running"))?
+}
+
+/// Starts to listen, for the app that is [[alone]]: a socket it finds belonged to one that was killed.
+fn listen() -> std.os.Fd needs { std.sys.Env, std.sys.Fs, std.sys.Unix } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(socket())? { std.sys.Fs.remove(socket())? }
+    std.sys.Unix.listen(socket(), 16)?
+}
+
+/// Says all there is to say from this end, which is one line. Without its end only `shutdown` could say that this was all, and of
+/// some thousands of those macOS 27 loses one: the other end then waits for ever.
+fn say(line: std.os.Fd, json: str) needs { std.sys.Net } fails { std.sys.IoError } { std.sys.Net.send(line, "$json\n")? }
+
+/// All that the other end says.
+fn hear(line: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let bytes = std.bytes.Bytes.new()
+    while std.sys.Net.recv(line, mut bytes)? > 0 && bytes.byte(bytes.len() - 1) != '\n' {}
+    bytes.to_str()?
+}

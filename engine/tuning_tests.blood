@@ -1,0 +1,104 @@
+namespace vein
+
+test "a corrupted, an empty, a missing and an exchanged text are found" {
+    let said: [str] = ["비가 그치자 아이들이 마당으로 뛰어나왔다.", "The ferry leaves at noon, and the last one comes back before dark."]
+    assert are_right(said, ["비가 그치자 아이들은 마당으로 뛰어 나왔다", "the ferry leaves at noon and the last ones come back before dark"])
+
+    let broken: [(str, [str])] = [
+        ("corrupted", ["비가 그치자 아이들이 마당으로 뛰어나왔다.", "The the the the of of, and and and and and and and to to to."])
+        ("empty", ["", "The ferry leaves at noon, and the last one comes back before dark."])
+        ("missing", ["비가 그치자 아이들이 마당으로 뛰어나왔다."])
+        ("exchanged", ["The ferry leaves at noon, and the last one comes back before dark.", "비가 그치자 아이들이 마당으로 뛰어나왔다."])
+    ]
+    for (_, heard) in broken { assert !are_right(said, heard) }
+}
+
+/// What [[search]] finds on a Mac where a layer takes the Neural Engine `neural` seconds and the GPU one, which also needs 5 for the text,
+/// and the order in which it measured. `busy` slows down a turn by its number, the first two of which are the GPU's alone.
+priv fn found(start: u64, most: u64, neural: f64, busy: |u64| -> f64) -> (u64, Vec<u64>) {
+    let order: Vec<u64> = []
+    let (alone, both) = search(turn(0, neural, std.num.min(busy(0), busy(1))), start, most, |layers| {
+        let slower = busy(order.len() + 2)
+        order.push(layers)
+        turn(layers, neural, slower)
+    })
+    (if both.seconds < alone.seconds { both.layers } else { 0 }, order)
+}
+
+/// The GPU looks busy also while it waits for the Neural Engine.
+priv fn turn(layers: u64, neural: f64, slower: f64) -> Turn {
+    let shared = layers.to_f64() * neural
+    let encoder = (48 - layers).to_f64() * slower
+    let gpu = encoder + 5.0 * slower
+    Turn { layers, seconds: std.num.max(shared, gpu), gpu: std.num.max(gpu, 0.9 * shared), encoder, neural: shared }
+}
+
+test "the busy times lead to the best cut from any start" {
+    for start in 9..=45 {
+        // The best are 37 of the most layers, and 21.
+        let (few, _) = found(start, 45, 0.43, |_| 1.0)
+        assert few == 37
+        let (many, _) = found(start, 45, 1.52, |_| 1.0)
+        assert many == 21
+    }
+    // Only 36 layers are there.
+    assert found(45, 36, 0.43, |_| 1.0) == (36, [36, 36, 36])
+    // The GPU is faster alone.
+    let (none, _) = found(9, 45, 9.0, |_| 1.0)
+    assert none == 0
+    assert found(36, 0, 0.43, |_| 1.0) == (0, [])
+}
+
+test "one busy moment does not mislead the search" {
+    for start in 9..=45 {
+        for disturbed in 0..12 {
+            let (layers, _) = found(start, 45, 1.52, |turn| if turn == disturbed { 1.9 } else { 1.0 })
+            assert layers == 21
+        }
+    }
+}
+
+/// The best cut where the text is right with up to `most` layers.
+priv fn unbroken(most: u64) -> u64 {
+    let (alone, both) = search(turn(0, 0.43, 1.0), 45, 45, |layers| {
+        let t = turn(layers, 0.43, 1.0)
+        if layers > most { t.seconds = f64.INFINITY }
+        t
+    })
+    if both.seconds < alone.seconds { both.layers } else { 0 }
+}
+
+test "a cut that writes wrong text never wins" {
+    // Only the last section is broken, then all of them.
+    assert unbroken(36) == 36
+    assert unbroken(0) == 0
+    // Wrong only the second time.
+    let turns: u64 = 0
+    let (_, both) = search(turn(0, 0.43, 1.0), 37, 45, |layers| {
+        let t = turn(layers, 0.43, 1.0)
+        turns += 1
+        if turns > 1 && layers == 37 { t.seconds = f64.INFINITY }
+        t
+    })
+    assert both.layers != 37
+}
+
+test "a part by itself is worth the Neural Engine as soon as that takes less time than it saves the GPU" {
+    let gpu = Turn { layers: 0, seconds: 0.4, gpu: 0.35, encoder: 0.32, neural: 0.0 }
+    assert worth(35.0, gpu, Turn { layers: 36, seconds: 0.3, gpu: 0.14, encoder: 0.08, neural: 0.09 }) == 15
+    assert worth(35.0, gpu, Turn { layers: 36, seconds: 0.3, gpu: 0.25, encoder: 0.2, neural: 0.2 }) == 36
+    // Its text is wrong.
+    assert worth(35.0, gpu, Turn { layers: 36, seconds: f64.INFINITY, gpu: 0.14, encoder: 0.08, neural: 0.09 }) == 36
+}
+
+priv fn seconds(m: encoder.Multiply) -> f64 { match m { .Simdgroups => 8.6, .Tensor32 => 4.1, .Tensor64 => 3.9 } }
+
+test "the fastest kernel wins, and one that writes wrong text never does" {
+    let all: [encoder.Multiply] = [.Simdgroups, .Tensor32, .Tensor64]
+    assert fastest(all, |m| seconds(m)) == .Tensor64
+    assert fastest(all, |m| if m == .Tensor64 { f64.INFINITY } else { seconds(m) }) == .Tensor32
+    // Wrong only the second time.
+    let turns: u64 = 0
+    assert fastest(all, |m| { turns += 1; if turns > 3 && m == .Tensor64 { f64.INFINITY } else { seconds(m) } }) == .Tensor32
+    assert fastest(all, |_| f64.INFINITY) == .Simdgroups
+}

@@ -1,0 +1,315 @@
+/// The recordings on their way into the library, in the order they came. Each has a folder until its transcript is there, so
+/// that Vein goes on with it at the next start, however it ended.
+namespace app
+
+pub enum Stage {
+    /// Vein records it, begun by a command or by the person in the window. What becomes of it shows at its [[end|ended]].
+    Recording { by_command: bool }
+    Waiting, Running, Failed { problem: Problem }
+    /// Vein knows it, and nobody has asked for its transcript.
+    Saved
+}
+
+/// `tries` is how often Vein ended while it was at this one.
+pub struct Job {
+    pub id: str, pub title: str, pub source: str, pub date: str
+    /// None where nobody named one. Then the setting counts, as it is when the recording is transcribed.
+    pub language: Option<Language>
+    pub stage: Stage, pub tries: u64 = 0
+    /// What is known of the sound before it is transcribed.
+    pub length: Option<Time> = .None, pub gaps: Vec<Span> = [], pub ended: record.End = .Stopped
+}
+
+/// What the folder of a job says of it. Without a source, Vein recorded the sound into the folder itself. Until 2026-12-25 `cancelled` said
+/// that nobody wants the transcript.
+@derive(std.Json) priv struct Note {
+    priv title: str, priv source: str, priv date: str, priv language: Option<Language>, priv tries: u64, priv wish: Wish = .Asked
+    @std.Json(omit_empty) priv cancelled: Option<bool> = .None
+    @std.Json(omit_empty) priv failed: Option<Problem> = .None
+    priv length: Option<Time> = .None, priv gaps: Vec<Span> = [], priv ended: record.End = .Stopped
+}
+/// Who wants the transcript of a job: somebody, nobody yet, or whoever wants that of a recording once it has ended.
+@derive(Copy, std.Json) priv enum Wish { Asked, Saved, Recording { by_command: bool } }
+
+priv fn folders() -> str needs { std.sys.Env } { std.path.join(support(), "recordings") }
+fn folder(id: str) -> str needs { std.sys.Env } { std.path.join(folders(), id) }
+priv fn note_in(folder: str) -> str { std.path.join(folder, "about.json") }
+
+/// Whether Vein recorded the sound itself. It then lies in the job's folder as the devices brought it.
+fn Job.recorded(j: Job) -> bool needs { std.sys.Env } { j.source == folder(j.id) }
+
+/// Whether the sound lies in the job's folder, because Vein recorded it or took it in from another app. It is then the only one, and
+/// goes into the library together with the transcript.
+fn Job.kept(j: Job) -> bool needs { std.sys.Env } { in_folder(j.source, j.id) }
+fn in_folder(source: str, id: str) -> bool needs { std.sys.Env } { source.starts_with(folder(id)) }
+
+fn write_down(j: Job) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let source = if j.recorded() { "" } else { j.source.clone() }
+    std.sys.Fs.make_dir_all(folder(j.id))?
+    let wish: Wish = match j.stage { .Recording { by_command } => .Recording { by_command }, .Saved => .Saved, .Waiting | .Running | .Failed { .. } => .Asked }
+    let note = Note { title: j.title.clone(), source, date: j.date.clone(), language: j.language.clone(), tries: j.tries, wish, length: j.length, gaps: j.gaps.clone(), ended: j.ended, failed: if j.stage is .Failed { problem } { .Some(problem.clone()) } else { .None } }
+    std.sys.write_text(note_in(folder(j.id)), std.json.encode(note))?
+}
+
+/// Puts a job on the desk, so that a later start finds it too.
+fn queue(j: Job, progress: schedule.Progress) needs { Desk, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    write_down(j)?
+    Desk.add(j, progress)
+}
+
+/// Takes a job off the desk. Sound that is nowhere else goes to the Trash.
+fn forget(j: Job) -> Vec<Trashed> needs { Desk, window.Sys, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let all: Vec<Trashed> = []
+    if j.kept() { all.push(trash(folder(j.id), j.id)?) } else { std.sys.Fs.remove_tree(folder(j.id)) ?? () }
+    Desk.remove(j.id)
+    all
+}
+
+fn has_transcript(id: str) -> bool needs { std.sys.Env, std.sys.Fs } { (entries() ?? []).any({ e => e.about.id == id }) }
+
+/// Notes that nobody has asked for the transcript of a job, or not any more. False where there is one from before: then that is all that stays.
+fn save(j: Job) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if has_transcript(j.id) { std.sys.Fs.remove_tree(folder(j.id)) ?? (); return false }
+    write_down(Job { stage: .Saved, tries: 0, ..j.clone() }) ?? ()
+    true
+}
+
+/// Takes back that somebody asked for a transcript.
+fn take_back(id: str, progress: schedule.Progress) needs { Desk, Readiness, record.Recorder, std.sys.Env, std.sys.Fs } {
+    Desk.enter()
+    defer Desk.leave()
+    Desk.cancel(id, progress)
+    let j = job(id) ?? {
+        // One that Vein recorded until a moment ago is not on the desk yet, and comes there as it is noted.
+        for j in left_over() { if j.id == id { let _ = save(ended(j)) } }
+        return
+    }
+    if j.stage is .Saved { if !save(j) { Desk.remove(id) } }
+    // The engine's task saves the one that it is at, once it has stopped. Vein may go down before that.
+    else if std.sys.Fs.exists(folder(id)) ?? false { write_down(Job { stage: .Saved, tries: 0, ..j }) ?? () }
+}
+
+/// Whether the sound is there that the note names. If not, Vein ended while it took the file in, which still lies where it was.
+priv fn Job.arrived(j: Job) -> bool needs { std.sys.Env, std.sys.Fs } { !j.kept() || (std.sys.Fs.exists(j.source) ?? true) }
+
+priv fn noted() -> Vec<Job> needs { std.sys.Env, std.sys.Fs } {
+    [job_of(folder(entry.name)) for entry in std.sys.Fs.list(folders()) ?? [] if entry.kind is .Dir]
+}
+
+/// The jobs that are not done.
+fn left_over() -> Vec<Job> needs { std.sys.Env, std.sys.Fs } { noted().filter { j => j.arrived() } }
+
+/// Goes on with what was not done when Vein ended.
+fn resume(progress: schedule.Progress) needs { Desk, Readiness, record.Recorder, std.sys.Env, std.sys.Fs } {
+    for j in noted() {
+        if !j.arrived() { std.sys.Fs.remove_tree(folder(j.id)) ?? (); continue }
+        let now = ended(j)
+        if now.stage is .Saved { if !save(now) { continue } } else if j.stage is .Recording { .. } { write_down(now) ?? () }
+        Desk.add(now, progress)
+    }
+}
+
+fn job_of(folder: str) -> Job needs { std.sys.Env, std.sys.Fs } {
+    let id = std.path.file_name(folder) ?? ""
+    // Without its note, the sound is still worth a transcript.
+    let note = try { std.json.decode<Note>(std.sys.Fs.read_text(note_in(folder))?)? } catch {
+        std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } =>
+            Note { title: id.clone(), source: "", date: "2000-01-01 00:00:00", language: .None, tries: 0 }
+    }
+    // One that Vein never comes through must not keep it from starting.
+    let stage: Stage = if note.wish is .Recording { by_command } { .Recording { by_command } }
+        else if in_inbox(note.source) && !(std.sys.Fs.exists(note.source) ?? true) { .Failed { problem: not_handed_over() } }
+        else if note.failed is .Some(problem) { .Failed { problem: problem.clone() } }
+        else if note.wish is .Saved || note.cancelled == .Some(true) { .Saved }
+        else if note.tries < 2 { .Waiting }
+        else { .Failed { problem: Problem { code: "engine_failed", message: "Vein ended twice while it transcribed this.", next: "vein transcribe $id" } } }
+    Job {
+        id, title: note.title, source: if note.source.is_empty() { folder.clone() } else { note.source }, date: note.date, language: note.language, stage
+        tries: note.tries, length: note.length, gaps: note.gaps, ended: note.ended
+    }
+}
+
+/// Whether there is still something to wait for.
+fn Job.unfinished(j: Job) -> bool { j.stage is .Waiting | .Running }
+
+/// What the engine does next. It is tuned, and settings race, only while no recording waits. `Alone` is the part of the tuning that needs only
+/// the GPU.
+pub enum Work { Recording { job: Job }, Alone, Tuning, Racing { race: Race } }
+
+/// Settings that somebody wants to see against those in use, and whether to keep them if they win.
+@derive(Copy, Eq) pub struct Race { pub tried: schedule.Settings, pub keep: bool }
+
+/// Every task may use it. The window hears of every change.
+pub shareable service Desk {
+    fn jobs() -> Vec<Job>
+    /// Puts a job at the end, in place of the one with the same ID, unless that waits or runs already. A tuning that runs is given up for one that waits.
+    fn add(job: Job, progress: schedule.Progress)
+    fn remove(id: str)
+    /// Makes a job that waits or failed a saved one, and tells the engine to stop where it runs.
+    fn cancel(id: str, progress: schedule.Progress)
+    /// Lets in one at a time, until it leaves, whoever looks at a job and then changes both its note and the desk. So the two always agree, and
+    /// no file is added twice.
+    fn enter()
+    fn leave()
+    /// The same where nobody waits. False if somebody is in there.
+    fn try_enter() -> bool
+    /// Somebody wants something of Vein, or has it now.
+    fn attend(begins: bool)
+    /// For how many seconds nobody has wanted anything.
+    fn rested() -> f64
+    /// Asks for a tuning, or for the part of it that needs only the GPU.
+    fn tune()
+    fn tune_alone()
+    /// Waits until there is something to do, and marks it as running, with `progress` at zero.
+    fn next(progress: schedule.Progress) -> Work
+    /// Ends the job that runs. One that is done leaves the desk, because its transcript is in the library.
+    fn end(left: Option<Stage>)
+    /// Ends the tuning, or the part of it that ran. Where it is not done, it comes again.
+    fn end_tuning(done: bool)
+    /// How many seconds a transcript took that was made since Vein began.
+    fn took(id: str) -> Option<f64>
+    fn note_time(id: str, seconds: f64)
+    /// Whether the engine is tuned at this moment.
+    fn tunes() -> bool
+    /// Asks for a race. They run one after the other, and whoever finds another one running asks again.
+    fn race(race: Race)
+    /// Takes the answer of a race that is over.
+    fn outcome(race: Race) -> Option<Answer>
+    /// Ends the race that runs. Without an answer it comes again.
+    fn end_race(answer: Option<Answer>)
+}
+
+fn job(id: str) -> Option<Job> needs { Desk } {
+    for j in Desk.jobs() { if j.id == id { return .Some(j.clone()) } }
+    .None
+}
+
+@derive(Copy) enum Tuning { No, Wanted, Running }
+
+priv fn Tuning.ask(mut t: Tuning) { if !(t is .Running) { t = .Wanted } }
+priv fn Tuning.end(mut t: Tuning, done: bool) { if t is .Running { t = if done { .No } else { .Wanted } } }
+@derive(Copy) enum Contest { None, Wanted { race: Race }, Running { race: Race } }
+struct Over { race: Race, answer: Answer }
+/// `over` are the races whose answer nobody has taken yet.
+struct Table { jobs: Vec<Job> = [], alone: Tuning = .No, tuning: Tuning = .No, contest: Contest = .None, times: Vec<(str, f64)> = [], over: Vec<Over> = [], attended: u64 = 0, since: u64 = 0 }
+
+priv fn release(move table: std.sync.Mutex<Table>) { let _ = std.sync.Mutex.into_inner(move table) }
+/// Whoever waits for hours waits on a channel: a semaphore would wake them 20 times a second (docs/blood.md).
+fn release_bell(move bell: std.sync.Channel<()>) { std.sync.Channel.release(move bell) }
+
+pub layer Desk.Live: Desk needs { window.Sys, std.sys.Clock } {
+    let desk: std.sync.Mutex<Table> = std.sync.Mutex.new(Table {})
+    defer release(move desk)
+    let added: std.sync.Channel<()> = std.sync.Channel.new<()>(1)
+    defer release_bell(move added)
+    let door: std.sync.Semaphore = std.sync.Semaphore.new(1)
+
+    fn jobs() -> Vec<Job> { desk.with { mut t => t.jobs.clone() } }
+    fn add(job: Job, progress: schedule.Progress) {
+        desk.with { mut t => {
+            if t.jobs.any({ j => j.id == job.id && j.unfinished() }) { return }
+            t.jobs.retain { j => j.id != job.id }
+            t.jobs.push(job.clone())
+            if job.stage is .Waiting && (t.alone is .Running || t.tuning is .Running || t.contest is .Running { .. }) { progress.stop.store(true, .Relaxed) }
+        } }
+        let _ = added.try_send(())
+        window.notify()
+    }
+    fn remove(id: str) {
+        desk.with { mut t => t.jobs.retain { j => j.id != id } }
+        window.notify()
+    }
+    fn cancel(id: str, progress: schedule.Progress) {
+        desk.with { mut t => cancel(mut t.jobs, id, progress) }
+        window.notify()
+    }
+    fn enter() { door.acquire(1) }
+    fn leave() { door.release(1) }
+    fn try_enter() -> bool { door.try_acquire(1) }
+    fn attend(begins: bool) { desk.with { mut t => { if begins { t.attended += 1 } else { t.attended -= 1 }; t.since = std.sys.Clock.now() } } }
+    fn rested() -> f64 { desk.with { mut t => if t.attended > 0 { 0.0 } else { (std.sys.Clock.now() - t.since).to_f64() / 1.0e9 } } }
+    fn tune() {
+        desk.with { mut t => t.tuning.ask() }
+        let _ = added.try_send(())
+    }
+    fn tune_alone() {
+        desk.with { mut t => t.alone.ask() }
+        let _ = added.try_send(())
+    }
+    fn next(progress: schedule.Progress) -> Work {
+        loop {
+            let first = desk.with { mut t => start(mut t, progress) }
+            if first is .Some(work) { window.notify(); return work }
+            let _ = added.recv() ?? ()
+        }
+    }
+    fn end(left: Option<Stage>) {
+        desk.with { mut t => end(mut t.jobs, left) }
+        window.notify()
+    }
+    fn end_tuning(done: bool) {
+        desk.with { mut t => { t.alone.end(done); t.tuning.end(done) } }
+        window.notify()
+    }
+    fn took(id: str) -> Option<f64> { desk.with { mut t => if t.times.find_index({ x => x.0 == id }) is .Some(i) { .Some(t.times[i].1) } else { .None } } }
+    fn note_time(id: str, seconds: f64) { desk.with { mut t => { t.times.retain { x => x.0 != id }; t.times.push((id.clone(), seconds)) } } }
+    fn tunes() -> bool { desk.with { mut t => t.alone is .Running || t.tuning is .Running } }
+    fn race(race: Race) {
+        desk.with { mut t => if t.contest is .None && !t.over.any({ o => o.race == race }) { t.contest = .Wanted { race } } }
+        let _ = added.try_send(())
+    }
+    fn outcome(race: Race) -> Option<Answer> { desk.with { mut t => outcome(mut t, race) } }
+    fn end_race(answer: Option<Answer>) {
+        desk.with { mut t => if t.contest is .Running { race } {
+            t.contest = if answer is .None { .Wanted { race } } else { .None }
+            if answer is .Some(a) { t.over.push(Over { race, answer: a.clone() }) }
+        } }
+        window.notify()
+    }
+}
+
+priv fn cancel(mut jobs: Vec<Job>, id: str, progress: schedule.Progress) {
+    for j in mut jobs {
+        if j.id == id && j.stage is .Waiting | .Failed { .. } { j.stage = .Saved }
+        if j.id == id && j.stage is .Running { progress.stop.store(true, .Relaxed) }
+    }
+}
+
+priv fn start(mut t: Table, progress: schedule.Progress) -> Option<Work> {
+    progress.parts.store(0, .Relaxed)
+    progress.encoded.store(0, .Relaxed)
+    progress.stop.store(false, .Relaxed)
+    for j in mut t.jobs {
+        if j.stage is .Waiting {
+            j.stage = .Running
+            return .Some(.Recording { job: j.clone() })
+        }
+    }
+    if t.alone is .Wanted {
+        t.alone = .Running
+        return .Some(.Alone)
+    }
+    if t.tuning is .Wanted {
+        t.tuning = .Running
+        return .Some(.Tuning)
+    }
+    if t.contest is .Wanted { race } {
+        t.contest = .Running { race }
+        return .Some(.Racing { race })
+    }
+    .None
+}
+
+priv fn outcome(mut t: Table, race: Race) -> Option<Answer> {
+    let answer: Option<Answer> = .None
+    for o in t.over { if o.race == race { answer = .Some(o.answer.clone()) } }
+    t.over = [o.clone() for o in t.over if o.race != race]
+    answer
+}
+
+priv fn end(mut jobs: Vec<Job>, left: Option<Stage>) {
+    match left {
+        .None => jobs.retain { j => !(j.stage is .Running) }
+        .Some(stage) => for j in mut jobs { if j.stage is .Running { j.stage = stage.clone() } }
+    }
+}

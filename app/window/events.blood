@@ -1,0 +1,246 @@
+/// How everything that happens reaches the one loop on the main thread: AppKit calls back into C functions, which hold no
+/// state, so they put an event of ours into the application's own queue.
+namespace window
+
+/// What the window tells the app.
+pub enum Event {
+    /// Vein was opened again: its icon was clicked.
+    Reopened
+    /// [[bring]] was called.
+    Brought
+    /// Files were dropped on the window. Those that are `passing` will not stay where they are.
+    Dropped { files: Vec<str>, passing: bool }
+    /// [[opened]] or [[show_at]] was called.
+    Opened { id: str }
+    /// [[notify]] was called, a setting changed, another recording is to be shown, or the person came back to the window.
+    Changed
+    /// `id` is the recording that is meant, where the command needs one.
+    Chosen { command: Command, id: str }
+    Renamed { id: str, title: str }
+    /// [[change]] was called.
+    Changes { by_person: bool }
+    /// The person looks for something in all recordings. Whoever has looked calls [[found]].
+    Sought { phrase: Phrase }
+}
+
+priv const REOPENED: i16 = 1
+priv const DROPPED: i16 = 2
+priv const CHANGED: i16 = 3
+priv const CHOSEN: i16 = 4
+priv const RENAMED: i16 = 5
+/// Another recording was selected.
+priv const SELECTED: i16 = 6
+priv const OPENED: i16 = 7
+/// The sound: the finger is on a place of the line, a place is wanted, or a paragraph is.
+priv const HELD: i16 = 8
+priv const SOUGHT: i16 = 9
+priv const LISTEN_TO: i16 = 10
+priv const BROUGHT: i16 = 11
+priv const TYPED: i16 = 12
+priv const FOUND: i16 = 13
+/// The window became light or dark, whoever did it.
+priv const TURNED: i16 = 14
+/// The stage was clicked, beside its buttons, or with [[LEAVE_COMMAND]] the person has begun something else.
+priv const ON_STAGE: i16 = 16
+/// In the disk image: the person wants Vein in Applications.
+priv const MOVE_IN: i16 = 15
+/// [[show_at]] was called.
+priv const POINTED: i16 = 20
+/// ⌘Z gives a recording a title that it had.
+priv const RETITLED: i16 = 21
+/// [[deleted]] was called.
+priv const DELETED: i16 = 22
+
+/// [[change]] was called.
+priv const GIVES_WAY: i16 = 23
+
+priv const MOUSE_DOWN: u64 = 1
+priv const KEY_DOWN: u64 = 10
+priv const APPLICATION_DEFINED: u64 = 15
+priv const ANY: u64 = 0xffff_ffff_ffff_ffff
+
+/// `data` and `detail` are numbers, or objects that the event owns until [[Window.next]] takes them.
+priv fn post(kind: i16, data: i64 = 0, detail: i64 = 0) needs { Sys } {
+    let e = Sys.make_event(Sys.event_class(), APPLICATION_DEFINED, Point {}, 0, 0.0, 0, .None, kind, data, detail)
+    Sys.post_event(app(), e, false)
+}
+
+/// Posts a [[CHOSEN]] or [[RENAMED]] event about the recording that a row shows, by its ID: the list can change before the event is taken.
+priv fn post_about(kind: i16, data: i64, row: Option<Obj>) needs { Sys } {
+    post(kind, data, if row is .Some(view) { Sys.retain(kept(view)[0]).raw.to_i64() } else { 0 })
+}
+
+/// Tells the loop, from any thread, that something changed.
+pub fn notify() needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    post(CHANGED)
+}
+
+/// Asks the loop, from any thread, to show the window.
+pub fn bring() needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    post(BROUGHT)
+}
+
+/// Ends Vein as the Dock does, from any thread. It keeps the place where the person reads.
+pub fn quit() needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    Sys.perform_there(app(), Sys.selector(END), app(), false)
+}
+
+/// Tells the loop, from any thread, which recording the person has just opened.
+pub fn opened(id: str) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    post(OPENED, Sys.retain(string(id)).raw.to_i64())
+}
+
+/// Waits up to so many seconds for the next thing the app must know, and lets AppKit handle everything else meanwhile.
+pub fn Window.next(mut w: Window, seconds: f64) -> Option<Event> needs { Sys, std.sys.Fs } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let end = Sys.time() + seconds
+    keep_still(false)
+    loop {
+        let pool = Sys.pool_push()
+        defer Pool.close(move pool)
+        let look = std.num.min(std.num.min(w.keep_up(), w.keep_place(false)), end - Sys.time())
+        let e = Sys.next_event(app(), ANY, Sys.from_now(Sys.date_class(), look), string("kCFRunLoopDefaultMode"), true) ?? { if Sys.time() >= end { return .None }; continue }
+        let kind = Sys.event_type(e)
+        if kind == APPLICATION_DEFINED {
+            if Window.ours(mut w, e) is .Some(event) { return .Some(event) }
+            continue
+        }
+        keep_still(kind == KEY_DOWN)
+        // Before anything else that this key does.
+        if kind == KEY_DOWN && w.close_settings(e) { continue }
+        if kind == KEY_DOWN && w.stage is .Some(_) && Sys.key(e) == ESCAPE { w.turn_away(); continue }
+        if kind == KEY_DOWN && Window.steer(mut w, e) { w.turn_away(); continue }
+        Sys.send_event(app(), e)
+        if kind == KEY_DOWN || kind == MOUSE_DOWN {
+            w.by_key = kind == KEY_DOWN
+            w.mark()
+        }
+    }
+}
+
+/// With `still` nothing moves until the next event.
+priv fn keep_still(still: bool) needs { Sys } { Sys.set_still(Sys.transaction_class(), still) }
+
+fn Window.ours(mut w: Window, e: Obj) -> Option<Event> needs { Sys, std.sys.Fs } {
+    let kind = Sys.event_subtype(e)
+    let id = ""
+    if kind == CHOSEN || kind == RENAMED || kind == RETITLED { if Sys.event_id(e) is .Some(object) {
+        id = Sys.utf8(object) ?? ""
+        Sys.release(object)
+    } }
+    keep_still(w.by_key && (kind == SELECTED || kind == CHOSEN || kind == TYPED || kind == FOUND))
+    // Whatever the person does in Vein, they are done with the stage.
+    if kind == SELECTED || kind == TYPED || kind == DROPPED || kind == CHOSEN && !Command.stays(Sys.event_number(e)) { w.turn_away() }
+    match kind {
+        REOPENED => .Some(.Reopened)
+        BROUGHT => .Some(.Brought)
+        CHANGED => { w.dress(); .Some(.Changed) }
+        GIVES_WAY => .Some(.Changes { by_person: Sys.event_number(e) == 1 })
+        SELECTED => if w.selected() == .Some(w.reader.shown.id.clone()) { .None } else { .Some(.Changed) }
+        TYPED => w.typed()
+        FOUND => {
+            let both = Sys.event_object(e)
+            defer Sys.release(both)
+            if Sys.event_detail(e) == w.find.turn { w.answered(Found { have: [Hit.of(items(hit)) for hit in items(Sys.item(both, 0))], lack: texts(Sys.item(both, 1)) }) } else { .None }
+        }
+        CHOSEN => match Sys.event_number(e) {
+            QUIT_COMMAND => { let _ = w.keep_place(true); .Some(.Chosen { command: .Quit, id }) }
+            SIDEBAR_COMMAND => { w.toggle(); .None }
+            PLAY_COMMAND => { w.play(); .None }
+            SPEED_COMMAND => { w.faster(); .None }
+            LIGHT_COMMAND => { w.turn_round(); .None }
+            LOOK_COMMAND => { w.look(); .None }
+            ENTER_COMMAND => { w.enter(); .None }
+            NEXT_COMMAND => { w.step(.Next); .None }
+            PREVIOUS_COMMAND => { w.step(.Previous); .None }
+            LEAVE_COMMAND => { w.leave(); .None }
+            CLOSE_COMMAND => { w.end_stage(); .None }
+            // Looking for something once more begins to edit the field anew.
+            STAY_COMMAND => { if Sys.editor(w.find.field) is .None { w.stay() }; .None }
+            MICROPHONES_COMMAND => { w.buttons.choose_microphone(w.foot.microphones); .None }
+            LANGUAGE_COMMAND => { w.choose_language(); .None }
+            INTRODUCE_COMMAND => { w.copy_introduction(); .None }
+            DAILY_COMMAND => { look_daily(!looks_daily()); .None }
+            PROMPT_COMMAND => { w.copy_prompt(); .None }
+            HERE_COMMAND => { w.come_back(); .None }
+            TIMES_COMMAND => { w.copy_selected(true); .None }
+            WORDS_COMMAND => { w.copy_selected(false); .None }
+            WORD_COMMAND => { w.play_here(); .None }
+            // A button on the page names no row. What one reads there is meant, also while a search leaves out its row.
+            number => {
+                // The line over a first transcript has done its work.
+                if Command.of(number) is .Speed && !w.reader.shown.took.is_empty() { met_speed() }
+                let of_page = Command.of(number) is .Copy | .Transcribe | .StopTranscribing
+                .Some(.Chosen { command: Command.of(number), id: if of_page && id.is_empty() { w.selected() ?? "" } else { id } })
+            }
+        }
+        HELD => { w.hold(Sys.event_number(e).to_f64() / 1000.0); .None }
+        TURNED => { w.arrange(); .None }
+        ON_STAGE => { if Sys.event_number(e) == LEAVE_COMMAND || !w.click_show() { w.turn_away() }; .None }
+        SOUGHT => { w.go(Sys.event_number(e).to_f64() / 1000.0); .None }
+        LISTEN_TO => { w.listen(Sys.event_number(e).to_u64()); .None }
+        RENAMED | RETITLED => {
+            let title = Sys.event_object(e)
+            defer Sys.release(title)
+            let title = Sys.utf8(title) ?? ""
+            if w.list.find(id) is .Some(i) {
+                let had = w.list.lines[i].row.title.clone()
+                if kind == RENAMED && !title.trim().is_empty() && title != had { w.retitled(id, had, title) }
+                // The row shows what was typed, until it gets the title that its recording then has.
+                w.list.lines[i].row.title = ""
+            }
+            .Some(.Renamed { id, title })
+        }
+        DROPPED => {
+            let files = Sys.event_object(e)
+            defer Sys.release(files)
+            .Some(.Dropped { files: texts(files), passing: Sys.event_detail(e) == PASSING })
+        }
+        POINTED => {
+            let id = Sys.event_object(e)
+            defer Sys.release(id)
+            w.leave()
+            w.end_stage()
+            let (id, at) = (Sys.utf8(id) ?? "", Sys.event_detail(e))
+            w.wanted = .Some((id.clone(), if at < 0 { .None } else { .Some(at.to_u64()) }))
+            .Some(.Opened { id })
+        }
+        DELETED => {
+            let id = Sys.event_object(e)
+            defer Sys.release(id)
+            can_undo(w.frame, PUT_BACK, id, WORDS.delete)
+            .None
+        }
+        OPENED => {
+            let id = Sys.event_object(e)
+            defer Sys.release(id)
+            .Some(.Opened { id: Sys.utf8(id) ?? "" })
+        }
+        _ => .None
+    }
+}
+
+/// Empty for a promised file that will not come.
+priv fn place_of(url: Obj) -> str needs { Sys } { if Sys.path(url) is .Some(path) { Sys.utf8(path) ?? "" } else { "" } }
+
+/// Lets the person choose recordings.
+pub fn choose_files() -> Vec<str> needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let panel = Sys.open_panel(Sys.open_panel_class())
+    Sys.allow_several(panel, true)
+    Sys.allow_types(panel, array([Sys.file_type(Sys.type_class(), string(SOUND_OR_VIDEO))]))
+    if Sys.run(panel) == OK { [place_of(url) for url in items(Sys.urls(panel))] } else { [] }
+}
+priv const OK: i64 = 1
+/// What Vein can transcribe, as macOS names it.
+priv const SOUND_OR_VIDEO: str = "public.audiovisual-content"

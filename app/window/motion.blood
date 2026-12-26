@@ -1,0 +1,155 @@
+/// The one way in which things move. A number of a layer gets its new value at once, and the way there from the old one runs out on
+/// top of it as a spring. Springs add up, so what is turned round goes on from where it is, with the speed it has, and nothing waits
+/// for a movement to end. macOS's window server draws them, also while the app is busy.
+///
+/// Nothing moves that a key brought about, nor what the window begins with: `disableActions` says so.
+namespace window
+
+/// The layer that macOS draws a view with.
+priv fn layer(view: Obj) -> Obj needs { Sys } {
+    Sys.set_wants_layer(view, true)
+    Sys.layer(view)
+}
+
+priv fn turn(layer: Obj, name: str, to: f64, feel: Feel, after: f64 = 0.0) needs { Sys } {
+    let from = Sys.real(Sys.number_of(layer, string(name)))
+    Sys.set_number(layer, number(to), string(name))
+    run_out(layer, name, from - to, feel, after)
+}
+
+/// Adds `by` to a number of a layer, and lets it run out.
+priv fn run_out(layer: Obj, name: str, by: f64, feel: Feel, after: f64 = 0.0) needs { Sys } {
+    if by == 0.0 || feel.seconds == 0.0 || Sys.is_still(Sys.transaction_class()) { return }
+    let calm = calm()
+    if calm && name != OPACITY { return }
+    let how = if calm { ANSWER } else { feel }
+    let spring = Sys.autorelease(Sys.init_spring(Sys.alloc(Sys.spring_class()), how.seconds, how.bounce))
+    Sys.set_key_path(spring, string(name))
+    Sys.set_additive(spring, true)
+    Sys.set_from(spring, number(by))
+    Sys.set_to(spring, number(0.0))
+    Sys.set_duration(spring, how.seconds * REST)
+    if after > 0.0 && !calm {
+        Sys.set_begin(spring, Sys.time_of(layer, Sys.time(), .None) + after)
+        Sys.set_fill_mode(spring, string("backwards"))
+    }
+    Sys.add_animation(layer, spring, .None)
+}
+/// A spring needs so many times as long as it seems to, until not even letters show that it ends.
+priv const REST: f64 = 2.2
+priv const OPACITY: str = "opacity"
+priv const ASIDE: str = "transform.translation.x"
+
+/// Whether the person has asked macOS for less motion. Then things fade instead, for as long as an answer takes.
+priv fn calm() -> bool needs { Sys } { Sys.reduces_motion(Sys.workspace(Sys.workspace_class())) }
+
+/// Makes a view so many times as large, around its middle. AppKit's layers turn around their corner.
+priv fn swell(view: Obj, to: f64, feel: Feel) needs { Sys } {
+    let layer = layer(view)
+    let size = Sys.bounds(layer).size
+    turn(layer, "transform.scale.x", to, feel)
+    turn(layer, "transform.scale.y", to, feel)
+    turn(layer, ASIDE, size.w * (1.0 - to) / 2.0, feel)
+    turn(layer, "transform.translation.y", size.h * (1.0 - to) / 2.0, feel)
+}
+
+/// Makes a view more or less opaque.
+priv fn fade(view: Obj, to: f64, feel: Feel, after: f64 = 0.0) needs { Sys } {
+    let from = Sys.alpha(view)
+    Sys.set_alpha(view, to)
+    run_out(layer(view), OPACITY, from - to, feel, after)
+}
+
+/// Moves a view to another place. One that cannot be seen is simply there.
+priv fn slide(view: Obj, to: Rect, feel: Feel, resizing: u64, after: f64 = 0.0) needs { Sys } {
+    let layer = layer(view)
+    let (at, size) = (Sys.position(layer), Sys.bounds(layer).size)
+    place(view, to, resizing)
+    if Sys.is_hidden(view) { return }
+    let (now, room) = (Sys.position(layer), Sys.bounds(layer).size)
+    if at.x == now.x && at.y == now.y && size.w == room.w && size.h == room.h { return }
+    if calm() { return run_out(layer, OPACITY, -1.0, feel) }
+    run_out(layer, "position.x", at.x - now.x, feel, after)
+    run_out(layer, "position.y", at.y - now.y, feel, after)
+    run_out(layer, "bounds.size.width", size.w - room.w, feel, after)
+    run_out(layer, "bounds.size.height", size.h - room.h, feel, after)
+}
+
+/// Makes a view one that has yet to appear.
+priv fn unseen(view: Obj) needs { Sys } {
+    Sys.set_alpha(view, 0.0)
+    Sys.set_hidden(view, true)
+}
+
+/// Whether a person sees the view, or it at least comes. One that goes is hidden only later, or never while it has the keyboard.
+priv fn is_seen(view: Obj) -> bool needs { Sys } {
+    let part: Option<Obj> = .Some(view)
+    while part is .Some(v) {
+        if Sys.is_hidden(v) || Sys.alpha(v) == 0.0 { return false }
+        part = Sys.superview(v)
+    }
+    true
+}
+
+/// Lets a view appear or go. It comes from `way` points below its place, and what is gone is neither clicked nor read aloud.
+priv fn haze(view: Obj, there: bool, after: f64 = 0.0, way: f64 = WAY) needs { Sys } {
+    if there == (Sys.alpha(view) > 0.0) { return }
+    let layer = layer(view)
+    let feel = if there { APPEAR } else { LEAVE }
+    // With less motion, what goes stays sharp and in its place.
+    let only_fades = !there && calm()
+    let blurred = !only_fades && blur(layer)
+    let down = if only_fades { 0.0 } else if Sys.is_flipped(Sys.superview(view) ?? view) { way } else { -way }
+    if there && Sys.is_hidden(view) {
+        Sys.set_hidden(view, false)
+        Sys.set_number(layer, number(down), string("transform.translation.y"))
+        if blurred { Sys.set_number(layer, number(BLUR), string(RADIUS)) }
+    }
+    fade(view, if there { 1.0 } else { 0.0 }, feel, after)
+    turn(layer, "transform.translation.y", if there { 0.0 } else { down }, feel, after)
+    if blurred { turn(layer, RADIUS, if there { 0.0 } else { BLUR }, feel, after) }
+    later(view, feel, after)
+}
+
+/// Makes a layer one that can be blurred. macOS does that in the window server too, but only with a filter that Apple keeps to itself.
+/// Where it is missing, things only fade.
+priv fn blur(layer: Obj) -> bool needs { Sys } {
+    if Sys.filters(layer) is .Some(_) { return true }
+    let .Some(c) = Sys.class_named(c"CAFilter") else { return false }
+    let filter = Sys.filter(c, string("gaussianBlur"))
+    Sys.set_value(filter, string("gaussianBlur"), string("name"))
+    Sys.set_value(filter, number(0.0), string("inputRadius"))
+    Sys.set_filters(layer, .Some(array([filter])))
+    true
+}
+priv const RADIUS: str = "filters.gaussianBlur.inputRadius"
+
+/// A view with a place appears there or moves there, and one without goes.
+priv fn stand(view: Obj, at: Option<Rect>, resizing: u64, after: f64 = 0.0) needs { Sys } {
+    if at is .Some(to) { slide(view, to, MOVE, resizing) }
+    haze(view, at is .Some(_), after)
+}
+
+/// Lets a view turn into what it looks like from now on.
+priv fn dissolve(view: Obj) needs { Sys } {
+    let change = Sys.autorelease(Sys.new(Sys.dissolve_class()))
+    Sys.set_duration(change, ANSWER.seconds)
+    Sys.add_animation(layer(view), change, .None)
+}
+
+/// Looks after a view when its movement has ended.
+priv fn later(view: Obj, feel: Feel, after: f64 = 0.0) needs { Sys } {
+    Sys.perform(Sys.delegate(app()), Sys.selector(SETTLED), view, after + feel.seconds * REST + 0.1)
+}
+priv const SETTLED: std.ffi.CStr = c"veinSettled:"
+
+/// What cannot be seen any more is hidden, and what is sharp needs no filter.
+@c_fn("vein_settled")
+fn settled(_this: Obj, _method: Selector, view: Obj) {
+    provide { Sys } {
+        let aside = Sys.real(Sys.number_of(layer(view), string(ASIDE)))
+        // A line that has yet to fill has no width either, but is where it belongs.
+        if Sys.alpha(view) == 0.0 || aside < 0.0 && aside + Sys.frame(view).size.w <= 0.0 { Sys.set_hidden(view, true) }
+        else if Sys.running(layer(view)) is .None { Sys.set_filters(layer(view), .None) }
+    }
+}

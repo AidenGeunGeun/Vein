@@ -1,0 +1,214 @@
+/// The command line.
+namespace vein
+
+/// Speech to text with Cohere Transcribe 2 on this Mac.
+@derive(cli.Command)
+@cli.Command(name: "vein")
+priv enum Command {
+    /// Print the text of sound files. Without any, stay loaded and read lines of LANGUAGE<tab>MODE<tab>FILE.
+    Transcribe {
+        @cli.Command(positional: true, value_name: "FILE", help: "Sound files, in any format macOS plays")
+        files: Vec<str>
+        @cli.Command(require: "files", help: "Language spoken, such as ko or en, instead of letting the model hear which")
+        language: Option<str>
+        @cli.Command(default: "clean", help: "Keep every word, or drop fillers and false starts")
+        mode: model.Mode
+        @cli.Command(value_name: "FOLDER", help: "Model to use instead of the installed one")
+        model: Option<str>
+        @cli.Command(default: "0", help: "Layers of the encoder that the Neural Engine runs on average, 9 to 45 of 48, or 0 for the GPU alone")
+        layers: u64
+        @cli.Command(default: "simdgroups", help: "Kernel for the encoder on the GPU: simdgroups for M1 to M4, tensor32 or tensor64 for M5 and later")
+        multiply: encoder.Multiply
+        @cli.Command(value_name: "FOLDER", help: "Encoder for the Neural Engine instead of the installed one")
+        neural: Option<str>
+        @cli.Command(help: "Print a line of JSON per file: times from sound in memory to text, and the text")
+        timing: bool
+    }
+    /// Find the fastest number of layers for the Neural Engine on this Mac. Prints a line of JSON: the seconds of sound that are
+    /// transcribed in a second by the GPU alone and by both units, null where the text was wrong.
+    Tune {
+        @cli.Command(value_name: "FOLDER", help: "Model to use instead of the installed one")
+        model: Option<str>
+        @cli.Command(value_name: "FOLDER", help: "Encoder for the Neural Engine instead of the installed one")
+        neural: Option<str>
+    }
+}
+
+/// Where the app keeps the model and the encoder for the Neural Engine.
+priv fn installed(what: str) -> str needs { std.sys.Env } {
+    std.path.join(std.sys.Env.var("HOME") ?? "", "Library/Application Support/Vein/$what")
+}
+
+/// The app keeps only the form of the encoder that is for this chip.
+priv fn installed_encoder() -> str needs { std.sys.Env, std.sys.Fs } {
+    let fp16 = installed("encoder-fp16")
+    if std.sys.Fs.exists(fp16) ?? false { fp16 } else { installed("encoder") }
+}
+
+/// The kernels, compiled beside the program.
+priv fn metallib() -> str needs { std.os.Libc } fails { std.os.Errno } {
+    std.path.join(std.path.parent(std.os.self_path()?) ?? ".", "vein.metallib")
+}
+
+/// The encoder as far as this Mac runs it, up to `layers` layers.
+priv fn open_encoder(gpu: metal.Gpu, folder: str, layers: u64) -> neural.Encoder
+    needs { neural.Sys, metal.Sys, std.sys.Fs, std.sys.Stdio, std.Unsafe } fails { neural.Error, metal.Error }
+{
+    let encoder = neural.Encoder.open(gpu, folder, layers, { _ => {} })?
+    if encoder.refused is .Some(why) { std.sys.Stdio.eprintln("warning: $why") }
+    encoder
+}
+
+@derive(std.Json)
+priv struct Timing {
+    file: str
+    seconds: f64
+    neural_layers: u64
+    language: str
+    mode: str
+    tokens: u64
+    cut: Vec<u64>
+    /// Of each part, see [[vein.Said]].
+    sure: Vec<f32>
+    wall_ms: f64
+    /// These two add up work that overlaps, see [[schedule.Trace.encoder_ms]].
+    encoder_ms: f64
+    decoder_ms: f64
+    text: str
+    words: Vec<Spoken>
+}
+
+/// A word, and from which second to which it is said.
+@derive(std.Json) priv struct Spoken { text: str, start: f64, end: f64 }
+
+/// A file to transcribe.
+priv struct Request { file: str, language: str, mode: model.Mode }
+
+priv fn Request.parse(line: str) -> Request fails { BadLine } {
+    let parts = line.split("\t")
+    if parts.len() != 3 { fail BadLine { line: line.clone() } }
+    let mode: model.Mode = cli.Value.read([parts[1].clone()]) catch { _ => fail BadLine { line: line.clone() } }
+    Request { language: parts[0].clone(), mode, file: parts[2].clone() }
+}
+
+priv struct BadLine { line: str }
+
+priv fn transcribe(files: [str], language: Option<str>, mode: model.Mode, folder: str, layers: u64, multiply: encoder.Multiply, neural: str, timing: bool)
+    needs { neural.Sys, metal.Sys, audio.Sys, std.sys.Host, std.os.Libc, std.Unsafe, std.tasks.Tasks }
+    fails { neural.Error, metal.Error, model.Error, audio.Error, std.os.Errno, std.sys.IoError, BadLine, std.Malformed, std.io.TooLong }
+{
+    let pool = metal.Pool.open()
+    defer metal.Pool.close(move pool)
+    let gpu = metal.Gpu.open(metallib()?)?
+    let m = model.Model.open(folder)?
+    defer model.Model.close(move m)?
+    let engine = Engine.load(gpu, m, folder, multiply)?
+    defer Engine.close(move engine)
+    let settings = schedule.Settings { layers, multiply, ..chips.Chip.this().start() }
+    let encoder: Option<neural.Encoder> = .None
+    if layers > 0 {
+        let opened = open_encoder(gpu, neural, layers)?
+        if opened.layers() < layers { fail neural.Error { what: "only ${opened.layers()} layers of $neural run on the Neural Engine, not $layers" } }
+        encoder = .Some(opened)
+    }
+    if !files.is_empty() {
+        let spoken = language ?? "auto"
+        for file in files { answer(mut engine, m, Request { file: file.clone(), language: spoken.clone(), mode }, settings, encoder, timing)? }
+        return
+    }
+    let used = std.sync.Channel.new<()>(1)
+    defer std.sync.Channel.release(move used)
+    let memory = engine.memory
+    scope {
+        let ready = fork { keep_ready(memory, used) }
+        defer std.tasks.Task.join_ok(move ready)
+        answer_lines(mut engine, m, settings, encoder, timing, used)?
+    }
+}
+
+/// Answers requests from standard input until it ends, and says on `used` when the engine was last at work.
+priv fn answer_lines(mut engine: Engine, m: model.Model, settings: schedule.Settings, encoder: Option<neural.Encoder>, timing: bool, used: std.sync.Channel<()>)
+    needs { neural.Sys, metal.Sys, audio.Sys, std.sys.Host, std.Unsafe, std.tasks.Tasks }
+    fails { neural.Error, metal.Error, model.Error, audio.Error, std.sys.IoError, BadLine, std.Malformed, std.io.TooLong }
+{
+    defer std.sync.Channel.close(used)
+    let lines = std.io.StdinLineReader.new(std.io.Options {})
+    let _ = used.try_send(())
+    while lines.next_line()? is .Some(line) {
+        answer(mut engine, m, Request.parse(line)?, settings, encoder, timing)?
+        let _ = used.try_send(())
+    }
+}
+
+/// Prints the text of one file, and a warning if the decoder had no room for all of it.
+priv fn answer(mut engine: Engine, m: model.Model, r: Request, settings: schedule.Settings, encoder: Option<neural.Encoder>, timing: bool)
+    needs { neural.Sys, metal.Sys, audio.Sys, std.sys.Host, std.Unsafe, std.tasks.Tasks }
+    fails { neural.Error, metal.Error, model.Error, audio.Error, std.sys.IoError }
+{
+    let prompt = m.prompt(r.language, r.mode)?
+    let samples = audio.read(r.file)?
+    let start = std.perf.now_ns()
+    // Nobody else holds the progress, so nobody stops it.
+    let heard = engine.hear(settings, encoder, samples, audio.split(samples), prompt, schedule.Progress.new()) catch { Stopped {} => return, _ => ? }
+    let texts: Vec<str> = [said.text() for said in heard.said]
+    let text = decoder.join(texts, r.language)
+    let cut: Vec<u64> = [i for i in 0..heard.said.len() if heard.said[i].cut]
+    let wall_ms = (std.perf.now_ns() - start).to_f64() / 1e6
+    let words: Vec<Spoken> = []
+    for said in heard.said { for w in said.words { words.push(Spoken { text: w.text.clone(), start: in_seconds(w.start), end: in_seconds(w.end) }) } }
+    let line = if timing {
+        std.json.encode(Timing {
+            file: r.file.clone(), seconds: in_seconds(samples.len())
+            neural_layers: settings.layers
+            language: r.language.clone(), mode: match r.mode { .Verbatim => "verbatim", .Clean => "clean" }
+            tokens: heard.tokens, cut: cut.clone(), sure: [said.sure for said in heard.said], wall_ms, encoder_ms: heard.trace.encoder_ms(), decoder_ms: heard.trace.decoder_ms(), text
+            words
+        })
+    } else { text }
+    std.sys.Stdio.write_out("$line\n")?
+    for part in cut {
+        std.sys.Stdio.eprintln("${r.file}: the text of part ${part + 1} of ${heard.said.len()} was cut, because the decoder had no room left")
+    }
+}
+
+priv fn in_seconds(samples: u64) -> f64 { samples.to_f64() / audio.RATE.to_f64() }
+
+priv fn tune(folder: str, encoder: str)
+    needs { neural.Sys, metal.Sys, audio.Sys, std.sys.Host, std.os.Libc, std.Unsafe, std.tasks.Tasks }
+    fails { Stopped, neural.Error, metal.Error, model.Error, audio.Error, std.os.Errno, std.sys.IoError }
+{
+    let pool = metal.Pool.open()
+    defer metal.Pool.close(move pool)
+    let gpu = metal.Gpu.open(metallib()?)?
+    let m = model.Model.open(folder)?
+    defer model.Model.close(move m)?
+    let clip = Clip.open(m, folder)?
+    let opened: Option<neural.Encoder> = if neural.allowed(gpu) { .Some(open_encoder(gpu, encoder, neural.LAYERS)?) } else { .None }
+    // Nobody else holds the progress, so nobody stops it.
+    let chip = chips.Chip.this()
+    let progress = schedule.Progress.new()
+    let alone = Alone.find(gpu, m, folder, chip.multiplies(), chip.start(), clip, progress, { _ => {} })?
+    std.sys.Stdio.write_out("${std.json.encode(Tuning.find(gpu, m, folder, alone, chip.start(), opened, clip, progress, { _ => {} })?)}\n")?
+}
+
+pub fn main() -> u8 {
+    provide { neural.Sys, metal.Sys, audio.Sys, std.sys.Host, std.os.Libc, std.Unsafe, std.tasks.PoolTasks } {
+        try {
+            match cli.parse<Command>(std.os.args())? {
+                .Transcribe { files, language, mode, model, layers, multiply, neural, timing } => {
+                    transcribe(files, language, mode, model ?? installed("model"), layers, multiply, neural ?? installed_encoder(), timing)?
+                }
+                .Tune { model, neural } => tune(model ?? installed("model"), neural ?? installed_encoder())?
+            }
+            0
+        } catch {
+            neural.Error { what } | metal.Error { what } | model.Error { what } | audio.Error { what } => { std.sys.Stdio.eprintln(what); 1 }
+            std.os.Errno { code } => { std.sys.Stdio.eprintln("system error $code"); 1 }
+            std.sys.IoError { .. } => 1
+            std.Malformed { .. } | std.io.TooLong { .. } => { std.sys.Stdio.eprintln("standard input is not lines of text"); 1 }
+            Stopped { .. } => 1
+            BadLine { line } => { std.sys.Stdio.eprintln("not LANGUAGE<tab>MODE<tab>FILE: $line"); 1 }
+            usage => cli.report(usage)
+        }
+    }
+}

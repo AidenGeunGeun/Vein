@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- The times in the README. ./take.sh makes the pictures. -->
+<style>
+@font-face { font-family: OpenMono; src: url(https://cdn.jsdelivr.net/gh/anomalyco/openmono@v1.002/fonts/OpenMonoKinky/woff2/OpenMonoKinky-Regular.woff2) }
+* { margin: 0 }
+body { width: 1200px; font: 24px/56px OpenMono; color: #9a9a9a; --bar: #5a5a5a; --rest: #2f2f2f; --vein: #ff4258; -webkit-font-smoothing: antialiased }
+body.light { color: #666; --bar: #a0a0a0; --rest: #dcdcdc; --vein: #dc1f3a }
+div { display: grid; grid-template-columns: 290px 1fr 110px; align-items: center; padding-left: 2px }
+i { height: 16px; background: linear-gradient(var(--bar) 0 0) 0 / calc(100% * var(--s) / 46.5) no-repeat, repeating-linear-gradient(135deg, var(--rest) 0 1.5px, transparent 1.5px 8px) }
+b { font-weight: 400; text-align: right }
+.vein { color: var(--vein); --bar: #dc1f3a }
+</style>
+<div class="vein">Vein<i style="--s: 10.3"></i><b>10.3 s</b></div>
+<div>transcribe2kr.cpp<i style="--s: 26"></i><b>26.0 s</b></div>
+<div>cohere-metal<i style="--s: 46.5"></i><b>46.5 s</b></div>
+<script>document.body.className = location.hash.slice(1)</script>

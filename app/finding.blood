@@ -1,0 +1,101 @@
+/// Finds words in the titles and texts of all recordings. Nothing is prepared for it: reading and searching 300 hours of text takes
+/// less time than typing a letter (docs/evidence.md).
+namespace app
+
+/// The time of a paragraph in which the words stand, and a little of the text around them.
+@derive(std.Json) pub struct Place { pub at: str, pub text: str }
+
+/// Bytes of text on each side of the words.
+priv const ROUND: u64 = 60
+
+/// Those of the recordings that have the phrase, each with its places.
+priv fn having(all: [Recording], phrase: window.Phrase) -> Vec<Recording> needs { window.Sys, std.sys.Fs } {
+    let found: Vec<Recording> = []
+    for r in all {
+        let places = if r.path.is_empty() { [] } else { places(written(r.path) ?? continue, phrase) }
+        if !places.is_empty() || phrase.stands_in(window.composed(r.title)) { found.push(Recording { places, ..r.clone() }) }
+    }
+    found
+}
+
+/// The places in what was said. The header and the times between are not part of it.
+fn places(text: str, phrase: window.Phrase) -> Vec<Place> {
+    let found: Vec<Place> = []
+    if !phrase.stands_in(text) { return found }
+    for p in spoken(text) {
+        for (from, to) in phrase.places(p.text) {
+            let (before, after) = around(p.text, from, to, ROUND)
+            found.push(Place { at: p.at.text(), text: "$before${p.text[from..to]}$after" })
+        }
+    }
+    found
+}
+
+/// The first place in what was said, for a row of the list.
+priv fn first_place(text: str, phrase: window.Phrase) -> Option<window.Glimpse> {
+    if !phrase.stands_in(text) { return .None }
+    for p in spoken(text) {
+        for (from, to) in phrase.places(p.text) {
+            let (before, after) = around(p.text, from, to, SHORT)
+            return .Some(window.Glimpse { at: p.at.seconds, before, words: p.text[from..to].clone(), after })
+        }
+    }
+    .None
+}
+/// Bytes before the words that leave them room in a row. After them the row cuts off what is too long.
+priv const SHORT: u64 = 12
+
+/// What stands before a place and after it, in whole words where the language has spaces, with dots where more was said. Before it are so many
+/// bytes at most.
+fn around(text: str, from: u64, to: u64, most: u64) -> (str, str) {
+    let (start, end) = (0u64, text.len())
+    if from > most {
+        start = text.floor_char_boundary(from - most)
+        let space = text.find_from(" ", start) ?? from
+        if space < from { start = space + 1 }
+    }
+    if end - to > ROUND {
+        end = text.floor_char_boundary(to + ROUND)
+        let space = text[0..end].rfind(" ") ?? 0
+        if space >= to { end = space }
+    }
+    ("${if start > 0 { "…" } else { "" }}${text[start..from]}", "${text[to..end]}${if end < text.len() { "…" } else { "" }}")
+}
+
+/// How many places of one recording an answer shows.
+priv const SHOWN: u64 = 5
+
+/// The answer to the command. What to run next reads the newest transcript that has the words, at the first place.
+fn search(progress: schedule.Progress, words: str, limit: u64) -> Answer
+    needs { Desk, Readiness, record.Recorder, window.Sys, Machine } fails { std.sys.IoError, Problem }
+{
+    let phrase = window.Phrase.of(words) ?? fail bad_usage("search", "There is nothing to look for")
+    let all = having(recordings(progress)?, phrase)
+    let items: Vec<Recording> = []
+    for r in all[0..std.num.min(limit, all.len())] {
+        let shown = std.num.min(SHOWN, r.places.len())
+        let more = if r.places.len() > shown { " ${r.places.len() - shown} more places follow in this recording." } else { "" }
+        items.push(Recording { places: r.places.slice(0, shown), note: "${r.note}$more".trim(), ..r.short() })
+    }
+    let next = ""
+    if all.find_index({ r => !r.path.is_empty() }) is .Some(i) { next = "vein transcript ${all[i].id}${if all[i].places.is_empty() { "" } else { " --from ${all[i].places[0].at}" }}" }
+    .Text { text: lines(Listing { total: all.len(), next }, items) }
+}
+
+/// Finds what the person types, on a task of its own so that typing goes on. Only what was typed last counts.
+fn seek(progress: schedule.Progress, phrases: std.sync.Channel<window.Phrase>) needs { Desk, Readiness, record.Recorder, window.Sys, Machine } {
+    while true {
+        let phrase = phrases.recv() ?? return
+        while phrases.try_recv() is .Ok(later) { phrase = later }
+        let all = recordings(progress) ?? []
+        let have: Vec<window.Hit> = []
+        let lack: Vec<str> = []
+        for r in all {
+            let place: Option<window.Glimpse> = if r.path.is_empty() { .None } else { first_place(written(r.path) ?? continue, phrase) }
+            if place is .Some(_) || phrase.stands_in(window.composed(r.title)) { have.push(window.Hit { id: r.id.clone(), place }) }
+            // One that is still on its way has no text to look in yet.
+            else if !r.path.is_empty() { lack.push(r.id.clone()) }
+        }
+        window.found(phrase, have, lack)
+    }
+}

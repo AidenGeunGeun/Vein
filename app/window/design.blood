@@ -1,0 +1,221 @@
+/// How everything in the window looks and moves. The sizes, the fonts and the ways to move are here, the seven colours in
+/// Assets.xcassets, and nothing else has numbers of its own.
+namespace window
+
+/// The window at first, and as small as it gets.
+priv const ROOM: Size = Size { w: 1080.0, h: 700.0 }
+priv const LEAST_ROOM: Size = Size { w: 720.0, h: 460.0 }
+
+/// The height of the title bar, whose buttons stand in its middle.
+priv const TOP: f64 = 52.0
+priv const SIDEBAR: f64 = 264.0
+/// From the sidebar's edge to a row, and from there to its words.
+priv const EDGE: f64 = 12.0
+priv const INSET: f64 = 24.0
+/// Where the first button after the window's own three stands.
+priv const LIGHTS: f64 = 88.0
+priv const ROW: f64 = 36.0
+/// One that also says what a search has found there.
+priv const TALL: f64 = 54.0
+priv const FOOT: f64 = 72.0
+/// A button, and the symbol in it.
+priv const ICON: f64 = 28.0
+priv const SYMBOL: f64 = 15.0
+/// The room around the symbol, by which a button stands out from the line that its symbol keeps to.
+priv const AROUND: f64 = 6.0
+/// The two buttons of the empty window: how large, how far apart, how far above its middle, and how far above the line.
+priv const LARGE: f64 = 64.0
+priv const LARGE_SYMBOL: f64 = 26.0
+/// How large they are below what is on the stage.
+priv const ON_STAGE_LARGE: f64 = 48.0
+priv const APART: f64 = 56.0
+priv const HIGHER: f64 = 18.0
+priv const LINE_BELOW: f64 = 76.0
+/// How far above the foot and below the title bar the text begins to fade.
+priv const SOFT: f64 = 36.0
+priv const HAIRLINE: f64 = 1.0
+priv const THICK: f64 = 1.5
+priv const THICKER: f64 = 2.0
+priv const CORNERS: f64 = 8.0
+
+/// The widest the text gets, and the column with its times.
+priv const COLUMN: f64 = 568.0
+priv const TIMES: f64 = 72.0
+
+priv const TITLE: f64 = 26.0
+priv const TEXT: f64 = 16.0
+priv const TEXT_LINE: f64 = 28.0
+priv const PARAGRAPH_GAP: f64 = 20.0
+priv const SMALL: f64 = 13.0
+
+priv const PAPER: str = "paper"
+priv const INK: str = "ink"
+priv const QUIET: str = "quiet"
+priv const LINE: str = "line"
+priv const FILL: str = "fill"
+/// Only for what is alive: the record button, the line that moves, and progress.
+priv const RED: str = "red"
+/// Over the blur of what lies behind the window, so that small letters stay readable on it.
+priv const HAZE: str = "haze"
+/// Not of ours: nothing, and what only darkens or cuts.
+priv const CLEAR: str = "clear"
+priv const BLACK: str = "black"
+
+/// A way to move, as Apple describes springs: how long it seems to take, and how far it swings beyond its end, from 0 to 1.
+@derive(Copy) priv struct Feel { seconds: f64, bounce: f64 = 0.0 }
+
+/// A press going down, and the selection sliding under a click.
+priv const ANSWER: Feel = Feel { seconds: 0.15 }
+/// A button let go.
+priv const CLICK: Feel = Feel { seconds: 0.2 }
+/// Whatever has a place and gets another.
+priv const MOVE: Feel = Feel { seconds: 0.3, bounce: 0.08 }
+/// Rare moments, such as the red flowing on.
+priv const INTRODUCE: Feel = Feel { seconds: 0.5 }
+/// The rarest: the line is drawn for the first time.
+priv const DRAW: Feel = Feel { seconds: 1.5 }
+/// What appears condenses out of a haze, and what goes returns into it, faster than it came.
+priv const APPEAR: Feel = Feel { seconds: 0.3 }
+priv const LEAVE: Feel = Feel { seconds: 0.12 }
+/// How blurred the haze is, and how far away.
+priv const BLUR: f64 = 10.0
+priv const WAY: f64 = 8.0
+/// The parts of a text follow each other so many seconds apart, up to this many. The rest comes with the last.
+priv const STEP: f64 = 0.025
+priv const PARTS: u64 = 8
+priv const AT_ONCE: Feel = Feel { seconds: 0.0 }
+
+priv fn color(name: str) -> Obj needs { Sys } {
+    let c = Sys.color_class()
+    if name == CLEAR { Sys.clear(c) } else if name == BLACK { Sys.black(c) } else { Sys.color(c, string(name)) }
+}
+
+/// Whether the app or a view is light now, and not dark.
+priv fn is_light(o: Obj) -> bool needs { Sys } { Sys.same_string(Sys.closest(Sys.appearance_of(o), array([string(LIGHT), string(DARK)])), string(LIGHT)) }
+priv fn appearance(light: bool) -> Obj needs { Sys } { Sys.appearance(Sys.appearance_class(), string(if light { LIGHT } else { DARK })) }
+priv const LIGHT: str = "NSAppearanceNameAqua"
+priv const DARK: str = "NSAppearanceNameDarkAqua"
+
+/// Pretendard, with all figures of one width.
+priv fn font(weight: str, size: f64) -> Obj needs { Sys } {
+    let plain = Sys.font(Sys.font_class(), string("PretendardVariable-$weight"), size) ?? return Sys.system_font(Sys.font_class(), size)
+    let figures = pairs([(string("CTFeatureTypeIdentifier"), number(6.0)), (string("CTFeatureSelectorIdentifier"), number(0.0))])
+    let same_width = Sys.with_attributes(Sys.descriptor(plain), pairs([(string("NSCTFontFeatureSettingsAttribute"), array([figures]))]))
+    Sys.font_like(Sys.font_class(), same_width, size) ?? plain
+}
+
+/// A plain area of one colour.
+priv fn plate(name: str, move at: Rect, resizing: u64) -> Obj needs { Sys } { area(name, at, resizing, plate_class()) }
+
+/// One that lies over other things. The mouse does not feel it, nor what is in it.
+priv fn veil(name: str, move at: Rect, resizing: u64) -> Obj needs { Sys } {
+    area(name, at, resizing, class_of(c"VeinVeil", plate_class(), [(c"hitTest:", Sys.nobody_code().raw(), c"@@:{CGPoint=dd}")]))
+}
+
+priv fn plate_class() -> Class needs { Sys } {
+    class_of(c"VeinPlate", Sys.view_class(), [
+        (c"wantsUpdateLayer", Sys.yes_code().raw(), c"B@:")
+        (c"updateLayer", Sys.paint_code().raw(), c"v@:")
+    ])
+}
+
+priv fn area(name: str, move at: Rect, resizing: u64, c: Class) -> Obj needs { Sys } {
+    let view = Sys.autorelease(Sys.new(c))
+    keep(view, [color(name)])
+    place(view, at, resizing)
+    view
+}
+
+/// A strip of paper that hides what lies under it more and more, from below or, with `up`, from above.
+priv fn soft(move at: Rect, up: bool) -> Obj needs { Sys } {
+    let strip = veil(PAPER, at, if up { WIDTH } else { WIDTH + BELOW })
+    let mask = Sys.autorelease(Sys.new(Sys.gradient_class()))
+    // As wide as any window gets, because a mask does not grow with its layer.
+    Sys.set_layer_frame(mask, Rect { at: Point {}, size: Size { w: HUGE, h: at.size.h } })
+    Sys.set_colors(mask, array([Sys.plain_color(color(CLEAR)), Sys.plain_color(color(BLACK))]))
+    Sys.set_start(mask, Point { x: 0.0, y: if up { 1.0 } else { 0.0 } })
+    Sys.set_end(mask, Point { x: 0.0, y: if up { 0.0 } else { 0.7 } })
+    Sys.set_mask(layer(strip), .Some(mask))
+    strip
+}
+
+/// Gives a plate an edge of another colour.
+priv fn edge(plate: Obj, name: str) needs { Sys } { keep(plate, [kept(plate)[0], color(name)]) }
+
+@c_fn("vein_yes")
+fn yes(_this: Obj, _method: Selector) -> bool { true }
+
+@c_fn("vein_nobody")
+fn nobody(_this: Obj, _method: Selector) -> u64 { 0 }
+
+/// The layer takes the colours of the moment, light or dark.
+@c_fn("vein_paint")
+fn paint(this: Obj, _method: Selector) {
+    provide { Sys } {
+        let colors = kept(this)
+        Sys.set_layer_color(Sys.layer(this), Sys.plain_color(colors[0]))
+        if colors.len() > 1 { Sys.set_edge_color(Sys.layer(this), Sys.plain_color(colors[1])) }
+    }
+}
+
+/// One line of small text, cut at its end where it is too long.
+priv fn label(weight: str, name: str) -> Obj needs { Sys } {
+    let l = Sys.label(Sys.field_class(), string(""))
+    Sys.set_font(l, font(weight, SMALL))
+    Sys.set_text_color(l, color(name))
+    Sys.set_line_break(l, CUT_END)
+    l
+}
+priv const CUT_END: u64 = 4
+
+/// AppKit sets a label's text this far from its left edge.
+priv const PADDING: f64 = 2.0
+
+/// The size of `l` with nothing cut.
+priv fn size(l: Obj) -> Size needs { Sys } { Sys.fit(l, Size { w: HUGE, h: HUGE }) }
+priv const HUGE: f64 = 1.0e7
+
+/// A symbol of the system's.
+priv fn icon(symbol: str, points: f64) -> Obj needs { Sys } {
+    let found = Sys.symbol(Sys.image_class(), string(symbol), .None) ?? Sys.autorelease(Sys.new(Sys.image_class()))
+    Sys.in_size(found, Sys.symbol_size(Sys.symbol_size_class(), points, 0.0))
+}
+
+/// What gives way when the view around changes its size: the room at a side of a view, or the view itself.
+priv const LEFT: u64 = 1
+priv const WIDTH: u64 = 2
+priv const RIGHT: u64 = 4
+priv const BELOW: u64 = 8
+priv const HEIGHT: u64 = 16
+priv const ABOVE: u64 = 32
+priv const MIDDLE: u64 = 45
+
+priv fn place(view: Obj, move at: Rect, resizing: u64) needs { Sys } {
+    Sys.set_frame(view, at)
+    Sys.set_resizing(view, resizing)
+}
+
+/// The view that fills the window. What can move on two sides gets half of new room on each, and so what stands in the middle stays
+/// together: AppKit alone would pull it apart, because it shares out new room in proportion to what is on each side.
+priv fn whole() -> Obj needs { Sys } {
+    Sys.autorelease(Sys.new(class_of(c"VeinContent", Sys.view_class(), [
+        (c"resizeSubviewsWithOldSize:", Sys.resized_code().raw(), c"v@:{CGSize=dd}")
+        (c"viewDidChangeEffectiveAppearance", Sys.turned_code().raw(), c"v@:")
+    ])))
+}
+
+@c_fn("vein_resized")
+fn resized(this: Obj, _method: Selector, move was: Size) {
+    provide { Sys } {
+        let now = Sys.frame(this).size
+        for view in items(Sys.subviews(this)) {
+            let (Rect { at, size }, sides) = (Sys.frame(view), Sys.resizing(view))
+            Sys.resize(view, was)
+            let to = Sys.frame(view)
+            // AppKit also rounds, and a label that loses half a point ends in dots.
+            if sides & (LEFT + RIGHT) == LEFT + RIGHT { to.at.x = at.x + (now.w - was.w) / 2.0; to.size.w = size.w }
+            if sides & (BELOW + ABOVE) == BELOW + ABOVE { to.at.y = at.y + (now.h - was.h) / 2.0; to.size.h = size.h }
+            Sys.set_frame(view, to)
+        }
+    }
+}

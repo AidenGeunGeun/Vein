@@ -1,0 +1,261 @@
+/// The device that brings the sound: a tap on everything the Mac plays, or a microphone. Both serve the same callback.
+namespace record
+
+/// What macOS lets Vein hear: Core Audio's devices, and the clock on which they tell their times. Tests put devices of their own in
+/// place of [[Devices.Live]].
+pub shareable service Devices {
+    fn permission(device: Device) -> Permission
+    fn ask(device: Device)
+    fn number(object: u32, selector: u32, scope: u32) -> Option<u32>
+    /// Samples per second of the device's streams on that side; nothing if it has none, or is gone.
+    fn rate(device: u32, scope: u32) -> Option<f64>
+    /// Every microphone that macOS offers in its settings.
+    fn microphones() -> Vec<Microphone>
+    /// Whether this is a MacBook whose lid is closed.
+    fn lid_closed() -> bool
+    /// Whether another process has an output running. It may well play silence there. Vein itself plays nothing.
+    fn others_play() -> bool
+    /// A tap on all that is played, and the private device through which a callback reaches it.
+    fn tap() -> (u32, u32) fails { Error }
+    fn untap(tap: u32, device: u32)
+    /// Asks the device for blocks of so many frames. It may refuse and keep its own number, or take ours only later.
+    fn set_block(device: u32, frames: u32)
+    /// Prepares the device to call [[Memory.callback]] with that memory, and gives the number by which the others know that.
+    fn attach(device: u32, memory: u64) -> u64 fails { Error }
+    fn detach(device: u32, callback: u64)
+    /// From here on macOS shows that Vein hears something.
+    fn start(device: u32, callback: u64) fails { Error }
+    fn stop(device: u32, callback: u64)
+    /// Nanoseconds since the Mac started, without those it slept.
+    fn awake() -> u64
+    /// Nanoseconds that it has slept, give or take the moment between two readings.
+    fn slept() -> u64
+    /// The time of a block as [[awake]] gives it.
+    fn nanos(host: u64) -> u64
+}
+
+pub layer Devices.Live: Devices needs { Sys, Memory, Private, Realtime } {
+    let asked: std.sync.Mutex<Option<Answer>> = std.sync.Mutex.new(Option<Answer>.None)
+    let questions: std.sync.Mutex<Vec<Device>> = std.sync.Mutex.new(Vec<Device>.new())
+    /// The microphones that are there, because every question about one goes to another process.
+    let known: std.sync.Mutex<Vec<Microphone>> = std.sync.Mutex.new(Vec<Microphone>.new())
+
+    fn permission(device: Device) -> Permission { device.permission(asked.with { mut a => a }) }
+    fn ask(device: Device) {
+        // The question stays until it is answered, and once more would bring up a second one.
+        if questions.with({ mut q => { let open = q.contains(device); q.push(device); open } }) { return }
+        let answer = device.ask()
+        if device is .Mac { asked.with { mut a => a = .Some(answer) } }
+    }
+    fn number(object: u32, selector: u32, scope: u32) -> Option<u32> { number_of(object, selector, scope) }
+    fn rate(device: u32, scope: u32) -> Option<f64> {
+        let size = FORMAT_BYTES
+        let out = Format {}
+        let error = Sys.get_format(device, Property { selector: FORMAT, scope }, 0, 0, mut size, mut out)
+        if error == 0 && out.channels > 0 { .Some(out.rate) } else { .None }
+    }
+    fn microphones() -> Vec<Microphone> {
+        let devices = numbers_of(DEVICES)
+        // Outside of the lock, because macOS may take its time to answer.
+        let all: Vec<Microphone> = known.with { mut k => k.clone() }
+        all.retain { m => devices.contains(m.device) }
+        // One that has just come may not be ready to be one yet, so those that are none are asked again.
+        for d in devices { if !all.any({ m => m.device == d }) && microphone_at(d) is .Some(m) { all.push(m) } }
+        known.with { mut k => k = all.clone() }
+        all
+    }
+    fn lid_closed() -> bool {
+        let pool = Sys.pool_push()
+        defer Pool.close(move pool)
+        let root = Sys.service(0, Sys.matching(c"IOPMrootDomain"))
+        if root == 0 { return false }
+        defer { let _ = Sys.release_service(root) }
+        // Only a Mac with a lid says something.
+        let .Some(closed) = Sys.service_value(root, string("AppleClamshellState"), 0, 0) else { return false }
+        Sys.is_yes(Sys.autorelease(closed))
+    }
+    fn others_play() -> bool { numbers_of(PROCESSES).any({ process => number_of(process, PROCESS_PLAYS, ANYWHERE) == .Some(1) }) }
+    fn tap() -> (u32, u32) fails { Error } {
+        let pool = Sys.pool_push()
+        defer Pool.close(move pool)
+        let description = Sys.autorelease(Sys.init_tap(Sys.alloc(Sys.tap_class()), array([])))
+        Sys.set_private(description, true)
+        let tap: u32 = 0
+        check(Sys.create_tap(description, mut tap), "tap the sound")?
+        errdefer { let _ = Sys.destroy_tap(tap) }
+        let size: u32 = 8
+        let uid = Obj { raw: 0 }
+        check(Sys.get_object(tap, Property { selector: TAP_UID, scope: ANYWHERE }, 0, 0, mut size, mut uid), "name the tap")?
+        let _ = Sys.autorelease(uid)
+        let on = Sys.flag(Sys.number_class(), true)
+        let device: u32 = 0
+        check(Sys.create_aggregate(dictionary(
+            [string("$OWN_DEVICE$tap"), string("Vein"), on, array([dictionary([uid, on], ["uid", "drift"])])]
+            ["uid", "name", "private", "taps"]
+        ), mut device), "make a device of the tap")?
+        (tap, device)
+    }
+    fn untap(tap: u32, device: u32) {
+        let _ = Sys.destroy_aggregate(device)
+        let _ = Sys.destroy_tap(tap)
+    }
+    fn set_block(device: u32, frames: u32) { let _ = Sys.set_number(device, Property { selector: BLOCK_FRAMES, scope: ANYWHERE }, 0, 0, 4, [frames]) }
+    fn attach(device: u32, memory: u64) -> u64 fails { Error } {
+        let callback: u64 = 0
+        check(Sys.create_callback(device, Memory.callback(), memory, mut callback), "attach to the device")?
+        callback
+    }
+    fn detach(device: u32, callback: u64) { let _ = Sys.destroy_callback(device, callback) }
+    fn start(device: u32, callback: u64) fails { Error } { check(Sys.start(device, callback), "start the device")? }
+    fn stop(device: u32, callback: u64) { let _ = Sys.stop(device, callback) }
+    fn awake() -> u64 { Sys.clock(8) }
+    fn slept() -> u64 {
+        let awake = Sys.clock(8)
+        Sys.clock(4) - awake
+    }
+    fn nanos(host: u64) -> u64 { Sys.nanos(host) }
+}
+
+priv fn number_of(object: u32, selector: u32, scope: u32) -> Option<u32> needs { Sys } {
+    let size: u32 = 4
+    let out: u32 = 0
+    if Sys.get_number(object, Property { selector, scope }, 0, 0, mut size, mut out) == 0 { .Some(out) } else { .None }
+}
+/// A list that Core Audio itself has.
+priv fn numbers_of(selector: u32) -> Vec<u32> needs { Sys } {
+    let all = Vec.filled(1024, 0u32)
+    let size: u32 = 4096
+    if Sys.get_numbers(SYSTEM, Property { selector, scope: ANYWHERE }, 0, 0, mut size, mut all) != 0 { return [] }
+    all.truncate((size / 4).to_u64())
+    all
+}
+priv fn text_of(object: u32, selector: u32) -> str needs { Sys } {
+    let size: u32 = 8
+    let text = Obj { raw: 0 }
+    if Sys.get_object(object, Property { selector, scope: ANYWHERE }, 0, 0, mut size, mut text) != 0 || text.raw == 0 { return "" }
+    Sys.utf8(Sys.autorelease(text)) ?? ""
+}
+
+/// The device as a microphone, if macOS offers it as one. The device that Vein makes around its tap is seen by Vein alone, and is none.
+priv fn microphone_at(device: u32) -> Option<Microphone> needs { Sys } {
+    if number_of(device, CAN_BE_DEFAULT, INPUT) != .Some(1) { return .None }
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let uid = text_of(device, DEVICE_UID)
+    if uid.starts_with(OWN_DEVICE) { return .None }
+    let kind: Kind = match number_of(device, TRANSPORT, ANYWHERE) ?? 0 {
+        // A headset in the jack is built in as well.
+        BUILT_IN => if number_of(device, INPUT_SOURCE, INPUT) == .Some(INTERNAL) { .Own } else { .Other }
+        PHONE_BY_WIRE | PHONE_BY_AIR | PHONE => .Phone
+        _ => .Other
+    }
+    .Some(Microphone { uid, name: text_of(device, NAME), device, kind })
+}
+
+/// Hears of every microphone that comes or goes.
+@derive(Copy) pub struct Changes { priv signal: u64 }
+
+pub fn Changes.begin() -> Changes needs { Sys } {
+    let signal = Sys.create_signal(0)
+    for selector in [DEVICES, DEFAULT_INPUT] { let _ = Sys.watch(SYSTEM, Property { selector, scope: ANYWHERE }, Sys.changed_code(), signal) }
+    Changes { signal }
+}
+
+/// Waits for the next one.
+pub fn Changes.next(c: Changes) needs { Sys } { let _ = Sys.wait(c.signal, std.u64.MAX) }
+
+/// Core Audio calls this on a thread of its own.
+@c_fn("vein_devices_changed")
+fn changed(_object: u32, _count: u32, _what: u64, signal: u64) -> i32 {
+    provide { Sys } { let _ = Sys.signal(signal) }
+    0
+}
+
+priv const SYSTEM: u32 = 1
+priv const ANYWHERE: u32 = 0x676c6f62 // 'glob'
+priv const PLAYED: u32 = 0x6f757470 // 'outp'
+priv const INPUT: u32 = 0x696e7074 // 'inpt'
+priv const DEFAULT_OUTPUT: u32 = 0x644f7574 // 'dOut'
+priv const DEFAULT_INPUT: u32 = 0x64496e20 // 'dIn '
+priv const FORMAT: u32 = 0x73666d74 // 'sfmt'
+priv const DEVICES: u32 = 0x64657623 // 'dev#'
+priv const DEVICE_UID: u32 = 0x75696420 // 'uid '
+priv const NAME: u32 = 0x6c6e616d // 'lnam'
+priv const CAN_BE_DEFAULT: u32 = 0x64666c74 // 'dflt'
+priv const TRANSPORT: u32 = 0x7472616e // 'tran'
+priv const BUILT_IN: u32 = 0x626c746e // 'bltn'
+priv const PHONE_BY_WIRE: u32 = 0x63637764 // 'ccwd'
+priv const PHONE_BY_AIR: u32 = 0x6363776c // 'ccwl'
+priv const PHONE: u32 = 0x63636170 // 'ccap'
+priv const INPUT_SOURCE: u32 = 0x73737263 // 'ssrc'
+priv const INTERNAL: u32 = 0x696d6963 // 'imic'
+/// How the name begins that Core Audio knows a device of Vein's by.
+priv const OWN_DEVICE: str = "io.github.aidengeungeun.vein.tap."
+priv const PROCESSES: u32 = 0x70727323 // 'prs#'
+priv const PROCESS_PLAYS: u32 = 0x7069726f // 'piro'
+priv const TAP_UID: u32 = 0x74756964 // 'tuid'
+priv const BLOCK_FRAMES: u32 = 0x6673697a // 'fsiz'
+priv const FORMAT_BYTES: u32 = 40
+
+/// Frames per callback. A longer block leaves more time for each: 85 ms at 48 kHz.
+priv const FRAMES: u32 = 4096
+/// Blocks that may wait for the thread that writes: 44 s of them, and still 5 s where a device insists on 512 frames.
+priv const BLOCKS: u64 = 512
+
+/// A device that is running and hands its sound to the callback.
+linear struct Capture {
+    /// When it was started, on the clock that stands still while the Mac sleeps.
+    started: u64
+    rate: f64
+    handover: Handover
+    priv device: u32
+    priv callback: u64
+    /// Where the device is one that we made around a tap.
+    priv tap: Option<u32>
+}
+
+/// Nobody wants to hear the device any more.
+@derive(Copy) priv struct Unwanted {}
+
+/// The device that the Mac plays on. Core Audio says 0 where there is none.
+fn output() -> Option<u32> needs { Devices } { Devices.number(SYSTEM, DEFAULT_OUTPUT, ANYWHERE).filter({ d => d != 0 }) }
+
+/// Sets a tap up on all that is played, or with a `microphone` that one, and starts it. macOS can hold up both for long. So `wanted` is
+/// asked at the last moment before the start, and whoever gets a capture has to ask again: it may have become unwanted since.
+fn Capture.open(microphone: Option<u32>, wanted: || -> bool) -> Capture needs { Devices, Memory } fails { Error, Unwanted } {
+    if microphone is .Some(device) { return run(device, .None, wanted)? }
+    if output() is .None { fail .System { what: "no output", code: 0 } }
+    let (tap, device) = Devices.tap()?
+    errdefer Devices.untap(tap, device)
+    run(device, .Some(tap), wanted)?
+}
+
+priv fn run(device: u32, tap: Option<u32>, wanted: || -> bool) -> Capture
+    needs { Devices, Memory } fails { Error, Unwanted }
+{
+    let .Some(rate) = Devices.rate(device, INPUT) else { fail .System { what: "read the format", code: 0 } }
+    Devices.set_block(device, FRAMES)
+    let frames = std.num.max(FRAMES, Devices.number(device, BLOCK_FRAMES, ANYWHERE) ?? 0)
+    let handover = Handover.open(BLOCKS, (frames + frames % 2).to_u64()) catch { std.os.Errno { code } => fail .System { what: "set memory aside", code } }
+    errdefer Handover.close(move handover)
+    // Before all that macOS can hold up: a microphone that runs already, for another app, brings sound from before the start.
+    let started = Devices.awake()
+    let callback = Devices.attach(device, handover.memory)?
+    errdefer Devices.detach(device, callback)
+    if !wanted() { fail Unwanted {} }
+    Devices.start(device, callback)?
+    Capture { started, rate, handover, device, callback, tap }
+}
+
+/// Whether it still runs at the rate that it was opened with. A tap does so when another output is chosen, and when an output changes its
+/// format and the tap does not.
+fn Capture.holds(c: Capture) -> bool needs { Devices } { Devices.rate(c.device, INPUT) == .Some(c.rate) }
+
+/// After this no block arrives any more. macOS may take its time.
+fn Capture.close(move c: Capture) needs { Devices, Memory } {
+    let Capture { handover, device, callback, tap, .. } = move c
+    Devices.stop(device, callback)
+    Devices.detach(device, callback)
+    if tap is .Some(t) { Devices.untap(t, device) }
+    handover.close()
+}

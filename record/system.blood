@@ -1,0 +1,143 @@
+/// The calls into macOS that several files here share.
+namespace record
+
+@derive(Copy) @repr(transparent) priv struct Obj { priv raw: u64 }
+@derive(Copy) @repr(transparent) priv struct Class { priv raw: u64 }
+@repr(transparent) priv linear struct Pool { priv raw: u64 }
+
+/// `AudioObjectPropertyAddress`.
+@derive(Copy) @repr(C)
+priv struct Property { priv selector: u32, priv scope: u32, priv element: u32 = 0 }
+
+/// `AudioStreamBasicDescription`.
+@derive(Copy) @repr(C)
+priv struct Format {
+    priv rate: f64 = 0.0
+    priv id: u32 = 0
+    priv flags: u32 = 0
+    priv packet_bytes: u32 = 0
+    priv packet_frames: u32 = 0
+    priv frame_bytes: u32 = 0
+    priv channels: u32 = 0
+    priv bits: u32 = 0
+    priv reserved: u32 = 0
+}
+
+/// `statvfs`.
+@derive(Copy) @repr(C)
+priv struct Volume {
+    priv block_bytes: u64 = 0
+    priv unit_bytes: u64 = 0
+    priv units: u32 = 0
+    priv free: u32 = 0
+    priv available: u32 = 0
+    priv files: [u32; 3] = [0; 3]
+    priv rest: [u64; 3] = [0; 3]
+}
+
+pub shareable extern service Sys {
+    priv fn pool_push() -> Pool = "objc_autoreleasePoolPush"
+    priv fn pool_pop(p: Pool) = "objc_autoreleasePoolPop"
+    @objc("alloc") priv fn alloc(c: Class) -> Obj
+    @objc("retain") priv fn retain(o: Obj) -> Obj
+    @objc("release") priv fn release(o: Obj)
+    @objc("autorelease") priv fn autorelease(o: Obj) -> Obj
+    @objc_class("NSString") priv fn string_class() -> Class
+    @objc("initWithBytes:length:encoding:") priv fn init_string(s: Obj, @ptr bytes: [u8], len: u64, encoding: u64) -> Obj
+    @objc("UTF8String") priv fn utf8(s: Obj) -> Option<str>
+    @objc_class("NSNumber") priv fn number_class() -> Class
+    @objc("numberWithBool:") priv fn flag(c: Class, on: bool) -> Obj
+    @objc("numberWithUnsignedLongLong:") priv fn whole(c: Class, n: u64) -> Obj
+    @objc("boolValue") priv fn is_yes(number: Obj) -> bool
+    @objc_class("NSArray") priv fn array_class() -> Class
+    @objc("arrayWithObjects:count:") priv fn array(c: Class, @ptr items: [Obj], n: u64) -> Obj
+    @objc_class("NSDictionary") priv fn dictionary_class() -> Class
+    @objc("dictionaryWithObjects:forKeys:") priv fn dictionary(c: Class, values: Obj, keys: Obj) -> Obj
+
+    @objc_class("NSProcessInfo") priv fn process_class() -> Class
+    @objc("processInfo") priv fn process(c: Class) -> Obj
+    @objc("beginActivityWithOptions:reason:") priv fn begin_activity(p: Obj, options: u64, reason: Obj) -> Obj
+    @objc("endActivity:") priv fn end_activity(p: Obj, activity: Obj)
+
+    @objc_class("CATapDescription") priv fn tap_class() -> Class
+    @objc("initStereoGlobalTapButExcludeProcesses:") priv fn init_tap(t: Obj, processes: Obj) -> Obj
+    @objc("setPrivate:") priv fn set_private(t: Obj, on: bool)
+    priv fn create_tap(description: Obj, mut tap: u32) -> i32 = "AudioHardwareCreateProcessTap"
+    priv fn destroy_tap(tap: u32) -> i32 = "AudioHardwareDestroyProcessTap"
+    priv fn create_aggregate(description: Obj, mut device: u32) -> i32 = "AudioHardwareCreateAggregateDevice"
+    priv fn destroy_aggregate(device: u32) -> i32 = "AudioHardwareDestroyAggregateDevice"
+    priv fn get_number(object: u32, at: Property, qualifiers: u32, qualifier: u64, mut size: u32, mut out: u32) -> i32 = "AudioObjectGetPropertyData"
+    priv fn get_numbers(object: u32, at: Property, qualifiers: u32, qualifier: u64, mut size: u32, @ptr mut out: [u32]) -> i32 = "AudioObjectGetPropertyData"
+    priv fn get_format(object: u32, at: Property, qualifiers: u32, qualifier: u64, mut size: u32, mut out: Format) -> i32 = "AudioObjectGetPropertyData"
+    priv fn get_object(object: u32, at: Property, qualifiers: u32, qualifier: u64, mut size: u32, mut out: Obj) -> i32 = "AudioObjectGetPropertyData"
+    priv fn set_number(object: u32, at: Property, qualifiers: u32, qualifier: u64, size: u32, @ptr value: [u32]) -> i32 = "AudioObjectSetPropertyData"
+    priv fn watch(object: u32, at: Property, code: std.ffi.CFn<fn(u32, u32, u64, u64) -> i32>, client: u64) -> i32 = "AudioObjectAddPropertyListener"
+    @c_symbol("vein_devices_changed") priv fn changed_code() -> std.ffi.CFn<fn(u32, u32, u64, u64) -> i32>
+    priv fn create_signal(count: i64) -> u64 = "dispatch_semaphore_create"
+    priv fn signal(of: u64) -> i64 = "dispatch_semaphore_signal"
+    priv fn wait(of: u64, until: u64) -> i64 = "dispatch_semaphore_wait"
+    priv fn create_callback(device: u32, code: std.ffi.CFn<u64>, client: u64, mut id: u64) -> i32 = "AudioDeviceCreateIOProcID"
+    priv fn destroy_callback(device: u32, id: u64) -> i32 = "AudioDeviceDestroyIOProcID"
+    priv fn start(device: u32, id: u64) -> i32 = "AudioDeviceStart"
+    priv fn stop(device: u32, id: u64) -> i32 = "AudioDeviceStop"
+
+    priv fn matching(name: std.ffi.CStr) -> u64 = "IOServiceMatching"
+    /// Takes the description away with it.
+    priv fn service(port: u32, matching: u64) -> u32 = "IOServiceGetMatchingService"
+    priv fn service_value(service: u32, key: Obj, allocator: u64, options: u32) -> Option<Obj> = "IORegistryEntryCreateCFProperty"
+    priv fn release_service(service: u32) -> i32 = "IOObjectRelease"
+
+    priv fn nanos(host: u64) -> u64 = "AudioConvertHostTimeToNanos"
+    priv fn clock(id: i32) -> u64 = "clock_gettime_nsec_np"
+    priv fn volume(path: std.ffi.CStr, mut out: Volume) -> i32 = "statvfs"
+}
+
+priv const UTF8: u64 = 4
+
+fn Pool.close(move p: Pool) needs { Sys } {
+    Sys.pool_pop(p)
+    let Pool { .. } = p
+}
+
+/// These three live until the pool around them closes.
+priv fn string(s: str) -> Obj needs { Sys } {
+    let bytes: [u8] = s
+    Sys.autorelease(Sys.init_string(Sys.alloc(Sys.string_class()), bytes, bytes.len(), UTF8))
+}
+priv fn array(items: [Obj]) -> Obj needs { Sys } { Sys.array(Sys.array_class(), items, items.len()) }
+priv fn dictionary(values: [Obj], keys: [str]) -> Obj needs { Sys } {
+    let names: Vec<Obj> = [string(k) for k in keys]
+    Sys.dictionary(Sys.dictionary_class(), array(values), array(names))
+}
+
+/// What macOS refused, unless it did not.
+priv fn check(code: i32, what: str) fails { Error } { if code != 0 { fail .System { what: what.clone(), code } } }
+
+/// Bytes that may still be written beside `path`; none if macOS does not say.
+priv fn free_bytes(path: str) -> u64 needs { Sys } {
+    let v = Volume {}
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(path) ?? c""
+        if Sys.volume(text, mut v) != 0 { return 0 }
+    }
+    v.available.to_u64() * v.unit_bytes
+}
+
+/// Keeps the Mac from falling asleep by itself, and macOS from slowing Vein down because no window of it is in front.
+@derive(Copy) pub struct Activity { priv token: Obj }
+
+/// `NSActivityUserInitiated` and `NSActivityLatencyCritical`. The first alone leaves an app without a window no more of the fast cores
+/// than background work gets.
+priv const FULL_SPEED: u64 = 0xff_ffff | 1 << 20 | 0xff << 32
+
+pub fn Activity.begin(why: str) -> Activity needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    Activity { token: Sys.retain(Sys.begin_activity(Sys.process(Sys.process_class()), FULL_SPEED, string(why))) }
+}
+pub fn Activity.end(a: Activity) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    Sys.end_activity(Sys.process(Sys.process_class()), a.token)
+    Sys.release(a.token)
+}

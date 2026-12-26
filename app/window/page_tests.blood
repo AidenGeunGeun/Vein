@@ -1,0 +1,58 @@
+namespace window
+
+test "what one copies is what was said and where words are missing, not what Vein says itself" {
+    let page = Page { title: "강의", about: "", paragraphs: [
+        Paragraph { note: "Contains a language Vein does not know" }, Paragraph { at: .Some(0), text: "처음" }, Paragraph { at: .Some(30), text: "중간", note: "빠짐" }
+        Paragraph { at: .Some(60), note: "5분 빠짐" }
+    ] }
+    assert page.text() == "처음\n\n중간 [빠짐]\n\n[5분 빠짐]"
+    assert Page { paragraphs: [Paragraph { text: "This file has no sound." }] }.text().is_empty()
+}
+
+test "a clock shows hours only where there are some" {
+    assert [clock(0), clock(34), clock(3599), clock(3600), clock(36_005)] == ["0:00", "0:34", "59:59", "1:00:00", "10:00:05"]
+}
+
+test "a letter belongs to the last time before it" {
+    provide { Sys } {
+        let pool = Sys.pool_push()
+        defer Pool.close(move pool)
+        let beside: Vec<Obj> = []
+        for tag in [0i64, 0, 0, 0, 100, 200] {
+            let part = Sys.autorelease(Sys.init_menu_item(Sys.alloc(Sys.menu_item_class()), string(""), .None, string("")))
+            Sys.set_tag(part, tag)
+            beside.push(part)
+        }
+        let text = Sys.autorelease(Sys.new(Sys.object_class()))
+        keep(text, beside)
+        let known = [string("id"), number(0.0), number(30.0), number(60.0)]
+        assert [seconds_in(time_at(text, known, at) ?? number(-1.0)) for at in [0u64, 15, 101, 202]] == [.Some(0), .Some(0), .Some(30), .Some(60)]
+    }
+}
+
+/// About twenty seconds of speech, and thirty at the most.
+priv const TWENTY: str = "단어가 이어지는 강의의 문장이다. 단어가 이어지는 강의의 문장이다. 단어가 이어지는 강의의 문장이다. 단어가 이어지는 강의의 문장이다. 단어가 이어지는 강의의 문장이다. 단어가 이어지는 강의의 문장이다. 단어가 이어지는 강의의 문장이다. 단어가 이어지는 강의의 문장이다."
+
+priv fn lecture() -> Page {
+    Page { sound: .Some(Sound { path: "", seconds: 660 }), paragraphs: [
+        Paragraph { note: "Contains a language Vein does not know" }, Paragraph { at: .Some(0), text: TWENTY.clone() }, Paragraph { at: .Some(5), note: "5 s missing", aside: true }
+        Paragraph { at: .Some(10), text: "네, 들립니다.", microphone: true }, Paragraph { at: .Some(20), text: TWENTY.clone() }, Paragraph { at: .Some(600), text: "네.", microphone: true }
+    ] }
+}
+
+test "a letter is said as far into its paragraph as it stands there, and neither a break after the words nor the other side counts" {
+    let (page, all) = (lecture(), letters(TWENTY))
+    assert page.moment(0, 3) is .None && page.moment(1, 0) == .Some(0.0)
+    assert ((page.moment(1, all / 2) ?? 0.0) + EARLIER - 10.0).abs() < 0.5
+    let last = page.moment(4, all) ?? 0.0
+    assert last > 38.0 && last < 55.0
+}
+
+test "the red time is that of whoever speaks: a remark has it for as long as it lasts, and then the lecture again" {
+    let page = lecture()
+    assert [page.heard_at(t) ?? 99 for t in [0.5f64, 7.0, 10.5, 16.0, 25.0, 300.0, 601.0]] == [1, 1, 3, 1, 4, 4, 5]
+}
+
+test "what one copies says what came from the microphone" {
+    assert Page { paragraphs: lecture().paragraphs[2..4].to_vec() }.text() == "[5 s missing]\n\nMic: 네, 들립니다."
+}

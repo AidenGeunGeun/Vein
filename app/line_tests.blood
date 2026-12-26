@@ -1,0 +1,19 @@
+namespace app
+
+test "a socket left by a killed app is no app, and the next one listens in its place" {
+    provide { std.sys.Host, std.os.Libc } {
+        // The path of a socket has room for 104 bytes, fewer than the usual temporary folder leaves.
+        let home = std.r#test.TempDir.new_in("/tmp", "vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            std.sys.Fs.make_dir_all(support())?
+            let killed = listen()?
+            std.sys.Net.close_quiet(move killed)
+            assert !runs()?
+            let next = listen()?
+            defer std.sys.Net.close_quiet(move next)
+            assert runs()?
+        }
+    }
+}

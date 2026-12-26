@@ -1,0 +1,44 @@
+/// How the work on a recording is divided. What is fastest differs from chip to chip.
+namespace schedule
+
+@derive(Copy, Eq, Show, std.Json) pub struct Settings {
+    /// Layers of the encoder that the Neural Engine runs, on average over the parts, or 0 for the GPU alone. It stops only after a
+    /// whole section, so with a number between two of them some parts, spread evenly, get a section less.
+    pub layers: u64
+    /// Seconds that the last part must have to be worth the Neural Engine, which takes as long for any part as for the longest.
+    /// More than those of the longest means never.
+    pub neural_seconds: u64
+    /// Parts that the decoder writes side by side.
+    pub slots: u64
+    /// Simdgroups that share the inputs of one multiply when the decoder takes eight rows together.
+    pub simdgroups: u64
+    /// Parts that the GPU encodes together when it works alone.
+    pub batch: u64
+    /// The kernel for the encoder on the GPU. An engine is loaded with it.
+    pub multiply: encoder.Multiply
+}
+
+/// The sections of the encoder that these settings use.
+pub fn Settings.sections(s: Settings) -> u64 { (s.layers + neural.SECTION - 1) / neural.SECTION }
+
+/// Layers of part `i` for the Neural Engine. The GPU encodes a short last part alone. Of every [[neural.SECTION]] others, as many run a
+/// section less as the average is layers short of whole sections.
+pub fn Settings.layers_of(s: Settings, i: u64, parts: [audio.Part]) -> u64 {
+    if i + 1 == parts.len() && parts[i].end - parts[i].start < s.neural_seconds * audio.RATE { return 0 }
+    let most = s.sections() * neural.SECTION
+    let short = most - s.layers
+    if (i + 1) * short / neural.SECTION > i * short / neural.SECTION { most - neural.SECTION } else { most }
+}
+
+/// What makes these settings impossible, with an encoder of `most` layers for the Neural Engine, or 0 without one.
+pub fn Settings.refusal(s: Settings, most: u64) -> Option<str> {
+    if s.layers > 0 && (s.layers < neural.SECTION || s.layers > most) {
+        return .Some(if most == 0 { "layers must be 0 here, without the Neural Engine" } else { "layers must be 0 or from ${neural.SECTION} to $most" })
+    }
+    let never = audio.LONGEST / audio.RATE + 1
+    if s.neural_seconds == 0 || s.neural_seconds > never { return .Some("neural-seconds must be from 1 to $never") }
+    if s.slots == 0 || s.slots > decoder.SLOTS { return .Some("slots must be from 1 to ${decoder.SLOTS}") }
+    if s.simdgroups != 1 && s.simdgroups != 2 && s.simdgroups != 4 && s.simdgroups != 8 { return .Some("simdgroups must be 1, 2, 4 or 8") }
+    if s.batch == 0 || s.batch > BATCH { return .Some("batch must be from 1 to $BATCH") }
+    .None
+}

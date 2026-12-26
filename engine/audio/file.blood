@@ -1,0 +1,458 @@
+/// Sound for the model: files as 16 kHz mono, long recordings cut at quiet points, normalized log-mel features.
+namespace audio
+
+@derive(Copy) @repr(transparent) priv struct Ref { priv raw: u64 }
+@derive(Copy) @repr(transparent) priv struct Class { priv raw: u64 }
+@repr(transparent) priv linear struct Pool { priv raw: u64 }
+
+/// `CMTime` and `CMTimeRange`.
+@derive(Copy) @repr(C) priv struct Moment { priv value: i64, priv scale: i32, priv flags: u32, priv epoch: i64 }
+@derive(Copy) @repr(C) priv struct Range { priv start: Moment, priv duration: Moment }
+
+/// The start of `AudioStreamBasicDescription`.
+@derive(Copy) @repr(C) priv struct Format { priv rate: f64 = 0.0, priv id: u32 = 0, priv flags: u32 = 0 }
+
+/// `AudioBytePacketTranslation`: where in a file a packet of sound begins.
+@derive(Copy) @repr(C) priv struct Place { priv byte: i64 = 0, priv packet: i64, priv offset: u32 = 0, priv flags: u32 = 0 }
+
+/// `AudioStreamPacketDescription`
+@derive(Copy) @repr(C) priv struct Packet { priv start: i64 = 0, priv frames: u32 = 0, priv bytes: u32 = 0 }
+
+/// AVFoundation, AudioToolbox and Accelerate. Only this namespace calls them.
+pub shareable extern service Sys {
+    priv fn pool_push() -> Pool = "objc_autoreleasePoolPush"
+    priv fn pool_pop(p: Pool) = "objc_autoreleasePoolPop"
+    priv fn release(r: Ref) = "CFRelease"
+    @objc("alloc") priv fn alloc(c: Class) -> Ref
+    @objc("autorelease") priv fn autorelease(r: Ref) -> Ref
+    @objc_class("NSString") priv fn string_class() -> Class
+    @objc("initWithBytes:length:encoding:") priv fn init_string(s: Ref, @ptr bytes: [u8], len: u64, encoding: u64) -> Option<Ref>
+    @objc_class("NSNumber") priv fn number_class() -> Class
+    @objc("numberWithUnsignedLongLong:") priv fn number(c: Class, n: u64) -> Ref
+    @objc("numberWithBool:") priv fn truth(c: Class, yes: bool) -> Ref
+    @objc_class("NSArray") priv fn array_class() -> Class
+    @objc("arrayWithObjects:count:") priv fn array(c: Class, @ptr items: [Ref], n: u64) -> Ref
+    @objc("count") priv fn count(a: Ref) -> u64
+    @objc("objectAtIndex:") priv fn item(a: Ref, i: u64) -> Ref
+    @objc_class("NSDictionary") priv fn dictionary_class() -> Class
+    @objc("dictionaryWithObjects:forKeys:") priv fn dictionary(c: Class, values: Ref, keys: Ref) -> Ref
+    priv fn file_url(allocator: u64, @ptr path: [u8], len: i64, folder: bool) -> Option<Ref> = "CFURLCreateFromFileSystemRepresentation"
+
+    @objc_class("AVURLAsset") priv fn asset_class() -> Class
+    @objc("initWithURL:options:") priv fn init_asset(a: Ref, url: Ref, options: Ref) -> Ref
+    @objc("tracks") priv fn all_tracks(asset: Ref) -> Ref
+    @objc("tracksWithMediaType:") priv fn tracks(asset: Ref, kind: Ref) -> Ref
+    @objc("statusOfValueForKey:error:") priv fn status(asset: Ref, key: Ref, mut why: Option<Ref>) -> i64
+    @objc("code") priv fn code(e: Ref) -> i64
+    @objc("isEnabled") priv fn is_enabled(track: Ref) -> bool
+    @objc("associatedTracksOfType:") priv fn associated(track: Ref, kind: Ref) -> Ref
+    @objc("formatDescriptions") priv fn formats(track: Ref) -> Ref
+    @objc("metadata") priv fn metadata(track: Ref) -> Ref
+    @objc_class("AVMetadataItem") priv fn metadata_class() -> Class
+    @objc("metadataItemsFromArray:filteredByIdentifier:") priv fn with_identifier(c: Class, items: Ref, identifier: Ref) -> Ref
+    @objc("stringValue") priv fn string_value(item: Ref) -> u64
+    @objc("isEqual:") priv fn is_equal(s: Ref, other: u64) -> bool
+    @objc("creationDate") priv fn creation_date(asset: Ref) -> Option<Ref>
+    @objc("dateValue") priv fn date(entry: Ref) -> Option<Ref>
+    @objc("timeIntervalSince1970") priv fn since_1970(date: Ref) -> f64
+    @objc("timeRange") priv fn range(track: Ref) -> Range
+    priv fn end(move r: Range) -> Moment = "CMTimeRangeGetEnd"
+    priv fn seconds(move m: Moment) -> f64 = "CMTimeGetSeconds"
+    priv fn format(description: Ref) -> u64 = "CMAudioFormatDescriptionGetStreamBasicDescription"
+    priv fn copy_format(mut to: Format, from: u64, bytes: u64) -> u64 = "memcpy"
+
+    @objc_class("AVAssetReader") priv fn reader_class() -> Class
+    @objc("initWithAsset:error:") priv fn init_reader(r: Ref, asset: Ref, why: u64) -> Option<Ref>
+    @objc_class("AVAssetReaderAudioMixOutput") priv fn output_class() -> Class
+    @objc("initWithAudioTracks:audioSettings:") priv fn init_output(o: Ref, tracks: Ref, settings: Ref) -> Ref
+    @objc("addOutput:") priv fn add_output(reader: Ref, output: Ref)
+    @objc("startReading") priv fn start(reader: Ref) -> bool
+    @objc("copyNextSampleBuffer") priv fn next(output: Ref) -> Option<Ref>
+    priv fn frames(piece: Ref) -> i64 = "CMSampleBufferGetNumSamples"
+    priv fn data(piece: Ref) -> Option<Ref> = "CMSampleBufferGetDataBuffer"
+    priv fn bytes(data: Ref) -> u64 = "CMBlockBufferGetDataLength"
+    priv fn copy_data(data: Ref, at: u64, bytes: u64, @ptr mut to: [f32]) -> i32 = "CMBlockBufferCopyDataBytes"
+
+    priv fn open_stream(url: Ref, access: i8, kind: u32, mut file: Option<Ref>) -> i32 = "AudioFileOpenURL"
+    priv fn close_stream(file: Ref) -> i32 = "AudioFileClose"
+    priv fn number_of(file: Ref, key: u32, mut size: u32, mut n: i64) -> i32 = "AudioFileGetProperty"
+    priv fn place_of(file: Ref, key: u32, mut size: u32, mut place: Place) -> i32 = "AudioFileGetProperty"
+    priv fn read_packet(file: Ref, cache: bool, mut bytes: u32, mut about: Packet, at: i64, mut packets: u32, @ptr mut to: [u8]) -> i32 = "AudioFileReadPacketData"
+
+    priv fn pick(@ptr x: [f32], every: i64, @ptr filter: [f32], @ptr mut out: [f32], n: u64, taps: u64) = "vDSP_desamp"
+
+    priv fn mean_square(@ptr x: [f32], step: i64, mut out: f32, n: u64) = "vDSP_measqv"
+    priv fn multiply_add(@ptr x: [f32], x_step: i64, @ptr by: [f32], @ptr y: [f32], y_step: i64, @ptr mut out: [f32], out_step: i64, n: u64) = "vDSP_vsma"
+    priv fn multiply(@ptr x: [f32], x_step: i64, @ptr y: [f32], y_step: i64, @ptr mut out: [f32], out_step: i64, n: u64) = "vDSP_vmul"
+    priv fn sum_squares(@ptr a: [f32], a_step: i64, @ptr b: [f32], b_step: i64, @ptr c: [f32], c_step: i64, @ptr d: [f32], d_step: i64, @ptr mut out: [f32], out_step: i64, n: u64) = "vDSP_vmma"
+    priv fn matrix_multiply(@ptr a: [f32], a_step: i64, @ptr b: [f32], b_step: i64, @ptr mut out: [f32], out_step: i64, rows: u64, cols: u64, inner: u64) = "vDSP_mmul"
+    priv fn logarithm(@ptr mut out: [f32], @ptr x: [f32], @ptr n: [i32]) = "vvlogf"
+    priv fn transform_setup(previous: u64, len: u64, direction: i32) -> Option<Ref> = "vDSP_DFT_zrop_CreateSetup"
+    priv fn transform(setup: Ref, @ptr even: [f32], @ptr odd: [f32], @ptr mut re: [f32], @ptr mut im: [f32]) = "vDSP_DFT_Execute"
+}
+
+@derive(Eq, Show) pub struct Error { pub what: str }
+
+pub const RATE: u64 = 16000
+
+/// Why a file has no sound for us.
+@derive(Copy, Eq, Show) pub enum Unreadable {
+    /// macOS opens no files of its kind.
+    UnknownKind
+    Damaged
+    NoSound
+}
+
+/// What one hears when a file is played, as 16 kHz mono.
+pub struct Sound {
+    pub samples: Vec<f32>
+    /// What the file should hold and does not give. It reaches to the end, unless only one of several tracks breaks off.
+    pub missing: Option<Part>
+    /// Whether it ends in the middle of the sound, so that nobody knows how much came after that.
+    pub breaks_off: bool
+}
+
+/// A file that macOS opens, until the pool around it closes.
+priv struct File {
+    priv path: str
+    priv url: Ref
+    priv asset: Ref
+    priv tracks: Vec<Ref>
+    priv kind: str
+    priv start: std.bytes.Bytes
+    priv size: u64
+}
+
+/// Finds out whether there is sound in a file, by reading its beginning, and returns when it was made, where the file says that, and how many
+/// seconds it says it has.
+pub fn look(path: str) -> (Option<std.time.Timestamp>, f64) needs { Sys, std.sys.Fs } fails { Unreadable, std.sys.IoError } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let file = File.open(path)?
+    if file.tracks.find_index({ t => !read_track(file.asset, t, 1).is_empty() }) is .None { fail file.empty() }
+    let length = 0.0
+    for t in file.tracks { length = std.num.max(length, end_of(t)) }
+    let entry = Sys.creation_date(file.asset) ?? return (.None, length)
+    let seconds = Sys.since_1970(Sys.date(entry) ?? return (.None, length))
+    (if seconds > 0.0 && seconds < 4e9 { .Some(std.time.Timestamp { ns: (seconds * 1e9).to_i64() }) } else { .None }, length)
+}
+
+/// Reads any file that macOS plays. AVFoundation reads it, as in a player, so that a time in the text is that time in the player
+/// too: with cuts made without encoding again, and with all the tracks one hears together. `ExtAudioFile` reads the first track up to
+/// the first cut and says nothing about the rest. With a name it reads the track of that name, which nobody hears if it is switched off.
+pub fn Sound.read(path: str, name: Option<str> = .None) -> Sound needs { Sys, std.sys.Fs } fails { Unreadable, std.sys.IoError } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let file = File.open(path)?
+    if name is .Some(n) { file.tracks = file.named(n) }
+    let sound = Sound { samples: [], missing: .None, breaks_off: false }
+    for t in file.tracks {
+        let heard = read_track(file.asset, t, ALL)
+        if end_of(t) > 0.0 { sound.lack(heard.len(), (end_of(t) * RATE.to_f64()).to_u64()) }
+        sound.add(move heard)
+    }
+    let read = sound.samples.len()
+    if read == 0 { fail file.empty() }
+    let (more, broken) = file.rest()?
+    sound.lack(read, (read.to_f64() * (1.0 + more)).to_u64())
+    sound.breaks_off = (broken || !file.closed()?) && sound.missing is .None
+    sound
+}
+
+/// Whether a file has a track of this name.
+pub fn has_track(path: str, name: str) -> bool needs { Sys, std.sys.Fs } fails { Unreadable, std.sys.IoError } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    !File.open(path)?.named(name).is_empty()
+}
+
+priv fn File.named(f: File, name: str) -> Vec<Ref> needs { Sys } {
+    let sought = string(name)
+    [t for t in items(Sys.tracks(f.asset, string("soun"))) if items(Sys.with_identifier(Sys.metadata_class(), Sys.metadata(t), string("uiso/titl"))).any({ n => Sys.is_equal(sought, Sys.string_value(n)) })]
+}
+
+/// Why nothing can be read.
+priv fn File.empty(f: File) -> Unreadable needs { Sys } {
+    for t in f.tracks { if end_of(t) > 0.0 { return .Damaged } }
+    .NoSound
+}
+
+/// When a track ends, in seconds.
+priv fn end_of(t: Ref) -> f64 needs { Sys } { Sys.seconds(Sys.end(Sys.range(t))) }
+
+/// Reads a file that has to be whole.
+pub fn read(path: str) -> Vec<f32> needs { Sys, std.sys.Fs } fails { Error } {
+    let sound = Sound.read(path) catch {
+        std.sys.IoError { kind, .. } => fail Error { what: "$path: ${kind.message()}" }
+        why => fail Error { what: "cannot read $path: $why" }
+    }
+    if sound.missing is .Some(_) || sound.breaks_off { fail Error { what: "cannot read all of $path" } }
+    sound.samples
+}
+
+/// Notes that one track was read up to `read`, and should go on to `end`. Less than a second is no loss: the ends of tracks and
+/// what their headers say differ by some hundredths.
+priv fn Sound.lack(mut s: Sound, read: u64, end: u64) {
+    if end < read + RATE { return }
+    let more = s.missing ?? Part { start: read, end }
+    s.missing = .Some(Part { start: std.num.min(more.start, read), end: std.num.max(more.end, end) })
+}
+
+priv fn Sound.add(mut s: Sound, move track: Vec<f32>) {
+    if track.len() > s.samples.len() { std.mem.swap(mut s.samples, mut track) }
+    for i in 0..track.len() { s.samples[i] += track[i] }
+}
+
+/// Opens a file. Without exact times macOS refuses a wave and ends some mp3 too early.
+priv fn File.open(path: str) -> File needs { Sys, std.sys.Fs } fails { Unreadable, std.sys.IoError } {
+    let size = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.len
+    let start = bytes_of(path, 0, HEAD)?
+    let kind = kind_of(start) ?? ""
+
+    let bytes: [u8] = path
+    let url = Sys.autorelease(Sys.file_url(0, bytes, bytes.len().to_i64(), false) ?? fail .Damaged)
+    let options: Vec<(Ref, Ref)> = [(string("AVURLAssetPreferPreciseDurationAndTimingKey"), truth(true))]
+    if !kind.is_empty() { options.push((string("AVURLAssetOutOfBandMIMETypeKey"), string(kind))) }
+    let asset = Sys.autorelease(Sys.init_asset(Sys.alloc(Sys.asset_class()), url, pairs(options)))
+    let tracks = audible(asset)
+    if tracks.is_empty() {
+        if Sys.count(Sys.all_tracks(asset)) > 0 { fail .NoSound }
+        let why: Option<Ref> = .None
+        let _ = Sys.status(asset, string("tracks"), mut why)
+        fail if why is .Some(e) && Sys.code(e) == NOT_RECOGNIZED { Unreadable.UnknownKind } else { Unreadable.Damaged }
+    }
+    for t in tracks { if end_of(t) > TWO_DAYS { fail .Damaged } }
+    File { path: path.clone(), url, asset, tracks, kind, start, size }
+}
+/// A broken header can promise years, which would be read as silence until the memory is full.
+priv const TWO_DAYS: f64 = 172800.0
+/// `AVErrorFileFormatNotRecognized`
+priv const NOT_RECOGNIZED: i64 = -11828
+
+/// The kind of a file, which every player has to be told that opens one of any name.
+pub fn kind(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { kind_of(bytes_of(path, 0, HEAD)?) ?? "" }
+
+/// The next `n` bytes of a file from `at` on.
+priv fn bytes_of(path: str, at: u64, n: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    let bytes = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(file, at, n, mut bytes)?
+    bytes
+}
+
+/// Enough to know a file, and how long a wave should be.
+priv const HEAD: u64 = 28
+
+priv const MPEG: str = "audio/mpeg"
+priv const AAC: str = "audio/aac"
+priv const OGG: str = "audio/ogg"
+
+/// How files start, at which byte, and what macOS calls them.
+priv const KINDS: [(u64, str, str); 8] = [
+    (4, "ftyp", "video/quicktime"), (4, "moov", "video/quicktime"), (0, "ID3", MPEG), (0, "OggS", OGG), (8, "WAVE", "audio/wav")
+    (0, "fLaC", "audio/flac"), (0, "caff", "audio/x-caf"), (0, "FORM", "audio/aiff")
+]
+
+/// The kind of a file by what is in it. Messengers and recorders write mp3, AAC or Ogg into files called .m4a, and by the name
+/// AVFoundation does not open those.
+priv fn kind_of(start: [u8]) -> Option<str> {
+    for (at, mark, kind) in KINDS { if begins(start, at, mark) { return .Some(kind.clone()) } }
+    // A frame of MPEG sound starts with eleven bits set. Layer 0 is AAC.
+    if start.len() < 2 || start[0] != 0xff || start[1] < 0xe0 { return .None }
+    .Some(if start[1] & 0xf6 == 0xf0 { AAC } else { MPEG })
+}
+
+priv fn begins(bytes: [u8], at: u64, mark: str) -> bool {
+    let wanted: [u8] = mark
+    bytes.len() >= at + wanted.len() && bytes[at..at + wanted.len()] == wanted
+}
+
+/// How much more a file has or should have than AVFoundation gives, as a share of what it gives, and whether it ends in the middle of
+/// a piece of sound. Files without an index of their own seem to end where another recording was joined to the first one, where
+/// they are damaged, and where they were cut.
+priv fn File.rest(f: File) -> (f64, bool) needs { Sys, std.sys.Fs } fails { std.sys.IoError } {
+    if promised(f.start) is .Some(bytes) { return (if bytes > f.size { (bytes - f.size).to_f64() / f.size.to_f64() } else { 0.0 }, false) }
+    if f.kind != MPEG && f.kind != AAC && f.kind != OGG { return (0.0, false) }
+    let opened: Option<Ref> = .None
+    if Sys.open_stream(f.url, 1, 0, mut opened) != 0 { return (0.0, false) }
+    let .Some(stream) = opened else { return (0.0, false) }
+    defer Sys.close_stream(stream)
+    let (packets, first, eight) = (0i64, 0i64, 8u32)
+    if Sys.number_of(stream, PACKETS, mut eight, mut packets) != 0 || packets < 2 { return (0.0, false) }
+    if Sys.number_of(stream, FIRST_BYTE, mut eight, mut first) != 0 { return (0.0, false) }
+    let (last, size) = (Place { packet: packets - 1 }, 24u32)
+    if Sys.place_of(stream, PLACE, mut size, mut last) != 0 { return (0.0, false) }
+    // Where a header counts packets that are not there, the last one cannot be read, and the track's own end says what is missing.
+    let (packet, about, one, bytes) = (Vec.filled(LARGEST_PACKET, 0u8), Packet {}, 1u32, LARGEST_PACKET.to_u32())
+    if Sys.read_packet(stream, false, mut bytes, mut about, last.packet, mut one, mut packet) != 0 || one == 0 { return (0.0, false) }
+    let end = (first + last.byte).to_u64() + bytes.to_u64()
+    if end >= f.size { return (0.0, false) }
+    let next = bytes_of(f.path, end, HEAD)?
+    for tag in TAGS { if begins(next, 0, tag) { return (0.0, false) } }
+    ((f.size - end).to_f64() / (end - first.to_u64()).to_f64(), kind_of(next) is .Some(_))
+}
+priv const PACKETS: u32 = 0x70636e74 // 'pcnt'
+priv const FIRST_BYTE: u32 = 0x646f6666 // 'doff'
+priv const PLACE: u32 = 0x706b6279 // 'pkby'
+priv const LARGEST_PACKET: u64 = 65536
+/// What may stand behind the sound of an mp3.
+priv const TAGS: [str; 3] = ["TAG", "APETAGEX", "LYRICSBEGIN"]
+
+/// Whether an Ogg has the page that says that it is the last.
+priv fn File.closed(f: File) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    f.kind != OGG || last_page_closes(bytes_of(f.path, f.size - std.num.min(f.size, LARGEST_PAGE), LARGEST_PAGE)?)
+}
+priv fn last_page_closes(end: [u8]) -> bool {
+    for i in 6..end.len() + 1 { let at = end.len() - i; if begins(end, at, "OggS") { return end[at + 5] & 4 != 0 } }
+    false
+}
+priv const LARGEST_PAGE: u64 = 65307
+
+/// How many bytes a wave should have, where its header knows that.
+priv fn promised(start: [u8]) -> Option<u64> {
+    // Those of more than 4 GB, RF64 and Sony's, have their length further on and in more bytes. Five of them are a terabyte.
+    let (at, bytes, before): (u64, u64, u64) = if begins(start, 0, "RIFF") { (4, 4, 8) }
+        else if begins(start, 0, "RF64") { (20, 5, 8) }
+        else if begins(start, 0, "riff") { (16, 5, 0) }
+        else { return .None }
+    let length: u64 = 0
+    for i in 0..bytes { length += start[at + i].to_u64() << (8 * i) }
+    // Whoever writes a wave without knowing its length yet puts in about the largest number there is, with a sign or without.
+    if bytes == 4 && (length >= 0xffff0000 || length >= 0x7fff0000 && length < 0x80010000) { return .None }
+    .Some(before + length)
+}
+
+/// The tracks that sound together in a player. An iPhone's spatial sound comes with the same in stereo, which stands in for it.
+priv fn audible(asset: Ref) -> Vec<Ref> needs { Sys } {
+    let all = items(Sys.tracks(asset, string("soun")))
+    let on: Vec<Ref> = []
+    for t in all {
+        let stereo = items(Sys.associated(t, string("fall")))
+        if Sys.is_enabled(t) { on.push(if stereo.is_empty() { t } else { stereo[0] }) }
+    }
+    if on.is_empty() { all } else { on }
+}
+
+/// One track from the start of the file on, with silence where it has none. What cannot be read ends it, and so does having `enough`.
+priv fn read_track(asset: Ref, t: Ref, enough: u64) -> Vec<f32> needs { Sys } {
+    let format = Format {}
+    let descriptions = items(Sys.formats(t))
+    if !descriptions.is_empty() { let _ = Sys.copy_format(mut format, Sys.format(descriptions[0]), 16) }
+    // On its own way down to 16 kHz AVFoundation loses 3 dB at 6.4 kHz, inside the speech the model hears. On its way up to 48 kHz it
+    // loses nothing, and from there it is every third sample behind a filter of ours.
+    let thinned = format.rate != RATE.to_f64()
+    let settings = pairs([
+        (string("AVFormatIDKey"), number(0x6c70636d)), (string("AVSampleRateKey"), number(if thinned { 3 * RATE } else { RATE }))
+        (string("AVLinearPCMBitDepthKey"), number(32)), (string("AVLinearPCMIsFloatKey"), truth(true))
+        (string("AVLinearPCMIsNonInterleaved"), truth(false)), (string("AVLinearPCMIsBigEndianKey"), truth(false))
+    ])
+    let .Some(reader) = Sys.init_reader(Sys.alloc(Sys.reader_class()), asset, 0) else { return [] }
+    let _ = Sys.autorelease(reader)
+    let output = Sys.autorelease(Sys.init_output(Sys.alloc(Sys.output_class()), Sys.array(Sys.array_class(), [t], 1), settings))
+    Sys.add_output(reader, output)
+    if !Sys.start(reader) { return [] }
+
+    if thinned {
+        let all = Thinned.new()
+        while all.samples.len() < enough && next(output, format.id == SPATIAL) is .Some(mono) { all.add(move mono) }
+        return all.end()
+    }
+    let out: Vec<f32> = []
+    while out.len() < enough && next(output, format.id == SPATIAL) is .Some(mono) { out.append_move(move mono) }
+    out
+}
+priv const ALL: u64 = 1 << 63
+priv const SPATIAL: u32 = 0x61706163 // 'apac'
+
+/// The next piece of a track, every channel mixed in equally. Of spatial sound the first channel holds all, and the others say where
+/// it comes from.
+priv fn next(output: Ref, spatial: bool) -> Option<Vec<f32>> needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let piece = Sys.next(output) ?? return .None
+    defer Sys.release(piece)
+    let frames = Sys.frames(piece).to_u64()
+    let data = Sys.data(piece) ?? return .Some([])
+    let all = Vec.filled(Sys.bytes(data) / 4, 0.0f32)
+    if Sys.copy_data(data, 0, all.len() * 4, mut all) != 0 { return .None }
+    let channels = if frames == 0 { 1 } else { all.len() / frames }
+    if channels == 1 { return .Some(all) }
+    let gains = Vec.filled(channels, if spatial { 0.0f32 } else { 1.0f32 / channels.to_f32() })
+    if spatial { gains[0] = 1.0 }
+    let mono = Vec.filled(frames, 0.0f32)
+    Sys.matrix_multiply(all, 1, gains, 1, mut mono, 1, frames, 1, channels)
+    // A microphone wired to both channels the wrong way round is as loud on each, and nothing when they are added.
+    let (loudest, most, sum) = (0u64, 0.0f32, 0.0f32)
+    for c in 0..channels {
+        let power = 0.0f32
+        Sys.mean_square(all.view_of()[c..], channels.to_i64(), mut power, frames)
+        if power > most { loudest = c; most = power }
+        sum += power
+    }
+    let left = 0.0f32
+    Sys.mean_square(mono, 1, mut left, frames)
+    if left * (channels * channels).to_f32() * CANCELLED < sum {
+        gains = Vec.filled(channels, 0.0f32)
+        gains[loudest] = 1.0
+        Sys.matrix_multiply(all, 1, gains, 1, mut mono, 1, frames, 1, channels)
+    }
+    .Some(mono)
+}
+/// Of sounds that have nothing to do with each other, adding `n` channels keeps the `n * n`-th part of the power. Less than a
+/// fiftieth of that is no accident.
+priv const CANCELLED: f32 = 50.0
+
+priv const TAPS: u64 = 255
+
+/// Half is left at 7.8 kHz, and nothing from 8.1 kHz on.
+priv fn low_pass() -> Vec<f32> {
+    let taps: Vec<f32> = []
+    for i in 0..TAPS {
+        let from_middle = i.to_f64() - (TAPS / 2).to_f64()
+        let turn = std.f64.PI * from_middle
+        let ideal = if from_middle == 0.0 { 2.0 * 7800.0 / 48000.0 } else { (2.0 * 7800.0 / 48000.0 * turn).sin() / turn }
+        let window = 0.54 + 0.46 * (2.0 * turn / (TAPS - 1).to_f64()).cos()
+        taps.push((ideal * window).to_f32())
+    }
+    taps
+}
+
+/// Sound that comes piece by piece at 48 kHz, as the model hears it. `near` is what the next samples still need.
+pub struct Thinned { priv filter: Vec<f32>, priv near: Vec<f32>, priv samples: Vec<f32> }
+
+pub fn Thinned.new() -> Thinned { Thinned { filter: low_pass(), near: Vec.filled(TAPS / 2, 0.0f32), samples: [] } }
+
+pub fn Thinned.add(mut t: Thinned, move sound: Vec<f32>) needs { Sys } {
+    t.near.append_move(move sound)
+    if t.near.len() < TAPS { return }
+    let n = (t.near.len() - TAPS) / 3 + 1
+    let picked = Vec.filled(n, 0.0f32)
+    Sys.pick(t.near, 3, t.filter, mut picked, n, TAPS)
+    t.samples.append_move(move picked)
+    t.near = t.near.slice(3 * n, t.near.len())
+}
+
+pub fn Thinned.end(move t: Thinned) -> Vec<f32> needs { Sys } {
+    t.add(Vec.filled(TAPS / 2, 0.0f32))
+    t.samples
+}
+
+priv fn string(s: str) -> Ref needs { Sys } {
+    let bytes: [u8] = s
+    // Ours are all UTF-8.
+    Sys.autorelease(Sys.init_string(Sys.alloc(Sys.string_class()), bytes, bytes.len(), 4) ?? Sys.alloc(Sys.string_class()))
+}
+priv fn number(n: u64) -> Ref needs { Sys } { Sys.number(Sys.number_class(), n) }
+/// AVFoundation takes no other number for one.
+priv fn truth(yes: bool) -> Ref needs { Sys } { Sys.truth(Sys.number_class(), yes) }
+priv fn items(array: Ref) -> Vec<Ref> needs { Sys } { [Sys.item(array, i) for i in 0..Sys.count(array)] }
+priv fn pairs(all: [(Ref, Ref)]) -> Ref needs { Sys } {
+    let keys: Vec<Ref> = [key for (key, _) in all]
+    let values: Vec<Ref> = [value for (_, value) in all]
+    Sys.dictionary(Sys.dictionary_class(), Sys.array(Sys.array_class(), values, values.len()), Sys.array(Sys.array_class(), keys, keys.len()))
+}
+priv fn Pool.close(move p: Pool) needs { Sys } {
+    Sys.pool_pop(p)
+    let Pool { .. } = p
+}

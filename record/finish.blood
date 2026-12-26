@@ -1,0 +1,400 @@
+/// Makes one sound of the files that a recording left behind: everything at its time, and both voices heard.
+namespace record
+
+@derive(Copy) @repr(transparent) priv struct Ref { priv raw: u64 }
+
+/// `AudioBufferList` with one buffer of mono samples.
+@derive(Copy) @repr(C)
+priv struct Samples {
+    priv count: u32 = 1
+    priv padding: u32 = 0
+    priv channels: u32 = 1
+    priv bytes: u32
+    priv data: std.ffi.MutPtr<f32>
+}
+
+pub shareable extern service Files {
+    priv fn url(allocator: u64, @ptr path: [u8], len: i64, folder: bool) -> Option<Ref> = "CFURLCreateFromFileSystemRepresentation"
+    priv fn release(r: Ref) = "CFRelease"
+    priv fn open(url: Ref, mut file: Option<Ref>) -> i32 = "ExtAudioFileOpenURL"
+    priv fn set_format(file: Ref, key: u32, bytes: u32, format: Format) -> i32 = "ExtAudioFileSetProperty"
+    priv fn get_format(file: Ref, key: u32, mut bytes: u32, mut format: Format) -> i32 = "ExtAudioFileGetProperty"
+    priv fn get_length(file: Ref, key: u32, mut bytes: u32, mut frames: i64) -> i32 = "ExtAudioFileGetProperty"
+    priv fn read(file: Ref, mut frames: u32, samples: Samples) -> i32 = "ExtAudioFileRead"
+    priv fn close(file: Ref) -> i32 = "ExtAudioFileDispose"
+    priv fn take(@ptr mut to: [f32], from: std.ffi.MutPtr<f32>, bytes: u64) -> u64 = "memcpy"
+    priv fn allocate(n: u64, bytes: u64) -> std.ffi.MutPtr<f32> = "calloc"
+    priv fn free(p: std.ffi.MutPtr<f32>) = "free"
+
+    @objc_class("AVAssetWriter") priv fn writer_class() -> Class
+    @objc("initWithURL:fileType:error:") priv fn init_writer(w: Obj, url: Ref, kind: Obj, why: u64) -> Option<Obj>
+    @objc_class("AVAssetWriterInput") priv fn input_class() -> Class
+    @objc("initWithMediaType:outputSettings:sourceFormatHint:") priv fn init_input(i: Obj, media: Obj, settings: Obj, format: Obj) -> Obj
+    @objc("setMarksOutputTrackAsEnabled:") priv fn enable(input: Obj, on: bool)
+    @objc("setMetadata:") priv fn set_metadata(input: Obj, items: Obj)
+    @objc_class("AVMutableMetadataItem") priv fn metadata_class() -> Class
+    @objc("metadataItem") priv fn metadata(c: Class) -> Obj
+    @objc("setIdentifier:") priv fn set_identifier(item: Obj, name: Obj)
+    @objc("setDataType:") priv fn set_data_type(item: Obj, name: Obj)
+    @objc("setValue:") priv fn set_value(item: Obj, value: Obj)
+    @objc("addInput:") priv fn add_input(w: Obj, input: Obj)
+    @objc("startWriting") priv fn start_writing(w: Obj) -> bool
+    @objc("startSessionAtSourceTime:") priv fn start_session(w: Obj, move at: Instant)
+    @objc("endSessionAtSourceTime:") priv fn end_session(w: Obj, move at: Instant)
+    @objc("isReadyForMoreMediaData") priv fn is_ready(input: Obj) -> bool
+    @objc("appendSampleBuffer:") priv fn append(input: Obj, sound: Obj) -> bool
+    @objc("markAsFinished") priv fn finish_input(input: Obj)
+    @objc("finishWriting") priv fn finish_writing(w: Obj) -> bool
+    @objc("cancelWriting") priv fn cancel_writing(w: Obj)
+    @objc("status") priv fn status(w: Obj) -> i64
+    @objc("error") priv fn error(w: Obj) -> Option<Obj>
+    @objc("code") priv fn code(e: Obj) -> i64
+    priv fn describe(allocator: u64, format: Format, layout_bytes: u64, layout: u64, cookie_bytes: u64, cookie: u64, extensions: u64, mut out: Option<Obj>) -> i32 = "CMAudioFormatDescriptionCreate"
+    priv fn block(allocator: u64, memory: u64, bytes: u64, block_allocator: u64, source: u64, from: u64, used: u64, flags: u32, mut out: Option<Obj>) -> i32 = "CMBlockBufferCreateWithMemoryBlock"
+    priv fn fill(@ptr from: [f32], block: Obj, at: u64, bytes: u64) -> i32 = "CMBlockBufferReplaceDataBytes"
+    priv fn sound(allocator: u64, block: Obj, format: Obj, samples: i64, move at: Instant, packets: u64, mut out: Option<Obj>) -> i32 = "CMAudioSampleBufferCreateReadyWithPacketDescriptions"
+    priv fn wait(us: u32) -> i32 = "usleep"
+}
+
+/// Of the sound that a recording becomes.
+pub const RATE: u64 = 48000
+priv const LINEAR_PCM: u32 = 0x6c70636d // 'lpcm'
+priv const PACKED_FLOAT: u32 = 9
+priv const CLIENT_FORMAT: u32 = 0x63666d74 // 'cfmt'
+priv const FILE_FORMAT: u32 = 0x66666d74 // 'ffmt'
+priv const LENGTH: u32 = 0x2366726d // '#frm'
+priv const AT_ONCE: u64 = 65536
+/// Seconds before the end from which a device need not have brought its sound yet.
+priv const TAIL: f64 = 1.0
+
+/// What we read and write: 48 kHz mono, as floats.
+priv const FLOATS: Format = Format { rate: 48000.0, id: LINEAR_PCM, flags: PACKED_FLOAT, packet_bytes: 4, packet_frames: 1, frame_bytes: 4, channels: 1, bits: 32 }
+
+priv fn hand_over_floats(file: Ref) needs { Files } fails { Error } {
+    check(Files.set_format(file, CLIENT_FORMAT, 40, FLOATS), "convert the sound")?
+}
+
+priv fn path_url(path: str) -> Ref needs { Files } fails { Error } {
+    let bytes: [u8] = path
+    let .Some(url) = Files.url(0, bytes, bytes.len().to_i64(), false) else { fail .System { what: "not a path: $path", code: 0 } }
+    url
+}
+
+priv fn open_sound(path: str) -> Ref needs { Files } fails { Error } {
+    let url = path_url(path)?
+    defer Files.release(url)
+    let opened: Option<Ref> = .None
+    check(Files.open(url, mut opened), "open $path")?
+    let .Some(file) = opened else { fail .System { what: "open $path", code: 0 } }
+    file
+}
+
+/// The lines of the log. A crash may have cut the last one off.
+priv fn read_log(folder: str) -> Vec<Line> needs { std.sys.Fs } fails { Error } {
+    let text = std.sys.Fs.read_text(log_path(folder)) catch { _ => fail .System { what: "no recording in $folder", code: 0 } }
+    let lines: Vec<Line> = []
+    for l in text.lines() { if (try std.json.decode<Line>(l)).ok() is .Some(line) { lines.push(line) } }
+    lines
+}
+
+/// When each device was on, by the log. One that was never turned off has no end here.
+priv fn wants(lines: [Line]) -> Vec<Want> {
+    let out: Vec<Want> = []
+    for line in lines {
+        let (source, at): (Source, f64) = match line {
+            .Began { source } => (source, 0.0)
+            .Turned { source, at } => (source, at)
+            _ => continue
+        }
+        for device in [Device.Mac, .Microphone] {
+            let on = source.devices().contains(device)
+            match out.find_index({ w => w.device == device && w.until == std.f64.INFINITY }) {
+                .None => if on { out.push(Want { device, from: at, until: std.f64.INFINITY }) }
+                .Some(i) => if !on { out[i].until = at }
+            }
+        }
+    }
+    out
+}
+
+/// A recording that is over, from its log and its files. [[next]] reads it from the start, everything at its time and both voices as loud.
+struct Whole {
+    priv tracks: Vec<Track>
+    priv wants: Vec<Want>
+    /// What the microphone is multiplied by.
+    priv mic_gain: f32
+    priv frames: u64
+    priv at: u64
+    /// What [[next]] read last: what one hears, and of two devices then what each of them brought.
+    priv sounds: Vec<Vec<f32>>
+    priv holes: Vec<Hole>
+    priv end: End
+}
+
+fn Whole.open(folder: str) -> Whole needs { std.sys.Fs, Files } fails { Error } {
+    let lines = read_log(folder)?
+    if lines.is_empty() || !(lines[0] is .Began { .. }) { fail .System { what: "find a recording in $folder", code: 0 } }
+    let wants = wants(lines)
+    let tracks: Vec<Track> = []
+    errdefer { for i in 0..tracks.len() { tracks[i].close() } }
+    for device in [Device.Mac, .Microphone] {
+        if wants.any({ w => w.device == device }) { tracks.push(Track.open(device, folder, lines)?) }
+    }
+    let holes: Vec<Hole> = []
+    let frames: u64 = 0
+    let end: End = .Interrupted
+    for line in lines {
+        match line {
+            .Missing { hole } => holes.push(hole)
+            .Ended { end: why, seconds } => {
+                frames = (seconds * RATE.to_f64()).round().to_u64()
+                end = why
+            }
+            .Began { .. } | .Turned { .. } | .Stretch { .. } | .Mark { .. } => {}
+        }
+    }
+    if frames == 0 { for t in tracks { for p in t.pieces { if p.until > p.from { frames = std.num.max(frames, p.until) } } } }
+    let seconds = frames.to_f64() / RATE.to_f64()
+    wants = [Want { until: std.num.min(w.until, seconds), ..w } for w in wants if w.from < seconds]
+    for w in wants {
+        for t in tracks {
+            let until = t.until(w)
+            if t.device == w.device && w.until - until > TAIL { holes.push(Hole { device: w.device, from: until, until: w.until }) }
+        }
+    }
+    holes = [Hole { until: std.num.min(h.until, seconds), ..h } for h in holes if h.from < seconds]
+    let sounds: Vec<Vec<f32>> = [Vec.filled(AT_ONCE, 0.0f32) for _ in 0..if tracks.len() > 1 { 3u64 } else { 1 }]
+    Whole { tracks, wants, mic_gain: 1.0, frames, at: 0, sounds, holes, end }
+}
+
+/// Gets ready to read: the voices are compared where both can be heard. A device that is off or not open yet is no silence.
+fn Whole.balance(mut w: Whole) needs { Files } fails { Error } {
+    let both: Vec<u64> = []
+    for i in 0..w.frames / MOMENT {
+        let (from, until) = (i * MOMENT, (i + 1) * MOMENT)
+        if together(w.wants, from, until) && w.tracks.all({ t => t.pieces.any({ p => p.from <= from && until <= p.until }) }) { both.push(i) }
+    }
+    if both.is_empty() { return }
+    let (call, voice) = (w.tracks[0].loudness(w.frames)?, w.tracks[1].loudness(w.frames)?)
+    w.mic_gain = gain([call[i] for i in both], [voice[i] for i in both]).to_f32()
+}
+
+fn Whole.finished(w: Whole) -> Finished {
+    Finished { seconds: w.frames.to_f64() / RATE.to_f64(), gaps: gaps(w.holes, w.wants), end: w.end, both: w.tracks.len() > 1 }
+}
+
+priv fn measure_whole(folder: str) -> Finished needs { std.sys.Fs, Files } fails { Error } {
+    let w = Whole.open(folder)?
+    defer w.close()
+    w.finished()
+}
+
+/// Whether both devices were on from one frame to another.
+priv fn together(wants: [Want], from: u64, until: u64) -> bool {
+    [w for w in wants if frame(w.from) <= from && until <= frame(w.until)].len() == 2
+}
+
+priv fn frame(seconds: f64) -> u64 { (seconds * RATE.to_f64()).round().to_u64() }
+
+fn Whole.close(w: Whole) needs { Files } { for t in w.tracks { t.close() } }
+
+/// Reads on, up to where a device was turned on or off, and returns how many frames there were. None are at the end.
+fn Whole.next(mut w: Whole) -> u64 needs { Files } fails { Error } {
+    let end = std.num.min(w.frames, w.at + AT_ONCE)
+    for want in w.wants { for edge in [frame(want.from), frame(want.until)] { if edge > w.at { end = std.num.min(end, edge) } } }
+    let n = end - w.at
+    if w.tracks.len() == 1 { w.tracks[0].read(mut w.sounds[0][0..n])? } else {
+        for i in 0..2u64 { w.tracks[i].read(mut w.sounds[1 + i][0..n])? }
+        // Of a device that is off nothing is written. So where one is alone, the sum is that one, as it was recorded.
+        let together = together(w.wants, w.at, end)
+        for i in 0..n {
+            let (call, voice) = (w.sounds[1][i], w.sounds[2][i])
+            w.sounds[0][i] = if together { bend(call + w.mic_gain * voice) } else { call + voice }
+        }
+    }
+    w.at += n
+    n
+}
+
+priv fn read_whole(folder: str, side: Option<Device>, hear: |[f32]|) needs { std.sys.Fs, Files } fails { Error } {
+    let w = Whole.open(folder)?
+    defer w.close()
+    if side is .Some(device) {
+        for t in w.tracks { if t.device != device { t.close() } }
+        w.tracks = [t.clone() for t in w.tracks if t.device == device]
+    } else { w.balance()? }
+    loop {
+        let n = w.next()?
+        if n == 0 { return }
+        hear(w.sounds[0][0..n])
+    }
+}
+
+/// A file of a recording. Its times count in frames of the M4A.
+priv struct Piece {
+    priv path: str
+    priv from: u64
+    priv until: u64
+    /// How many of its samples, brought to our rate, pass in a frame of the M4A: a little more or less than one, because the device
+    /// counts a little faster or slower than the clock.
+    priv pace: f64
+}
+
+/// The sound of one device from the start of the recording to its end. Where no file of it has any, it is silent.
+struct Track {
+    priv device: Device
+    priv pieces: Vec<Piece>
+    /// The first piece that is not read to its end, and its file once it is open.
+    priv piece: u64
+    priv file: Option<Ref>
+    /// The part of the file that was read last, and which sample that begins with.
+    priv sound: Vec<f32>
+    priv begins: u64
+    /// How far the track is read.
+    priv frame: u64
+    priv block: std.ffi.MutPtr<f32>
+}
+
+priv fn Track.open(device: Device, folder: str, lines: [Line]) -> Track needs { Files } fails { Error } {
+    let pieces: Vec<Piece> = []
+    // Seconds that a file is said to have by its rate, which the marks correct.
+    let rate: f64 = 1.0
+    for line in lines {
+        match line {
+            .Stretch { device: d, at, rate: r } => if d == device {
+                let path = sound_path(folder, device, pieces.len())
+                let from = (at * RATE.to_f64()).round().to_u64()
+                pieces.push(Piece { path, from, until: from, pace: 1.0 })
+                rate = r
+            }
+            .Mark { device: d, samples, seconds } => if d == device && seconds > 0.0 {
+                pieces[pieces.len() - 1].pace = samples.to_f64() / seconds / rate
+            }
+            _ => {}
+        }
+    }
+    // Where another device took over, both have sound for a moment. Then the later one counts.
+    let next = std.u64.MAX
+    for n in 0..pieces.len() {
+        let i = pieces.len() - 1 - n
+        let p = pieces[i].from
+        pieces[i].until = std.num.min(p + (length(pieces[i].path)? * RATE.to_f64() / pieces[i].pace).round().to_u64(), next)
+        // The file of one that took over just before Vein crashed may be empty.
+        if pieces[i].until > p { next = p }
+    }
+    Track { device, pieces, piece: 0, file: .None, sound: [], begins: 0, frame: 0, block: Files.allocate(AT_ONCE, 4) }
+}
+
+fn Track.close(t: Track) needs { Files } {
+    if t.file is .Some(file) { let _ = Files.close(file) }
+    Files.free(t.block)
+}
+
+/// Where its last sound ends in a time during which it was on, in seconds. Without any that is where the time begins.
+priv fn Track.until(t: Track, w: Want) -> f64 {
+    let end = w.from
+    for p in t.pieces {
+        let (from, until) = (p.from.to_f64() / RATE.to_f64(), p.until.to_f64() / RATE.to_f64())
+        if until > from && from < w.until { end = std.num.max(end, std.num.min(until, w.until)) }
+    }
+    end
+}
+
+/// How loud each twentieth of a second is, up to so many frames. The track is at its start again afterwards.
+priv fn Track.loudness(mut t: Track, frames: u64) -> Vec<f64> needs { Files } fails { Error } {
+    let sound = Vec.filled(MOMENT, 0.0f32)
+    let out: Vec<f64> = []
+    for _ in 0..frames / MOMENT {
+        t.read(mut sound)?
+        out.push(decibels(sound))
+    }
+    if t.file is .Some(file) { let _ = Files.close(file) }
+    t.file = .None
+    t.piece = 0
+    t.frame = 0
+    out
+}
+
+/// Reads on.
+fn Track.read(mut t: Track, mut out: [f32]) needs { Files } fails { Error } {
+    let i: u64 = 0
+    while i < out.len() {
+        let now = t.frame + i
+        if t.piece == t.pieces.len() || now < t.pieces[t.piece].from {
+            out[i] = 0.0
+            i += 1
+            continue
+        }
+        let until = t.pieces[t.piece].until
+        if now >= until { t.end_piece(); continue }
+        if t.file is .None {
+            let file = open_sound(t.pieces[t.piece].path)?
+            t.file = .Some(file)
+            hand_over_floats(file)?
+            t.sound = []
+            t.begins = 0
+        }
+        let (from, pace) = (t.pieces[t.piece].from, t.pieces[t.piece].pace)
+        let at = (now - from).to_f64() * pace
+        let sample = at.to_u64()
+        // Two samples after this one are needed as well.
+        while sample + 2 >= t.begins + t.sound.len() && t.read_on()? {}
+        if sample >= t.begins + t.sound.len() {
+            // Core Audio has been seen to end a file early without an error.
+            if now + RATE / 10 < until { fail .System { what: "read ${t.pieces[t.piece].path} to its end", code: 0 } }
+            t.end_piece()
+            continue
+        }
+        // Most of an hour passes in here, so nothing else of the above is asked for every sample.
+        let (sound, begins, frame): ([f32], u64, u64) = (t.sound, t.begins, t.frame)
+        loop {
+            out[i] = between(sound, sample - begins, (at - sample.to_f64()).to_f32())
+            i += 1
+            at = (frame + i - from).to_f64() * pace
+            sample = at.to_u64()
+            if i == out.len() || frame + i == until || sample + 2 >= begins + sound.len() { break }
+        }
+    }
+    t.frame += out.len()
+}
+
+priv fn Track.end_piece(mut t: Track) needs { Files } {
+    if t.file is .Some(file) { let _ = Files.close(file) }
+    t.file = .None
+    t.piece += 1
+}
+
+/// Reads the next part of the file, and keeps the last samples of the one before. False at its end.
+priv fn Track.read_on(mut t: Track) -> bool needs { Files } fails { Error } {
+    let .Some(file) = t.file else { return false }
+    let frames = AT_ONCE.to_u32()
+    check(Files.read(file, mut frames, Samples { bytes: frames * 4, data: t.block }), "read ${t.pieces[t.piece].path}")?
+    if frames == 0 { return false }
+    let kept = std.num.min(t.sound.len(), 3)
+    t.begins += t.sound.len() - kept
+    let sound = Vec.filled(kept + frames.to_u64(), 0.0f32)
+    for i in 0..kept { sound[i] = t.sound[t.sound.len() - kept + i] }
+    let _ = Files.take(mut sound[kept..sound.len()], t.block, frames.to_u64() * 4)
+    t.sound = move sound
+    true
+}
+
+/// The sound a part of a sample after the one at `i`, on a curve through its four neighbours. Exactly at a sample it is that one.
+priv fn between(sound: [f32], i: u64, part: f32) -> f32 {
+    let last = sound.len() - 1
+    let (a, b, c, d) = (sound[if i > 0 { i - 1 } else { 0 }], sound[i], sound[std.num.min(i + 1, last)], sound[std.num.min(i + 2, last)])
+    b + 0.5 * part * (c - a + part * (2.0 * a - 5.0 * b + 4.0 * c - d + part * (3.0 * (b - c) + d - a)))
+}
+
+/// Seconds of a sound file by its own rate.
+priv fn length(path: str) -> f64 needs { Files } fails { Error } {
+    let file = open_sound(path)?
+    defer { let _ = Files.close(file) }
+    let format = Format {}
+    let bytes: u32 = 40
+    check(Files.get_format(file, FILE_FORMAT, mut bytes, mut format), "measure $path")?
+    let frames: i64 = 0
+    bytes = 8
+    check(Files.get_length(file, LENGTH, mut bytes, mut frames), "measure $path")?
+    frames.to_f64() / format.rate
+}

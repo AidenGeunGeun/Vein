@@ -1,0 +1,84 @@
+/// The page that asks for both permissions. Vein's window shows nothing else until macOS allows them. Its line moves with what the person has just
+/// allowed, and nothing that is heard there is kept.
+namespace app
+
+/// What macOS says about the two devices, in the order of the window's buttons.
+fn said() -> [record.Permission; 2] needs { record.Recorder } { [record.Recorder.permission(window.ASKED[0]), record.Recorder.permission(window.ASKED[1])] }
+
+/// Whether the person still has to allow one of them. What the Mac's owner forbids or macOS does not say, they cannot. While Vein records
+/// anyway, for a command, the window shows that.
+fn must_ask() -> bool needs { record.Recorder } { !(record.Recorder.state() is .Recording { .. }) && said().any({ p => p is .NotAsked | .Refused }) }
+
+/// What is heard at first: all that may be, so that nothing is missing in a first recording. Then what the person chose last.
+fn source(w: window.Window) -> record.Source needs { record.Recorder, window.Sys } {
+    w.source() ?? match (record.Recorder.permission(.Mac), record.Recorder.permission(.Microphone)) { (_, .Forbidden) => .Mac, (.Forbidden, _) => .Microphone, _ => .Both }
+}
+
+/// Keeps the page up to date until both are allowed or anything else happens, and returns what that was.
+fn ask_person(mut w: window.Window, wanted: std.sync.Channel<Option<Wanted>>, levels: std.sync.Channel<(record.Device, f32)>) -> window.Event
+    needs { record.Recorder, window.Sys, std.sys.Fs, std.sys.Clock }
+{
+    if !w.asks() { w.greet(said()) }
+    // The device whose button was clicked last. It is heard as soon as macOS allows it.
+    let heard: Option<record.Device> = .None
+    let beats = false
+    let complete: Option<std.time.Timer> = .None
+    let event: window.Event = loop {
+        let said = said()
+        w.ask(said)
+        if heard is .Some(_) && !w.seen() {
+            heard = .None
+            let _ = wanted.send(.None)
+            w.hear(0.0, 0.0)
+        }
+        while levels.try_recv() is .Ok((device, level)) {
+            if heard != .Some(device) { continue }
+            // From here on Vein hears what this Mac plays, and so its own heart.
+            if beats { w.beat(said) }
+            beats = false
+            w.hear(level, level)
+        }
+        if !w.visible() { break .Changed }
+        let done = !must_ask()
+        if done {
+            let since = complete ?? std.time.Timer.start()
+            complete = .Some(since)
+            if since.elapsed_ms() > REST_MS || record.Recorder.state() is .Recording { .. } { break .Changed }
+        }
+        match window.Window.next(mut w, if heard is .Some(_) || done { A_FRAME } else { A_MOMENT }) {
+            .None | .Some(.Changed) => {}
+            .Some(.Chosen { command: .Allow { device }, .. }) => {
+                heard = .Some(device)
+                beats = device is .Mac
+                w.hear(0.0, 0.0)
+                let _ = wanted.send(.Some(Wanted { device, heard: true }))
+            }
+            .Some(event) => break event
+        }
+    }
+    let _ = wanted.send(.None)
+    w.hear(0.0, 0.0)
+    event
+}
+/// How long both buttons stay red.
+priv const REST_MS: u64 = 1500
+
+/// A device that the person wants Vein to hear, and whether they want to see it `heard` as soon as they have allowed it.
+@derive(Copy) struct Wanted { device: record.Device, heard: bool }
+
+/// Lets the person allow the device that was last sent to `wanted`, then listens to it where it is to be heard, until something else is sent,
+/// and tells `levels` how loud it is. All of that takes a task of its own: the question of macOS can hold up whoever asks it.
+fn overhear(wanted: std.sync.Channel<Option<Wanted>>, levels: std.sync.Channel<(record.Device, f32)>)
+    needs { record.Recorder, Machine }
+{
+    while true {
+        let now = wanted.recv() ?? return
+        while wanted.try_recv() is .Ok(later) { now = later }
+        let .Some(Wanted { device, heard }) = now else { continue }
+        let_allow(device)
+        while heard && wanted.len() == 0 {
+            if !(record.Recorder.permission(device) is .Allowed) { std.sys.Clock.sleep(std.time.millis(100)); continue }
+            record.Recorder.overhear(device, || wanted.len() == 0, { level => let _ = levels.send((device, level)) }) ?? std.sys.Clock.sleep(std.time.seconds(1))
+        }
+    }
+}

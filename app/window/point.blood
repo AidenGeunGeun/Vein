@@ -1,0 +1,78 @@
+/// What the person and their agent show each other: a command brings a recording into sight, and asks what is there.
+namespace window
+
+/// What the window displays, whichever app has the keyboard. Times are in seconds.
+pub struct Displayed {
+    pub id: str
+    /// The words that the person has selected, and the time of the paragraph in which they begin.
+    pub selected: Option<(u64, str)>
+    /// The time of the paragraph that they read, which is the first one in sight.
+    pub reads: Option<u64>
+    /// Where its sound stands or plays, unless that is the very beginning.
+    pub at: Option<u64>
+    pub playing: bool
+}
+
+/// Brings the window above all others and shows a recording there, at the paragraph of a time. Nothing plays, and the keyboard stays with the
+/// app that the person is using. From any thread.
+pub fn show_at(id: str, at: Option<u64>) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    post(POINTED, Sys.retain(string(id)).raw.to_i64(), if at is .Some(seconds) { seconds.to_i64() } else { -1 })
+    post(BROUGHT)
+}
+
+/// None where no recording can be seen. From any thread.
+pub fn displayed() -> Option<Displayed> needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let answer = Sys.autorelease(Sys.new(Sys.object_class()))
+    Sys.perform_there(Sys.delegate(app()), Sys.selector(DISPLAYED), answer, true)
+    let all = kept(answer)
+    if all.is_empty() { return .None }
+    let selected = Sys.utf8(all[2]) ?? ""
+    .Some(Displayed {
+        id: Sys.utf8(all[0]) ?? ""
+        selected: if selected.is_empty() { .None } else { .Some((seconds_in(all[1]) ?? 0, selected)) }
+        reads: seconds_in(all[3]), at: seconds_in(all[4]), playing: Sys.integer(all[5]) > 0
+    })
+}
+priv const DISPLAYED: std.ffi.CStr = c"veinDisplayed:"
+
+priv fn seconds_in(number: Obj) -> Option<u64> needs { Sys } { if Sys.integer(number) < 0 { .None } else { .Some(Sys.integer(number).to_u64()) } }
+
+/// Ties to `answer` the ID, the time and the words of the selection, the time that is read, where the sound is and whether it plays. A time
+/// that is not there is below zero.
+@c_fn("vein_displayed")
+fn answer_displayed(this: Obj, _method: Selector, answer: Obj) {
+    provide { Sys } {
+        let p = parts(this)
+        let known = kept(Sys.scroll_of(p.text))
+        if known.is_empty() || Sys.length(known[0]) == 0 || !Sys.is_visible(Sys.window(p.text)) || !is_seen(p.text) { return }
+        let none = number(-1.0)
+        let selected = Sys.selection(p.text)
+        // The space above a paragraph belongs to the one before it, which has only that and perhaps its last line in sight here.
+        let read = Sys.character_at(p.text, Point { x: 0.0, y: Sys.visible(p.text).at.y + TOP + TEXT_LINE })
+        let (heard, plays) = (kept(p.voice), Sys.pace(p.voice) > 0.0)
+        let sounds = !heard.is_empty() && Sys.same_string(heard[0], known[0]) && Sys.integer(heard[1]) > 0
+        keep(answer, [
+            known[0]
+            time_at(p.text, known, selected.at) ?? none
+            Sys.part(Sys.string_in(p.text), selected)
+            time_at(p.text, known, read) ?? none
+            if sounds { heard[1] } else { none }
+            if sounds && plays { number(1.0) } else { none }
+        ])
+    }
+}
+
+/// The time of the paragraph that this letter of the text belongs to.
+priv fn time_at(text: Obj, known: [Obj], letter: u64) -> Option<Obj> needs { Sys } {
+    let times = kept(text)
+    let found: Option<Obj> = .None
+    for i in 1..known.len() {
+        if Sys.tag(times[FIRST_TIME + i - 1]).to_u64() > letter { break }
+        if Sys.integer(known[i]) >= 0 { found = .Some(known[i]) }
+    }
+    found
+}

@@ -1,0 +1,53 @@
+/// `vein tune`: how fast this Mac is, as a line for others.
+namespace app
+
+/// Where people report what Vein does on their Mac.
+const REPORTS: str = "https://github.com/AidenGeunGeun/Vein/discussions"
+
+/// What macOS says of this Mac.
+struct Mac { chip: chips.Chip, memory: u64, macos: str }
+
+fn Mac.this() -> Mac needs { std.sys.Process } {
+    let said = output("/usr/sbin/sysctl", ["-n", "hw.memsize", "kern.osproductversion"]) ?? ""
+    let lines: Vec<str> = [l.clone() for l in said.lines()]
+    if lines.len() < 2 { return Mac { chip: chips.Chip.this(), memory: 0, macos: "unknown" } }
+    Mac { chip: chips.Chip.this(), memory: std.num.parse_u64(lines[0]) ?? 0, macos: lines[1].clone() }
+}
+
+/// Tunes anew, whatever is known, and gives the line to whoever asks again when that is done. Where a part of the model is
+/// missing it says so instead.
+fn tune_now() -> Answer needs { Readiness, Desk, window.Sys, Machine } {
+    if Readiness.model() is .Missing { missing } { return .Later { note: missing.text() } }
+    if Readiness.neural() is .Missing { missing } { return .Later { note: missing.text() } }
+    if !Readiness.set_asked(true) { tune_again() }
+    let tuned = Readiness.tuned()
+    if tuned is .Not { why, .. } && why.is_empty() { return .Later { note: "" } }
+    let _ = Readiness.set_asked(false)
+    match tuned {
+        .Not { why, .. } => engine_stopped(why, "vein tune").answer()
+        .Found { tuning, .. } => .Text { text: "${line(Mac.this(), tuning, Readiness.neural() is .Open { .. }, window.low_power())}\n\nPaste this line at $REPORTS" }
+    }
+}
+
+/// Tunes anew, whatever is known.
+fn tune_again() needs { Readiness, Desk, Machine } {
+    keep(Readiness.tuned().anew())
+    Readiness.set_failed(false)
+    Readiness.set_alone(.None)
+    Readiness.try_anew()
+    // Where it is closed, the tuning follows when it is open.
+    if Readiness.neural() is .Closed | .Opening { .. } { Readiness.need_encoder(); Desk.tune_alone() } else { Desk.tune() }
+}
+
+/// Reads well by itself, and is a row of the table that collects them.
+priv fn line(mac: Mac, t: vein.Tuning, neural: bool, low_power: bool) -> str needs { std.sys.Process, std.sys.Fs } {
+    let alone = if t.gpu is .Some(speed) { times(speed) } else { "wrong text" }
+    let layers = t.settings.layers
+    let both = if t.both is .Some(speed) { if layers > 0 { "${times(speed)} with $layers layers on the Neural Engine" } else { "${times(speed)} with the Neural Engine" } }
+        else if neural { "wrong text with the Neural Engine" } else { "no Neural Engine" }
+    let cells: Vec<str> = [mac.chip.name.clone(), "${mac.chip.cores} GPU cores", "${mac.memory >> 30} GB", "macOS ${mac.macos}", "Vein ${version()}", "$alone on the GPU alone", both]
+    if low_power { cells.push("Low Power Mode") }
+    "| ${std.text.join(cells, " | ")} |"
+}
+
+priv fn times(speed: f64) -> str { "${speed.round().to_u64()}x" }

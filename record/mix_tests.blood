@@ -1,0 +1,42 @@
+/// What the sound of a recording is made of.
+namespace record
+
+/// Loudnesses of a minute in which the call speaks for two seconds, echoes in the microphone a little longer, and is then answered.
+priv fn talk(loud: f64, echo: f64, voice: f64, noise: f64) -> (Vec<f64>, Vec<f64>) {
+    let call: Vec<f64> = [if i % 120 < 40 { loud } else { -90.0 } for i in 0..1200]
+    let own: Vec<f64> = [if i % 120 < 45 { echo } else if i % 120 >= 60 && i % 120 < 100 { voice } else { noise } for i in 0..1200]
+    (call, own)
+}
+
+test "a voice is judged without the echo of the call, and changed neither with its noise nor for something hardly heard" {
+    let cases = [
+        (-10.0f64, -30.0f64, -40.0f64, -80.0f64, 30.0f64), (-10.0, -8.0, -20.0, -80.0, 10.0), (-10.0, -30.0, -40.0, -55.0, 20.0), (-10.0, -30.0, -60.0, -60.0, 0.0)
+        // Quiet music while somebody speaks.
+        (-60.0, -70.0, -30.0, -80.0, -5.0)
+    ]
+    for (loud, echo, voice, noise, expected) in cases {
+        let (call, own) = talk(loud, echo, voice, noise)
+        assert (20.0 * gain(call, own).log10() - expected).abs() < 0.01
+    }
+}
+
+test "noise that gets louder is no voice" {
+    let (call, _) = talk(-10.0, 0.0, 0.0, 0.0)
+    let own: Vec<f64> = [if i < 600 { -75.0 } else { -60.0 } for i in 0..1200]
+    assert gain(call, own) == 1.0
+}
+
+test "two loud voices at once stay below 1, and quieter sound stays as it is" {
+    let before = bend(-3.01)
+    for i in 0..601 {
+        let x = i.to_f32() / 100.0 - 3.0
+        let y = bend(x)
+        assert y > before && y - before < 0.011 && y.abs() < 1.0 && (x.abs() > 0.7 || y == x)
+        before = y
+    }
+}
+
+test "sound between two samples lies on the wave" {
+    let wave: Vec<f32> = [(0.4 * i.to_f64()).sin().to_f32() for i in 0..20]
+    for i in 1..18 { for part in [0.0f64, 0.25, 0.5, 0.75] { assert (between(wave, i, part.to_f32()).to_f64() - (0.4 * (i.to_f64() + part)).sin()).abs() < 0.002 } }
+}

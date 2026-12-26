@@ -1,0 +1,103 @@
+/// The two switches of the window, for this Mac's sound and the microphone: what the person wants to hear, now and the next time, and what
+/// macOS has to allow first.
+namespace app
+
+/// What the person wants to hear.
+struct Desired {
+    /// For the next recording: what they chose in the window last.
+    source: record.Source
+    /// The folder of the recording that runs, and what it hears. The rest is about just that, and gone once it is something else.
+    during: Option<(str, record.Source)> = .None
+    asked: Option<Asked> = .None
+    /// Why something did not begin.
+    wrong: str = ""
+}
+
+/// A device that macOS asks the person about now, and whether a recording begins once it may be heard.
+@derive(Copy) struct Asked { device: record.Device, begins: bool }
+
+/// Begins a recording, or lets the person allow it first.
+priv fn record(w: window.Window, mut desired: Desired, wanted: std.sync.Channel<Option<Wanted>>) needs { record.Recorder, window.Sys, Machine } {
+    desired.wrong = ""
+    if desired.asked is .Some(a) {
+        // What was turned on a moment ago is heard too, once it may be, and no second question comes before that.
+        if record.Recorder.permission(a.device) is .NotAsked { return allow(mut desired, a.device, .NotAsked, true, wanted) }
+        turn(w, mut desired, a.device, true, wanted)
+        if desired.wrong != "" { return }
+    }
+    match barred(desired.source) {
+        .Some((device, permission)) if permission != .Unknown => return allow(mut desired, device, permission, true, wanted)
+        _ => {}
+    }
+    desired.wrong = why_not(try { let _ = begin(.None, .None, desired.source, false)?; "" } catch { Problem { code, .. } => code, std.sys.IoError { .. } => "system" })
+}
+
+/// Turns a device on or off in the recording that runs, or for the next one, or lets the person allow it first.
+priv fn turn(w: window.Window, mut desired: Desired, device: record.Device, on: bool, wanted: std.sync.Channel<Option<Wanted>>)
+    needs { record.Recorder, window.Sys, Machine }
+{
+    desired.wrong = ""
+    if desired.asked is .Some(a) && a.device == device { desired.asked = .None }
+    // Nothing more to do where only the request for it is taken back.
+    let hears = if desired.during is .Some((_, source)) { source } else { desired.source }
+    if hears.devices().contains(device) == on { return }
+    let refused: Option<record.Error> = try {
+        if desired.during is .Some((folder, _)) { if !record.Recorder.turn(folder, device, on)? { return } }
+        else if on { record.Recorder.ready(device)? }
+        .None
+    } catch { why => .Some(why) }
+    match refused {
+        .None => {}
+        // One question at a time. This one comes with the recording.
+        .Some(.NotAllowed { permission: .NotAsked, .. }) if desired.asked is .Some(_) => {}
+        .Some(.NotAllowed { permission, .. }) => return allow(mut desired, device, permission, false, wanted)
+        .Some(why) => { desired.wrong = why_not(if why is .NoMicrophone { "no_microphone" } else { "system" }); return }
+    }
+    // A command may have turned on the other one, which is all that they left.
+    desired.source = desired.source.turned(device, on) ?? if device is .Mac { .Microphone } else { .Mac }
+    w.remember(desired.source)
+}
+
+/// Lets the person allow a device: with the question of macOS, or after a refusal in System Settings.
+priv fn allow(mut desired: Desired, device: record.Device, permission: record.Permission, begins: bool, wanted: std.sync.Channel<Option<Wanted>>)
+    needs { window.Sys }
+{
+    if permission is .NotAsked { desired.asked = .Some(Asked { device, begins }) } else { desired.wrong = not_allowed(device) }
+    let _ = wanted.send(.Some(Wanted { device, heard: false }))
+}
+
+/// Why nothing began, by the code of the problem.
+priv fn why_not(code: str) -> str {
+    let words = window.WORDS
+    match code { "" | "busy" => "", "no_microphone" => words.no_microphone, "disk_full" => words.disk_full, _ => words.not_started }
+}
+
+priv fn not_allowed(device: record.Device) -> str { "${called(device)} · ${window.WORDS.not_allowed}" }
+
+/// What is wrong with the sound that is recorded. Where one of two sides goes on, the other is named.
+priv fn trouble(first: record.Side, second: Option<record.Side>) -> str {
+    let words = window.WORDS
+    let (side, alone) = match second {
+        .None => (first, true)
+        .Some(other) => if first.trouble is .None { (other, false) } else { (first, other.trouble is .Some(_)) }
+    }
+    match side.trouble {
+        // Of a microphone that has not been there yet nothing is missing, and its button shows it.
+        .None | .Some(.Awaited) => ""
+        .Some(.NoMicrophone) => words.no_microphone
+        .Some(.NothingHeard) => if alone { words.no_sound } else { "${called(side.device)} ${words.silent}" }
+    }
+}
+
+priv fn called(device: record.Device) -> str { if device is .Mac { "Mac" } else { window.WORDS.mic } }
+
+priv fn level(side: Option<record.Side>) -> f32 { if side is .Some(s) { s.level } else { 0.0 } }
+
+/// Whether a device is on in the recording that runs, or for the next one, where it is `there`.
+priv fn switch(device: record.Device, desired: Desired, state: record.State, there: bool) -> window.Switch {
+    if desired.asked is .Some(a) && a.device == device { return .Coming }
+    // The only one of a recording is on from its start.
+    let source = if state is .Recording { source, .. } { source } else { desired.source }
+    let on = source.devices().contains(device)
+    if !there { .Gone { on } } else if !on { .Off } else if source is .Both && state.side(device) is .Some(side) && !side.heard { .Coming } else { .On }
+}

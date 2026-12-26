@@ -1,0 +1,65 @@
+/// Vein opened where it cannot stay: in its disk image, or downloaded and never moved. macOS runs the second from a new folder at each
+/// start, and keeps for ever what it compiles for the Neural Engine there. Both lie on a volume that nobody can write to.
+namespace app
+
+priv const INSTALLED: str = "/Applications/Vein.app"
+
+fn misplaced() -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    let found = output("/usr/bin/find", [bundle()?, "-maxdepth", "0", "-fstype", "rdonly"]) catch { std.sys.Nonzero { .. } => return false, _ => ? }
+    !found.is_empty()
+}
+
+fn not_installed() -> Problem { Problem {
+    code: "not_installed", message: "Vein works only from the folder Applications, and this one lies elsewhere."
+    next: "${command_in(INSTALLED)} status"
+    tell_person: "Open Vein in Finder and click its window, which moves it to Applications."
+} }
+
+/// Lets the person move Vein to Applications with a click, and goes on as the one there. Whoever has moved it already and opened this one
+/// by mistake is not asked. Where another version lies there, macOS wants a password or the one there does not start, Finder takes over.
+fn install() needs { window.Sys, Machine } fails { std.sys.IoError } {
+    let here = bundle()?
+    if !is_there(here) && !window.ask_to_move({ => copy(here) }) { return show_both(here)? }
+    try {
+        // This one has the same name for macOS, which may take it for the one that is meant, unless it is told to start another.
+        let options: Vec<str> = if runs()? { [] } else { ["-n"] }
+        open(INSTALLED, options, [])?
+    } catch { Problem { .. } => return show_both(here)?, _ => ? }
+    // The window of the other one comes over this one.
+    std.sys.Clock.sleep(std.time.millis(700))
+}
+
+/// Whether this version is there.
+priv fn is_there(here: str) -> bool needs { std.sys.Fs } {
+    let about = "Contents/Info.plist"
+    try { std.sys.Fs.read_text(std.path.join(here, about))? == std.sys.Fs.read_text(std.path.join(INSTALLED, about))? } catch { std.sys.IoError { .. } | std.Malformed { .. } => false }
+}
+
+/// Copies Vein to where nothing lies yet. It appears there only when it is whole.
+priv fn copy(here: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if std.sys.Fs.exists(INSTALLED) ?? true { return false }
+    let part = "$INSTALLED.part"
+    std.sys.Fs.remove_tree(part) ?? ()
+    try {
+        let _ = output("/usr/bin/ditto", [here.clone(), part.clone()])?
+        // The person has answered macOS's question about the download, and with this mark the copy would run from a folder of one start again.
+        // `ditto --noqtn` leaves it on files that have it themselves (macOS 27.4).
+        let _ = output("/usr/bin/xattr", ["-d", "-r", "com.apple.quarantine", part.clone()])?
+        std.sys.Fs.rename(part, INSTALLED)?
+        true
+    } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => { std.sys.Fs.remove_tree(part) ?? (); false } }
+}
+
+/// Opens in Finder the folder Applications, and before it the one in which the person opened Vein.
+priv fn show_both(here: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    open_in_mac([std.path.parent(INSTALLED) ?? ""])?
+    let said = output("/usr/bin/security", ["translocate-original-path", here.clone()]) catch { std.sys.Nonzero { .. } => return, _ => ? }
+    for line in said.lines() { if line.trim().starts_with("/") { open_in_mac(["-R", line.trim()])? } }
+}
+
+/// What `program` prints.
+fn output(program: str, arguments: [str]) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command(program)
+    for a in arguments { c.args.push(a.clone()) }
+    std.sys.Process.run(c)?.stdout
+}

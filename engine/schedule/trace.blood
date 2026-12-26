@@ -1,0 +1,49 @@
+/// What each unit did and when, on one clock, by the parts of a recording.
+namespace schedule
+
+@derive(Copy, Eq, Show) pub enum Unit { Cpu, Gpu, Neural }
+
+/// `Record` fills a command buffer for the encoder.
+@derive(Copy, Eq, Show) pub enum Job { Features, Record, Encode, Text }
+
+/// One piece of work on `parts` parts, from number `first` on.
+@derive(Copy) pub struct Work { pub unit: Unit, pub job: Job, pub first: u64, pub parts: u64, pub span: metal.Span }
+
+/// The way of a recording from sound to tokens. `rounds` are the decoder's work, and hold the tokens of each part.
+pub struct Trace { pub work: Vec<Work>, pub rounds: Vec<decoder.Round> }
+
+/// Milliseconds of the encoder's pieces of work, on either unit, and of the decoder's, added up. With several parts they
+/// overlap, so both together can be longer than the recording took.
+pub fn Trace.encoder_ms(t: Trace) -> f64 {
+    let ms: f64 = 0.0
+    for w in t.work { if w.job == .Encode { ms += w.span.ms() } }
+    ms
+}
+pub fn Trace.decoder_ms(t: Trace) -> f64 {
+    let ms: f64 = 0.0
+    for r in t.rounds { ms += r.ran.ms() }
+    ms
+}
+
+/// The spans of one unit, those of the GPU's encoder and decoder both included.
+pub fn Trace.spans(t: Trace, unit: Unit) -> Vec<metal.Span> {
+    let out: Vec<metal.Span> = [w.span for w in t.work if w.unit == unit]
+    if unit == .Gpu { for r in t.rounds { out.push(r.ran) } }
+    if unit == .Cpu { for r in t.rounds { out.push(r.recorded) } }
+    out
+}
+
+/// Seconds in which the unit did at least one thing. The GPU's encoder and decoder overlap, so this is less than their sum.
+pub fn Trace.busy(t: Trace, unit: Unit) -> f64 { covered(t.spans(unit)) }
+
+/// Seconds in which at least one of the spans lasts.
+pub fn covered(spans: [metal.Span]) -> f64 {
+    let sorted = spans.to_vec()
+    sorted.sort_by_key(|s| s.start)
+    let seconds: f64 = 0.0
+    let at: f64 = 0.0
+    for s in sorted {
+        if s.end > at { seconds += s.end - std.num.max(s.start, at); at = s.end }
+    }
+    seconds
+}

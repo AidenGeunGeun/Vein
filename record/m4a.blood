@@ -1,0 +1,108 @@
+/// The one file that stays of a recording: what players play, and beside it what each device brought, for whoever transcribes it again.
+namespace record
+
+/// `CMTime`
+@derive(Copy) @repr(C) priv struct Instant { priv value: i64, priv scale: i32 = 48000, priv flags: u32 = 1, priv epoch: i64 = 0 }
+
+/// Where the sound of a recording lies once it is encoded.
+pub fn sound_in(folder: str) -> str { std.path.join(folder, "sound.m4a") }
+
+/// By this name Vein knows the track of a device again. Players leave it alone, because it is switched off.
+pub fn Device.track(d: Device) -> str { match d { .Mac => "Vein mac", .Microphone => "Vein microphone" } }
+
+/// Samples a second and bits a second: enough for speech that somebody studies from, and for a side what the model hears.
+@derive(Copy) priv struct Quality { rate: u64, bits: u64 }
+priv const MIX: Quality = Quality { rate: 48000, bits: 64000 }
+priv const KEPT_SIDE: Quality = Quality { rate: 16000, bits: 32000 }
+priv const AAC: u64 = 0x61616320 // 'aac '
+priv const WRITING: i64 = 1
+
+/// An M4A while it is written. Its objects live until the pool around them closes.
+priv struct M4a { priv writer: Obj, priv format: Obj, priv tracks: Vec<Obj>, priv at: u64 }
+
+priv fn M4a.create(path: str, sides: bool) -> M4a needs { Sys, Files } fails { Error } {
+    let url = path_url(path)?
+    defer Files.release(url)
+    let .Some(writer) = Files.init_writer(Sys.alloc(Files.writer_class()), url, string("com.apple.m4a-audio"), 0) else { fail .System { what: "create $path", code: 0 } }
+    let _ = Sys.autorelease(writer)
+    let described: Option<Obj> = .None
+    check(Files.describe(0, FLOATS, 0, 0, 0, 0, 0, mut described), "encode")?
+    let .Some(format) = described else { fail .System { what: "encode", code: 0 } }
+    let m = M4a { writer, format: Sys.autorelease(format), tracks: [], at: 0 }
+    m.add(MIX, .None)
+    if sides { for device in [Device.Mac, .Microphone] { m.add(KEPT_SIDE, .Some(device)) } }
+    if !Files.start_writing(writer) { fail m.refused() }
+    Files.start_session(writer, Instant { value: 0 })
+    m
+}
+
+priv fn M4a.add(mut m: M4a, q: Quality, side: Option<Device>) needs { Sys, Files } {
+    let settings = dictionary([number(AAC), number(q.rate), number(1), number(q.bits)], ["AVFormatIDKey", "AVSampleRateKey", "AVNumberOfChannelsKey", "AVEncoderBitRateKey"])
+    let track = Sys.autorelease(Files.init_input(Sys.alloc(Files.input_class()), string("soun"), settings, m.format))
+    if side is .Some(device) {
+        Files.enable(track, false)
+        let name = Files.metadata(Files.metadata_class())
+        Files.set_identifier(name, string("udta/tnam"))
+        Files.set_data_type(name, string("com.apple.metadata.datatype.UTF-8"))
+        Files.set_value(name, string(device.track()))
+        Files.set_metadata(track, array([name]))
+    }
+    Files.add_input(m.writer, track)
+    m.tracks.push(track)
+}
+
+priv fn M4a.refused(m: M4a) -> Error needs { Files } {
+    .System { what: "encode", code: if Files.error(m.writer) is .Some(why) { Files.code(why).to_i32() } else { 0 } }
+}
+
+/// Writes the next `n` samples of every track, which begin at the same moment.
+priv fn M4a.write(mut m: M4a, sounds: [Vec<f32>], n: u64) needs { Sys, Files } fails { Error } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    for i in 0..m.tracks.len() {
+        while !Files.is_ready(m.tracks[i]) {
+            if Files.status(m.writer) != WRITING { fail m.refused() }
+            let _ = Files.wait(500)
+        }
+        let (block, piece): (Option<Obj>, Option<Obj>) = (.None, .None)
+        check(Files.block(0, 0, n * 4, 0, 0, 0, n * 4, 0, mut block), "encode")?
+        let .Some(bytes) = block else { fail m.refused() }
+        defer Sys.release(bytes)
+        check(Files.fill(sounds[i], bytes, 0, n * 4), "encode")?
+        check(Files.sound(0, bytes, m.format, n.to_i64(), Instant { value: m.at.to_i64() }, 0, mut piece), "encode")?
+        let .Some(sound) = piece else { fail m.refused() }
+        defer Sys.release(sound)
+        if !Files.append(m.tracks[i], sound) { fail m.refused() }
+    }
+    m.at += n
+}
+
+priv fn M4a.finish(m: M4a) needs { Files } fails { Error } {
+    Files.end_session(m.writer, Instant { value: m.at.to_i64() })
+    for t in m.tracks { Files.finish_input(t) }
+    if !Files.finish_writing(m.writer) { fail m.refused() }
+}
+
+priv fn make_m4a(folder: str) needs { std.sys.Fs, Sys, Files } fails { Error } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let w = Whole.open(folder)?
+    defer w.close()
+    w.balance()?
+    let sound = sound_in(folder)
+    let unchecked = "$sound.part"
+    // It never writes over a file, such as one from before a crash.
+    std.sys.Fs.remove(unchecked) ?? ()
+    let m = M4a.create(unchecked, w.tracks.len() > 1)?
+    loop {
+        let n = w.next()?
+        if n == 0 { break }
+        m.write(w.sounds, n) catch { why => { Files.cancel_writing(m.writer); fail why } }
+    }
+    m.finish()?
+    let written = (length(unchecked)? * RATE.to_f64()).round().to_u64()
+    if written != w.frames { fail .System { what: "$written of ${w.frames} frames are in $sound", code: 0 } }
+    std.sys.Fs.rename(unchecked, sound) catch { _ => fail .System { what: "write $sound", code: 0 } }
+}
+
+priv fn number(n: u64) -> Obj needs { Sys } { Sys.whole(Sys.number_class(), n) }

@@ -1,0 +1,27 @@
+namespace record
+
+test "the chosen one is heard, else the Mac's own, else that of macOS, and an iPhone only if it is chosen" {
+    let known = [
+        Microphone { uid: "own", name: "", device: 1, kind: .Own }, Microphone { uid: "phone", name: "", device: 2, kind: .Phone }
+        Microphone { uid: "buds", name: "", device: 3, kind: .Other }, Microphone { uid: "usb", name: "", device: 4, kind: .Other }
+    ]
+    let cases: [(Vec<u64>, str, u32, Vec<u32>, str); 10] = [
+        ([2, 3, 1], "", 3, [], "own")
+        ([1, 3], "buds", 1, [], "buds")
+        ([1, 2], "phone", 1, [], "phone")
+        ([1], "buds", 1, [], "own")
+        ([3, 4], "", 4, [], "usb")
+        ([2, 3, 4], "", 2, [], "buds")
+        ([2], "", 2, [], "")
+        ([], "", 0, [], "")
+        ([1, 3], "buds", 1, [3], "own")
+        ([3], "", 3, [3], "")
+    ]
+    for (all, chosen, standard, failed, expected) in cases {
+        let m = Microphones {
+            all: [known[i - 1].clone() for i in all], chosen: if chosen == "" { .None } else { .Some(Chosen { uid: chosen.clone(), name: "" }) }
+            standard: .Some(standard), failed: failed.clone()
+        }
+        assert (if m.used() is .Some(x) { x.uid } else { "" }) == expected
+    }
+}

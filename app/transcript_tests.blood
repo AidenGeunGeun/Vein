@@ -1,0 +1,120 @@
+namespace app
+
+priv fn at(seconds: u64) -> Time { Time { seconds } }
+
+/// The transcript of a recording with these paragraphs, `gaps` and an end.
+priv fn lecture(said: Vec<Paragraph>, gaps: Vec<Span> = [], ended: record.End = .Stopped, heard: Heard = .Speech, sides: Sides = .One) -> str {
+    let source = "/Users/a/\"강의\": 1\n.m4a"
+    let job = Job { id: "7k2m9xqa", title: "", source: source.clone(), date: "2026-12-22 14:00:12", language: .Some(Language { code: "ko" }), stage: .Running }
+    let whole: Vec<Paragraph> = [Paragraph { at: g.from, text: "", lost: .Some(Lost { until: g.until, side: g.side }) } for g in gaps]
+    whole.append_move(said.clone())
+    whole.sort_by({ (a: Paragraph, b: Paragraph) -> Ordering => a.at.cmp(b.at) })
+    About.of(job, Take { sound: source, gaps: gaps.clone(), ended }, at(5542), whole, heard, sides).markdown(whole)
+}
+
+test "a transcript with missing words says so, at their place and at the top, and one without speech that Vein knows too" {
+    let cut = lecture([Paragraph { at: at(0), text: "처음" }, Paragraph { at: at(1870), text: "중간", lost: .Some(Lost { until: at(1904) }) }, Paragraph { at: at(1904), text: "끝" }])
+    let .Some(about) = About.read(cut) else { assert false; return }
+    assert texts(about.missing) == ["0:31:10-0:31:44"]
+    assert about.heard is .Speech
+    assert cut.contains("[0:31:10] 중간 [missing until 0:31:44]\n")
+    for heard in [Heard.NoSpeech, .Unknown] {
+        let .Some(about) = About.read(lecture([Paragraph { at: at(0), text: "" }], [], .Stopped, heard)) else { assert false; return }
+        assert about.heard == heard
+    }
+}
+
+test "the gaps of a recording and its early end are named in the transcript, and known when it is transcribed again" {
+    let gaps = spans([record.Gap { at: 70.4, seconds: 9.2, side: .None }, record.Gap { at: 79.8, seconds: 0.01, side: .None }, record.Gap { at: 100.0, seconds: 2.0, side: .None }])
+    let text = lecture([Paragraph { at: at(0), text: "처음 이건" }, Paragraph { at: at(66), text: "말이" }, Paragraph { at: at(100), text: "끝" }], gaps, .Interrupted)
+    assert text.contains("[0:01:06] 말이\n\n[0:01:10] [missing until 0:01:20]\n\n[0:01:40] [missing until 0:01:42]\n\n[0:01:40] 끝\n")
+    let .Some(about) = About.read(text) else { assert false; return }
+    assert texts(about.missing) == ["0:01:10-0:01:20", "0:01:40-0:01:42"]
+    assert about.gaps == gaps && about.ended is .Interrupted
+}
+
+test "a gap of one side names it, and reads back" {
+    let gaps = spans([
+        record.Gap { at: 10.0, seconds: 5.5, side: .Some(.Microphone) }, record.Gap { at: 15.5, seconds: 1.0, side: .None }, record.Gap { at: 16.5, seconds: 3.0, side: .Some(.Microphone) }
+        record.Gap { at: 90.0, seconds: 1.0, side: .Some(.Mac) }
+    ])
+    let text = lecture([Paragraph { at: at(0), text: "처음" }], gaps)
+    assert text.contains("[0:00:10] [microphone missing until 0:00:20]\n\n[0:00:15] [missing until 0:00:17]\n\n[0:01:30] [mac missing until 0:01:31]\n")
+    let .Some(about) = About.read(text) else { assert false; return }
+    assert about.gaps == gaps && texts(gaps) == ["microphone 0:00:10-0:00:20", "0:00:15-0:00:17", "mac 0:01:30-0:01:31"]
+    assert [p.lost ?? Lost { until: at(0) } for p in spoken(text)][1..4].to_vec() == [Lost { until: s.until, side: s.side } for s in gaps]
+}
+
+test "a recording without any sound is told from one in which nobody speaks" {
+    let text = lecture([], [], .Stopped, .NoSound)
+    let .Some(about) = About.read(text) else { assert false; return }
+    assert about.heard is .NoSound && text.contains("(no sound)") && spoken(text).is_empty()
+}
+
+test "a transcript reads back as it was written, without the words that stand for missing ones" {
+    let said = spoken(lecture([Paragraph { at: at(0), text: "처음 [웃음]" }, Paragraph { at: at(30), text: "중간", lost: .Some(Lost { until: at(60) }) }]))
+    assert [p.text.clone() for p in said] == ["처음 [웃음]", "중간"]
+    assert said[0].lost is .None && said[1].at == at(30) && said[1].lost == .Some(Lost { until: at(60) })
+    assert spoken(lecture([Paragraph { at: at(0), text: "" }])).is_empty()
+    let lost = spoken(lecture([Paragraph { at: at(0), text: "", lost: .Some(Lost { until: at(30) }) }]))
+    assert lost.len() == 1 && lost[0].text.is_empty() && lost[0].lost == .Some(Lost { until: at(30) })
+}
+
+test "a header keeps what a file's name can hold" {
+    let .Some(about) = About.read(lecture([Paragraph { at: at(0), text: "---" }])) else { assert false; return }
+    assert about.source == "/Users/a/\"강의\": 1\n.m4a"
+    assert about.length == at(5542)
+    assert About.read("---\ntitle: another program's note\n---\ntext") is .None
+}
+
+test "the pages of a transcript hold all of it, whatever their size" {
+    let text = lecture([Paragraph { at: at(i * 33), text: "문단 $i 의 말" } for i in 0..40], [Span { from: at(33), until: at(40) }])
+    let whole = page(text, at(0), .None, 1_000_000)
+    assert whole.next is .None
+    // The smallest has room for less than one paragraph.
+    for room in [1u64, 100, 700] {
+        let pages: Vec<str> = []
+        let from = at(0)
+        loop {
+            let p = page(text, from, .None, room)
+            pages.push(p.text)
+            from = p.next ?? break
+        }
+        assert std.text.join(pages, "\n\n") == whole.text
+    }
+}
+
+test "reading starts with the paragraph that holds the time, and stops before the end asked for" {
+    let text = lecture([Paragraph { at: at(i * 33), text: "문단 $i" } for i in 0..10])
+    assert page(text, at(70), .Some(at(120)), 1_000_000).text == "[0:01:06] 문단 2\n\n[0:01:39] 문단 3"
+    assert page(text, at(66), .Some(at(66)), 1_000_000).text.is_empty()
+    assert page(text, at(9999), .None, 1_000_000).text == "[0:04:57] 문단 9"
+}
+
+test "reading where one side is missing starts with what the other says" {
+    let gap = Span { from: at(10), until: at(50), side: .Some(.Microphone) }
+    let text = lecture([Paragraph { at: at(0), text: "Mac continues." }, Paragraph { at: at(30), text: "And goes on." }], [gap])
+    let p = page(text, at(15), .Some(at(25)), 1_000_000)
+    assert p.text == "[0:00:00] Mac continues.\n\n[0:00:10] [microphone missing until 0:00:50]"
+    // The next page begins with the gap itself, and must not turn back.
+    let small = page(text, at(15), .None, 1)
+    assert small.text == "[0:00:00] Mac continues." && small.next == .Some(at(10))
+    assert page(text, at(10), .None, 1).text.starts_with("[0:00:10]")
+}
+
+test "the word for the microphone means something only where the sides stand apart, and the header says whether they do" {
+    let said = [Paragraph { at: at(0), text: "강의" }, Paragraph { at: at(5), text: "질문 있습니다.", from_microphone: true }]
+    let text = lecture(said.to_vec(), [], .Stopped, .Speech, .Apart)
+    assert text.contains("\nsides: apart (") && text.contains("\n[0:00:05] Mic: 질문 있습니다.\n")
+    assert [(p.text.clone(), p.from_microphone) for p in spoken(text)] == [("강의", false), ("질문 있습니다.", true)]
+    let one = spoken(lecture([Paragraph { at: at(0), text: "Mic: check, one, two." }], [], .Stopped, .Speech, .Together))
+    assert one[0].text == "Mic: check, one, two." && !one[0].from_microphone
+}
+
+test "reading from a time begins with whoever is still speaking then" {
+    let long = std.text.join(["단어가 이어지는 강의의 문장이다." for _ in 0..10], " ")
+    let text = lecture([Paragraph { at: at(0), text: long.clone() }, Paragraph { at: at(10), text: "네.", from_microphone: true }, Paragraph { at: at(30), text: long }], [], .Stopped, .Speech, .Apart)
+    assert page(text, at(12), .Some(at(13)), 1_000_000).text.starts_with("[0:00:00]")
+    assert page(text, at(10), .Some(at(13)), 1_000_000).text == "[0:00:10] Mic: 네."
+    assert page(text, at(31), .None, 1_000_000).text.starts_with("[0:00:30]")
+}

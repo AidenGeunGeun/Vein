@@ -1,0 +1,174 @@
+namespace decoder
+
+priv const HALVES: u64 = model.VOCABULARY * WIDTH * 2
+priv const PAIRS: u64 = model.VOCABULARY * WIDTH / 32 * 4
+
+priv fn random(mut state: u64) -> u64 { state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); state ^ (state >> 29) }
+
+/// Adds a decoder of the right shapes whose matrices all share the same random numbers: halves from 0.5 to 1 of either sign,
+/// read as 4-bit codes too, with random scales.
+pub fn add_random(mut f: model.Folder) {
+    let codes = f.weights.len()
+    let bytes = std.bytes.Bytes.with_capacity(HALVES + PAIRS + WIDTH * 4)
+    let state: u64 = 1
+    for _ in 0..HALVES / 8 { bytes.push_u64_le(random(mut state) & 0x83FF_83FF_83FF_83FF | 0x3800_3800_3800_3800) }
+    // Scale from 1/64 to 1/32, offset from -1/4 to -1/8, in so few bits that fp16 holds every weight exactly: the multiply for
+    // eight rows unpacks weights to fp16, that for one row to fp32.
+    for _ in 0..PAIRS / 4 { bytes.push_u32_le((random(mut state) & 0x03FC_03E0 | 0xB000_2400).to_u32()) }
+    for _ in 0..WIDTH { bytes.push_u32_le(1.0f32.to_bits()) }
+    f.weights.append_copy(std.bytes.Bytes.into_vec(move bytes))
+    let pairs = codes + HALVES
+    let ones = pairs + PAIRS
+
+    f.matrix("dec.embed", .F16, model.VOCABULARY, WIDTH, codes, 0)
+    f.matrix("dec.head.w", .Q4, model.VOCABULARY, WIDTH, codes, pairs)
+    f.tensor("dec.norm", .F32, ones, [WIDTH])
+    for i in 0..LAYERS {
+        let p = "dec.$i."
+        for (name, rows, cols, _) in MATRICES { f.matrix("$p$name.w", .Q4, rows, cols, codes, pairs) }
+        f.matrix("${p}cross.kv.w", .F16, 2 * WIDTH, DEPTH, codes, 0)
+        for name in ["input_layernorm", "post_attention_layernorm", "final_layernorm"] { f.tensor("$p$name", .F32, ones, [WIDTH]) }
+        for name in ["self.qn", "self.kn", "cross.qn", "cross.kn"] { f.tensor("$p$name", .F32, ones, [HEAD]) }
+    }
+}
+
+priv fn noise(gpu: metal.Gpu, rows: u64, mut state: u64) -> Clip needs { metal.Sys, std.Unsafe } fails { metal.Error } {
+    let frames = gpu.buffer(rows * DEPTH * 4, .Shared)?
+    let values: Vec<f32> = [(random(mut state) % 2000).to_f32() / 1000.0 - 1.0 for _ in 0..rows * DEPTH]
+    frames.write_floats(0, values)
+    Clip { frames, at: 0, rows }
+}
+
+/// Runs `body` with a decoder of random weights.
+priv fn on_random_model(body: |metal.Gpu, Decoder| -> () fails E) needs { std.sys.Host, metal.Sys, std.Unsafe }
+    fails { std.sys.IoError, std.os.Errno, metal.Error, model.Error, E }
+{
+    let dir = std.r#test.TempDir.with_prefix("vein-decoder")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let pool = metal.Pool.open()
+    defer metal.Pool.close(move pool)
+    let gpu = metal.Gpu.open("build/vein.metallib")?
+    let folder = model.Folder.new()
+    add_random(mut folder)
+    folder.write(dir.join("plain"))?
+    let plain = model.Model.open(dir.join("plain"))?
+    defer model.Model.close(move plain)?
+    pack(gpu, plain, gpu.wrap(plain.weights())?, |p| folder.add_packed(p))?
+    folder.write(dir.path())?
+    let m = model.Model.open(dir.path())?
+    defer model.Model.close(move m)?
+    let d = Decoder.load(gpu, m, gpu.wrap(m.weights())?)?
+    body(gpu, d)?
+}
+
+test "clips decoded side by side score as each does alone" {
+    provide { std.sys.Host, metal.Sys, std.Unsafe } {
+        on_random_model(|gpu, d| {
+            let state: u64 = 2
+            let clips: Vec<Clip> = []
+            let texts: Vec<Vec<u32>> = []
+            // One more than a tile of rows holds.
+            for i in 0..TILE + 1 {
+                clips.push(noise(gpu, 5 + 40 * i, mut state)?)
+                texts.push([(random(mut state) % model.VOCABULARY).to_u32() for _ in 0..3 + i])
+            }
+            let prompt: [u32] = [11, 12, 13, 14, 15, 16]
+            let together = d.force(clips, prompt, texts)?
+            for i in 0..clips.len() {
+                let alone = d.force([clips[i]], prompt, [texts[i].clone()])?[0].clone()
+                assert alone.len() == texts[i].len() * model.VOCABULARY
+                let largest: f32 = 0.0
+                let worst: f32 = 0.0
+                for j in 0..alone.len() {
+                    // The maxima below leave out what is not a number.
+                    assert alone[j].abs() < 1e6 && together[i][j].abs() < 1e6
+                    largest = std.num.max(largest, alone[j].abs())
+                    worst = std.num.max(worst, (alone[j] - together[i][j]).abs())
+                }
+                assert largest > 0.0 && worst < largest / 100.0
+            }
+        })?
+    }
+}
+
+test "a text without its end token is cut" {
+    provide { std.sys.Host, metal.Sys, std.Unsafe } {
+        on_random_model(|gpu, d| {
+            let state: u64 = 4
+            let clip = noise(gpu, 20, mut state)?
+            let endless = only_text(d, clip, 0xFFFF_FFFF)?
+            assert endless.cut && endless.tokens.len() == PLACES - 6
+            let end = endless.tokens[9]
+            let ended = only_text(d, clip, end)?
+            assert !ended.cut && ended.tokens.len() <= 9 && !ended.tokens.contains(end)
+        })?
+    }
+}
+
+priv fn only_text(d: Decoder, clip: Clip, end: u32) -> Text needs { metal.Sys, std.Unsafe } fails { metal.Error } {
+    let decoding = Decoding.new([11, 12, 13, 14, 15, 16], end, SLOTS)
+    defer Decoding.close(move decoding)
+    decoding.offer(0, clip)
+    while d.advance(mut decoding)? is .Some(round) { if round.ended.try_remove(0) is .Some(text) { return text } }
+    fail metal.Error { what: "the clip has no text" }
+}
+
+/// Keeps the GPU's queue busy for some milliseconds.
+priv fn stall(gpu: metal.Gpu, clip: Clip, scratch: metal.Buffer) -> metal.Running
+    needs { metal.Sys } fails { metal.Error }
+{
+    let work = gpu.pipeline("decoder_frames", [])?
+    let c = gpu.commands()
+    let e = c.encoder(.Serial)
+    e.set_pipeline(work)
+    e.set_buffer(0, clip.frames, 0)
+    e.set_buffer(4, scratch, 0)
+    e.set_words(6, [clip.rows.to_u32()])
+    for _ in 0u64..2000 { e.dispatch(metal.Size { w: DEPTH / 4, h: clip.rows }, metal.Size { w: 1 }) }
+    e.end()
+    c.commit()
+}
+
+/// The texts of clips offered in this order, each as long as a slot holds.
+priv fn texts_of(d: Decoder, gpu: metal.Gpu, clips: [Clip], order: [u64]) -> Vec<Vec<u32>>
+    needs { metal.Sys, std.Unsafe } fails { metal.Error }
+{
+    let scratch = gpu.buffer(clips[0].rows * DEPTH * 2, .Private)?
+    let stalls: Vec<metal.Running> = []
+    defer metal.drain(move stalls)
+    let decoding = Decoding.new([11, 12, 13, 14, 15, 16], 0xFFFF_FFFF, SLOTS)
+    defer Decoding.close(move decoding)
+    for i in order { decoding.offer(i, clips[i]) }
+    let texts: Vec<Vec<u32>> = [[] for _ in clips]
+    while d.advance(mut decoding)? is .Some(round) {
+        // The round that brings the next clips then runs long after the CPU looks at their slots.
+        if !round.ended.is_empty() { stalls.push(stall(gpu, clips[0], scratch)?) }
+        for t in round.ended { texts[t.clip] = t.tokens.clone() }
+    }
+    texts
+}
+
+@tag("slow")
+test "a clip that waited for a slot gets its own text" {
+    provide { std.sys.Host, metal.Sys, std.Unsafe } {
+        on_random_model(|gpu, d| {
+            let state: u64 = 3
+            let clips: Vec<Clip> = []
+            for _ in 0..2 * SLOTS { clips.push(noise(gpu, 20, mut state)?) }
+            let forth: Vec<u64> = [i for i in 0..clips.len()]
+            let back: Vec<u64> = [clips.len() - 1 - i for i in forth]
+            let texts = texts_of(d, gpu, clips, forth)?
+            let again = texts_of(d, gpu, clips, back)?
+            for i in 0..clips.len() { assert !texts[i].is_empty() && texts[i] == again[i] }
+            assert texts[0] != texts[SLOTS]
+        })?
+    }
+}
+
+test "Chinese and Japanese parts join without a space, whoever names the language" {
+    assert join(["今日は、2026年です。", "OK、行きましょう。"], "auto") == "今日は、2026年です。OK、行きましょう。"
+    assert join(["안녕하세요.", "반갑습니다."], "auto") == "안녕하세요. 반갑습니다."
+    assert join(["the word 今日", "means today"], "auto") == "the word 今日 means today"
+    assert join(["A・B", "です"], "auto") == "A・B です"
+    assert join(["OK", "OK"], "zh") == "OKOK"
+}

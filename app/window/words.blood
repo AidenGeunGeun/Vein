@@ -1,0 +1,117 @@
+/// Every word of the window.
+namespace window
+
+pub struct Words {
+    pub today: str = "Today", pub yesterday: str = "Yesterday"
+    /// What a recording is called, before its date and time.
+    pub recording: str = "Recording"
+    /// Without a transcript: what is recorded, what was while the model is still on its way, and its row.
+    pub now_recording: str = "Recording", pub text_later: str = "Text comes after you stop"
+    pub safe: str = "Your recording is safe"
+    pub waiting: str = "Waiting", pub saved: str = "Saved"
+    /// The button for it and for all, and what stands above when it is asked for. After the last ones a time follows.
+    priv transcribe: str = "Transcribe", priv transcribe_all: str = "Transcribe All"
+    pub by_itself: str = "Starts by itself"
+    pub done_in: str = "done in about"
+    /// After how long words are missing.
+    pub missing: str = "missing"
+    pub no_speech: str = "No speech"
+    /// Both sides became one text, in which nothing tells them apart.
+    pub together: str = "Microphone and Mac together"
+    pub no_sound: str = "No sound"
+    pub unknown_language: str = "Contains a language Vein does not know"
+    /// Why a recording ended, did not begin, or hears nothing.
+    pub disk_full: str = "Disk full"
+    pub interrupted: str = "Interrupted"
+    pub no_microphone: str = "No microphone"
+    pub silent: str = "silent"
+    pub not_allowed: str = "Not allowed"
+    pub not_started: str = "Not started"
+    /// Why the model does not come, where so many GB have to be free, and what stands over a text that the Mac may have got wrong.
+    pub broken_off: str = "Download paused"
+    pub gigabytes_needed: str = "GB must be free"
+    pub wrong_text: str = "Text may be wrong on this Mac"
+    /// Why a recording cannot be heard any more.
+    priv no_file: str = "File missing"
+    /// Why a recording failed. The first follows the ending of a file's name.
+    pub unknown_kind: str = "files cannot be opened, so convert this one to .m4a."
+    pub unreadable: str = "This file cannot be read: try another copy, or convert it to .m4a."
+    pub soundless: str = "This file has no sound."
+    pub gone: str = "This file is no longer there."
+    pub withheld: str = "The other app did not hand over the file, so save it to a folder first."
+    pub forbidden: str = "macOS does not let Vein open this file."
+    pub broken: str = "The transcription stopped."
+    priv open: str = "Open…"
+    priv open_file: str = "Open file"
+    priv record: str = "Record"
+    priv stop: str = "Stop Recording"
+    priv microphone: str = "Microphone"
+    /// The microphone that Vein chooses by itself.
+    priv automatic: str = "Automatic"
+    priv this_mac: str = "This Mac’s sound"
+    /// The microphone, where there is little room.
+    pub mic: str = "Mic"
+    /// How it goes with one of the two, after its name, and why the only one that is on stays on.
+    priv on: str = "on"
+    priv off: str = "off"
+    priv coming: str = "turning on"
+    priv mac_first: str = "To turn it off, turn on this Mac’s sound first."
+    priv microphone_first: str = "To turn it off, turn on the microphone first."
+    /// What a click makes of the window.
+    priv dark: str = "Dark mode", priv light: str = "Light mode"
+    /// What a click does in the window that shows where Vein belongs.
+    priv move_in: str = "Click to move Vein to Applications"
+    /// The page that asks for both permissions: the sentence, what is below the buttons, and what VoiceOver says of one that is allowed.
+    priv allow_each: str = "Click each one to allow it"
+    priv lectures: str = "lectures in a room"
+    priv videos: str = "Zoom and videos"
+    priv allowed: str = "Allowed"
+    /// While Vein gets ready: before the name of the chip, and what macOS and Vein do then.
+    pub ready_for: str = "Getting ready for your"
+    pub wakes: str = "Waking up the Neural Engine", pub tunes: str = "Tuning"
+    /// The show, and what Vein finds out of it before: where the Mac was slower than it can be, what reached a speed, the second one together with the first, and the same after an agent has found something faster.
+    pub low_power: str = "in Low Power Mode"
+    pub gpu: str = "GPU", pub both: str = "GPU + Neural Engine"
+    pub before: str = "Before", pub now: str = "Now"
+    /// What it asks for on a chip that nobody has tuned: a sentence before the one that names the chip, the button, and what stands under it.
+    priv only_ours: str = "We could only tune Vein by hand on an M4 Pro."
+    priv copy_prompt: str = "Copy prompt for your agent", priv copied: str = "Copied"
+    priv agents: str = "Claude Code, Codex, Antigravity"
+    priv request: str = "If it gets faster, your agent opens a pull request."
+    priv this_speed: str = "Speed of This Mac"
+    priv file: str = "File"
+    priv edit: str = "Edit"
+    priv view: str = "View"
+    priv sidebar: str = "Sidebar"
+    priv window: str = "Window"
+    priv about: str = "About Vein"
+    /// The menu, the button once there is one, and the row in the settings.
+    priv look_for_updates: str = "Check for Updates…", priv update: str = "Update", priv updates: str = "Updates"
+    /// The settings, and what stands in their window.
+    priv settings: str = "Settings…", priv vein_settings: str = "Vein Settings"
+    priv language: str = "Language", priv detect: str = "Detect automatically"
+    priv tune_again: str = "Tune Again", priv getting_ready: str = "Getting ready"
+    priv for_agents: str = "Agents", priv copy_for_agents: str = "Copy prompt", priv others: str = "Claude Code, Codex and others can use Vein"
+    priv hide: str = "Hide Vein", priv hide_others: str = "Hide Others", priv show_all: str = "Show All"
+    priv quit: str = "Quit Vein"
+    priv close: str = "Close"
+    priv minimize: str = "Minimize"
+    priv play: str = "Play", priv play_here: str = "Play from Here", priv pause: str = "Pause", priv position: str = "Position", priv speed: str = "Speed"
+    priv rename: str = "Rename"
+    priv reveal: str = "Show in Finder"
+    priv again: str = "Transcribe Again"
+    priv stop_transcribing: str = "Stop Transcribing"
+    priv delete: str = "Move to Trash"
+    priv undo: str = "Undo"
+    priv redo: str = "Redo"
+    priv cut: str = "Cut"
+    priv copy: str = "Copy", priv copy_times: str = "Copy with Times"
+    priv paste: str = "Paste"
+    priv select_all: str = "Select All"
+    priv find: str = "Find…"
+    priv find_next: str = "Find Next"
+    priv find_previous: str = "Find Previous"
+    priv find_all: str = "Find in All Recordings"
+}
+
+pub const WORDS: Words = Words {}

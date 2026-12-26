@@ -1,0 +1,233 @@
+/// The line, of which there is only one. It lies above the foot, fills with red as something comes, and moves with the sound while Vein
+/// records. Silence is flat. It goes from place to place and is never exchanged for another line.
+namespace window
+
+/// `room` holds the grey of the line and the red, which lies over it from the left and is cut out by `wave`. `under` is the same shape for the grey.
+@derive(Copy) struct Vein { room: Obj, grey: Obj, red: Obj, wave: Obj, under: Obj, clock: Obj }
+
+/// Room above and below for the highest beat, and how far the loudest sound swings.
+priv const SWING: f64 = 100.0
+priv const LOUDEST: f64 = 20.0
+
+fn Vein.open() -> Vein needs { Sys } {
+    let nothing = Rect { at: Point {}, size: Size { w: 0.0, h: 2.0 * SWING } }
+    let (room, grey, red) = (veil(CLEAR, nothing, 0), plate(LINE, nothing, 0), plate(RED, nothing, 0))
+    let wave = stroke_of(THICK)
+    for name in [HEARD.0, HEARD.1, LOUD.0, LOUD.1, PHASE, DRAWN, WORK, QUICK, WORKS, WORKED, PART.0, PART.1, PLACE.0, PLACE.1] { Sys.set_number(wave, number(0.0), string(name)) }
+    Sys.set_number(wave, number(THICK), string(THICKNESS))
+    let under = stroke_of(THICK)
+    Sys.set_mask(layer(red), .Some(wave))
+    Sys.add(room, grey)
+    Sys.add(room, red)
+    unseen(room)
+    // macOS calls [[flow]] before every other frame as long as something is heard and the window can be seen.
+    let flows = Sys.autorelease(Sys.new(class_of(c"VeinFlow", Sys.object_class(), [(c"veinFlow:", Sys.flow_code().raw(), c"v@:@")])))
+    keep(flows, [wave, room, under])
+    let _ = draw(wave, room, under)
+    let clock = Sys.frames(room, flows, Sys.selector(c"veinFlow:"))
+    Sys.set_pace(clock, Pace { least: 60.0, most: 60.0, best: 60.0 })
+    Sys.set_paused(clock, true)
+    // Also while the mouse is held down somewhere. macOS knows the name for all such modes only by its address.
+    for mode in ["kCFRunLoopDefaultMode", "NSEventTrackingRunLoopMode"] { Sys.add_clock(clock, Sys.run_loop(Sys.run_loop_class()), string(mode)) }
+    Vein { room, grey, red, wave, under, clock }
+}
+
+/// Lays the line down from `at` on, so many points long, red up to this share of it. Without a place it goes.
+fn Vein.lie(v: Vein, at: Option<Rect>, share: f64, resizing: u64) needs { Sys } {
+    if at is .Some(to) {
+        let from = Sys.frame(v.room).size.w
+        let was = if from > 0.0 { Sys.frame(v.red).size.w / from } else { 0.0 }
+        // The red has its own pace. Where only the whole line moves, it goes along.
+        v.fill(to.size.w, share, if (was - share).abs() > 0.001 { INTRODUCE } else { MOVE })
+    }
+    // The two parts have their new sizes already.
+    Sys.set_resizes(v.room, false)
+    let room: Option<Rect> = match at {
+        .Some(to) => .Some(Rect { at: Point { x: to.at.x, y: to.at.y - SWING }, size: Size { w: to.size.w, h: 2.0 * SWING } })
+        .None => .None
+    }
+    stand(v.room, room, resizing)
+    Sys.set_resizes(v.room, true)
+}
+
+/// Makes this share of a line of `long` points red. A part without a width keeps none when the window changes: AppKit would give it one.
+fn Vein.fill(v: Vein, long: f64, share: f64, feel: Feel, after: f64 = 0.0) needs { Sys } {
+    // Where the line is alone in the window, the red lies on the grey.
+    if Sys.real(Sys.number_of(v.wave, string(THICKNESS))) > THICK { place(v.grey, Rect { at: Point {}, size: Size { w: long, h: 2.0 * SWING } }, WIDTH) }
+    else { slide(v.grey, Rect { at: Point { x: long * share, y: SWING - HAIRLINE / 2.0 }, size: Size { w: long * (1.0 - share), h: HAIRLINE } }, feel, if share < 1.0 { LEFT + WIDTH } else { LEFT }, after) }
+    slide(v.red, Rect { at: Point {}, size: Size { w: long * share, h: 2.0 * SWING } }, feel, if share > 0.0 { WIDTH + RIGHT } else { RIGHT }, after)
+}
+
+/// Lets the red beat once, in the shape of the icon.
+fn Vein.beat(v: Vein, b: Beat) needs { Sys } {
+    if calm() { return }
+    keep(v.wave, [number(b.from), number(b.long), number(b.high), number(b.rises), number(b.falls)])
+    Sys.set_paused(v.clock, false)
+}
+
+/// Leaves the line as one sees it now. Nothing that was still to come does, and a beat falls flat.
+fn Vein.stop(v: Vein) needs { Sys } {
+    let beat = kept(v.wave)
+    if beat.len() > 0 { keep(v.wave, [beat[0], beat[1], beat[2], beat[3], number(std.num.min(Sys.real(beat[4]), Sys.time()))]) }
+    for part in [v.grey, v.red] {
+        let seen = Sys.seen_now(layer(part)) ?? layer(part)
+        let now = Rect { at: Sys.position(seen), size: Sys.bounds(seen).size }
+        Sys.end_animations(layer(part))
+        Sys.set_frame(part, now)
+    }
+}
+
+/// A beat of the heart: `long` points of the line, the first of them at `from`, and at its highest `high`. It rises at one time of the clock
+/// that draws, and falls flat at another.
+@derive(Copy) struct Beat { from: f64 = 0.0, long: f64 = 1.0, high: f64 = 0.0, rises: f64 = 0.0, falls: f64 = 0.0 }
+
+/// The one that a wave keeps, as high as it is at that time.
+priv fn beat_of(wave: Obj, time: f64) -> Beat needs { Sys } {
+    let n = [Sys.real(o) for o in kept(wave)]
+    if n.is_empty() || time > n[4] + REST * MOVE.seconds { return Beat {} }
+    Beat { from: n[0], long: n[1], high: n[2] * (moved(time - n[3]) - moved(time - n[4])), falls: n[4] }
+}
+
+/// How much of its way a movement has made after so many seconds.
+priv fn moved(seconds: f64) -> f64 {
+    let turned = std.f64.TAU * std.num.max(seconds, 0.0) / MOVE.seconds
+    1.0 - (1.0 + turned) * (-turned).exp()
+}
+
+/// How high the line of the icon is at `x`, from 0 to 1.
+priv fn icon_at(x: f64) -> f64 {
+    let up = 0.0
+    for (at, wide, high) in WAVES { up += high * (-(x - at) * (x - at) / (2.0 * wide * wide)).exp() }
+    up
+}
+priv const WAVES: [(f64, f64, f64); 4] = [(0.201, 0.062, 0.40), (0.402, 0.066, -1.02), (0.603, 0.066, 1.02), (0.805, 0.062, -0.28)]
+
+/// One beat of the line, as large as a symbol.
+fn small_beat() -> Obj needs { Sys } {
+    let beat = veil(RED, square(0.0, 0.0, ICON), 0)
+    let (wave, path) = (stroke_of(THICK), Sys.new_path())
+    let points = [Point { x: (ICON - SYMBOL) / 2.0 + i.to_f64() * SYMBOL / 40.0, y: ICON / 2.0 + 0.38 * SYMBOL * icon_at(i.to_f64() / 40.0) } for i in 0..=40]
+    Sys.add_lines(path, 0, points, points.len())
+    Sys.set_path(wave, path)
+    Sys.release_path(path)
+    Sys.set_mask(layer(beat), .Some(wave))
+    beat
+}
+
+/// A line so thick that has no path yet.
+priv fn stroke_of(thick: f64) -> Obj needs { Sys } {
+    let wave = Sys.autorelease(Sys.new(Sys.shape_class()))
+    Sys.set_stroke(wave, Sys.plain_color(color(BLACK)))
+    Sys.set_no_fill(wave, .None)
+    Sys.set_line_width(wave, thick)
+    Sys.set_line_join(wave, string("round"))
+    wave
+}
+
+/// Lets the line move with sounds this loud, from 0 to 1: one swings it up, the other down.
+fn Vein.hear(v: Vein, above: f64, below: f64) needs { Sys } {
+    // The root lets speech be seen beside the loudest sound there can be.
+    Sys.set_number(v.wave, number(above.sqrt()), string(HEARD.0))
+    Sys.set_number(v.wave, number(below.sqrt()), string(HEARD.1))
+    Sys.set_paused(v.clock, false)
+}
+
+/// Lets a part of the line move in long waves so many points high, and so quickly, as long as Vein works: `from` one share of it `to` another.
+fn Vein.work(v: Vein, high: f64, quick: f64, from: f64 = 0.0, to: f64 = 1.0) needs { Sys } {
+    if calm() { return }
+    for (name, share) in [(PART.0, from), (PART.1, to)] { Sys.set_number(v.wave, number(share), string(name)) }
+    // Waves that begin are in their place. Those that are there go to the next one.
+    if Sys.real(Sys.number_of(v.wave, string(WORKS))) == 0.0 { for (name, share) in [(PLACE.0, from), (PLACE.1, to)] { Sys.set_number(v.wave, number(share), string(name)) } }
+    Sys.set_number(v.wave, number(high), string(WORK))
+    if quick > 0.0 { Sys.set_number(v.wave, number(quick), string(QUICK)) }
+    Sys.set_paused(v.clock, false)
+}
+
+/// Lets the line lie flat at once, so thick from now on.
+fn Vein.rest(v: Vein, thick: f64) needs { Sys } {
+    for name in [HEARD.0, HEARD.1, LOUD.0, LOUD.1, WORK, WORKS] { Sys.set_number(v.wave, number(0.0), string(name)) }
+    Sys.set_number(v.wave, number(thick), string(THICKNESS))
+    keep(v.wave, [])
+    Sys.set_line_width(v.under, thick)
+    // Where the line is alone in the window, what is still to come moves with it.
+    Sys.set_mask(layer(v.grey), if thick > THICK { .Some(v.under) } else { .None })
+    Sys.set_paused(v.clock, draw(v.wave, v.room, v.under))
+}
+
+/// What the wave knows about itself: how loud it is to be above and below, how loud it is, how far it has come, and when it was drawn. Then
+/// how high its long waves are to be and how quick, how high they are, how far they have come, where they are to be and where they are. And how
+/// thick it is.
+priv const HEARD: (str, str) = ("veinHeardAbove", "veinHeardBelow")
+priv const LOUD: (str, str) = ("veinLoudAbove", "veinLoudBelow")
+priv const PHASE: str = "veinPhase"
+priv const DRAWN: str = "veinDrawn"
+priv const WORK: str = "veinWork"
+priv const QUICK: str = "veinQuick"
+priv const WORKS: str = "veinWorks"
+priv const WORKED: str = "veinWorked"
+priv const PART: (str, str) = ("veinPartFrom", "veinPartTo")
+priv const PLACE: (str, str) = ("veinPlaceFrom", "veinPlaceTo")
+priv const THICKNESS: str = "veinThickness"
+
+/// The next moment of the wave.
+@c_fn("vein_flow")
+fn flow(this: Obj, _method: Selector, clock: Obj) {
+    provide { Sys } {
+        let wave = kept(this)[0]
+        let seconds = std.num.clamp(Sys.next_frame(clock) - Sys.real(Sys.number_of(wave, string(DRAWN))), 0.0, 0.05)
+        for (heard, loud) in [(HEARD.0, LOUD.0), (HEARD.1, LOUD.1)] {
+            let to = Sys.real(Sys.number_of(wave, string(heard)))
+            let now = Sys.real(Sys.number_of(wave, string(loud)))
+            // Up faster than down, as the ear takes it.
+            now += (to - now) * (1.0 - (-seconds / if to > now { 0.04 } else { 0.12 }).exp())
+            if to == 0.0 && now < 0.004 { now = 0.0 }
+            Sys.set_number(wave, number(now), string(loud))
+        }
+        let (to, now) = (Sys.real(Sys.number_of(wave, string(WORK))), Sys.real(Sys.number_of(wave, string(WORKS))))
+        now += (to - now) * (1.0 - (-seconds / 0.2).exp())
+        if to == 0.0 && now < 0.1 { now = 0.0 }
+        Sys.set_number(wave, number(now), string(WORKS))
+        for (name, at) in [(PART.0, PLACE.0), (PART.1, PLACE.1)] {
+            let place = Sys.real(Sys.number_of(wave, string(at)))
+            Sys.set_number(wave, number(place + (Sys.real(Sys.number_of(wave, string(name))) - place) * (1.0 - (-seconds / 0.2).exp())), string(at))
+        }
+        Sys.set_number(wave, number(Sys.real(Sys.number_of(wave, string(WORKED))) + seconds * Sys.real(Sys.number_of(wave, string(QUICK)))), string(WORKED))
+        Sys.set_number(wave, number(Sys.next_frame(clock)), string(DRAWN))
+        Sys.set_number(wave, number(Sys.real(Sys.number_of(wave, string(PHASE))) + seconds), string(PHASE))
+        Sys.set_paused(clock, draw(wave, kept(this)[1], kept(this)[2]))
+    }
+}
+
+/// Draws the wave as loud and as far as it is, and tells whether it is flat, for then it stays so by itself. It lies flat at both ends of
+/// the line, and in silence longer than any line.
+priv fn draw(wave: Obj, room: Obj, under: Obj) -> bool needs { Sys } {
+    let (above, below) = (LOUDEST * Sys.real(Sys.number_of(wave, string(LOUD.0))), LOUDEST * Sys.real(Sys.number_of(wave, string(LOUD.1))))
+    let beat = beat_of(wave, Sys.real(Sys.number_of(wave, string(DRAWN))))
+    let (works, worked) = (Sys.real(Sys.number_of(wave, string(WORKS))), Sys.real(Sys.number_of(wave, string(WORKED))))
+    let (from, to) = (Sys.real(Sys.number_of(wave, string(PLACE.0))), Sys.real(Sys.number_of(wave, string(PLACE.1))))
+    let flat = above == 0.0 && below == 0.0 && works == 0.0 && beat.falls == 0.0
+    let long = if flat { HUGE } else { Sys.frame(room).size.w }
+    let t = Sys.real(Sys.number_of(wave, string(PHASE)))
+    let points: Vec<Point> = []
+    let steps = if flat { 1 } else { (long / 1.5).to_u64() + 1 }
+    for i in 0..=steps {
+        let x = long * i.to_f64() / steps.to_f64()
+        let ends = (std.f64.PI * i.to_f64() / steps.to_f64()).sin()
+        let up = (x * 0.21 + t * 9.0).sin() * 0.5 + (x * 0.093 - t * 13.0).sin() * 0.7 + (x * 0.37 + t * 21.0).sin() * 0.35
+        points.push(Point { x, y: SWING + (if up > 0.0 { above } else { below }) * ends * up * (0.55 + 0.45 * (x * 0.027 + t * 3.0).sin()) + beat.high * icon_at((x - beat.from) / beat.long) + if works == 0.0 { 0.0 } else { works * long_wave(x - from * long, (to - from) * long, worked) } })
+    }
+    let path = Sys.new_path()
+    Sys.add_lines(path, 0, points, points.len())
+    for l in [wave, under] { Sys.set_path(l, path) }
+    Sys.release_path(path)
+    // A new width would else come slowly by itself.
+    let still = Sys.is_still(Sys.transaction_class())
+    keep_still(true)
+    Sys.set_line_width(wave, Sys.real(Sys.number_of(wave, string(THICKNESS))) + beat.high * THICKER_BY)
+    keep_still(still)
+    flat
+}
+/// The waves while Vein works, from -1 to 1, at `x` of a line so `long`: they run in the middle, and it lies flat at both ends.
+priv fn long_wave(x: f64, long: f64, came: f64) -> f64 { swell_at(x / long) * (x * 0.021 + came).sin() * (x * 0.0063 - came * 0.14).sin() }
+/// How much thicker the line is for each point that it beats, as in the icon.
+priv const THICKER_BY: f64 = 0.048

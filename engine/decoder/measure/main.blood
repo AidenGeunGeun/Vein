@@ -1,0 +1,148 @@
+/// `decoder-measure MODEL_FOLDER REFERENCE ROUNDS FIXTURE_CHUNK...`: decodes chunks of one language and mode. Compares the
+/// logits and the tokens with the fixtures of REFERENCE (`q8q4` or `original`), then times the first chunk ROUNDS times,
+/// alone and as several clips side by side.
+///
+/// Give more chunks than the decoder has slots, repeating them if need be, while something else keeps the GPU busy: a fault
+/// in handing over the slots shows only then.
+namespace decoder_measure
+
+priv fn read_words(path: str) -> Vec<u32> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    [std.bytes.load_u32_le(bytes, i * 4) for i in 0..bytes.len() / 4]
+}
+
+/// A saved chunk: its encoder output, the tokens the reference wrote with the end token, and where its logits are.
+priv struct Chunk { name: str, clip: decoder.Clip, prompt: Vec<u32>, text: Vec<u32>, logits: str }
+
+priv fn Chunk.read(gpu: metal.Gpu, folder: str) -> Chunk
+    needs { metal.Sys, std.Unsafe, std.sys.Fs } fails { metal.Error, std.sys.IoError }
+{
+    let words = read_words("$folder/encoder.f32")?
+    let frames = gpu.buffer(words.len() * 4, .Shared)?
+    frames.write_words(0, words)
+    let tokens = read_words("$folder/tokens.i32")?
+    Chunk {
+        name: folder.clone(), clip: decoder.Clip { frames, at: 0, rows: words.len() / encoder.WIDTH }
+        prompt: tokens.view_of()[0..model.PROMPT].to_vec(), text: tokens.view_of()[model.PROMPT..tokens.len()].to_vec(), logits: "$folder/logits.f32"
+    }
+}
+
+/// Feeds the reference tokens to the chunks side by side.
+priv fn check_logits(d: decoder.Decoder, chunks: [Chunk])
+    needs { metal.Sys, std.Unsafe, std.sys.Host } fails { metal.Error, std.sys.IoError }
+{
+    let clips: Vec<decoder.Clip> = [c.clip for c in chunks]
+    let texts: Vec<Vec<u32>> = [c.text.clone() for c in chunks]
+    let all = d.force(clips, chunks[0].prompt, texts)?
+    for clip in 0..chunks.len() {
+        let c = chunks[clip]
+        let got = all[clip]
+        let want: Vec<f32> = [std.f32.from_bits(w) for w in read_words(c.logits)?]
+        let worst: f32 = 0.0
+        let square: f64 = 0.0
+        let others: u64 = 0
+        for step in 0..c.text.len() {
+            let first = step * model.VOCABULARY
+            let best = first
+            for i in first..first + model.VOCABULARY {
+                let error = (got[i] - want[i]).abs()
+                worst = std.num.max(worst, error)
+                square += error.to_f64() * error.to_f64()
+                if got[i] > got[best] { best = i }
+            }
+            if best - first != c.text[step].to_u64() { others += 1 }
+        }
+        std.sys.Stdio.eprintln("  ${c.name}: ${c.text.len()} steps, worst logit error $worst, rms ${(square / want.len().to_f64()).sqrt()}, other picks $others")
+    }
+}
+
+/// The tokens of clips that are all there from the start, and the GPU time of the rounds they took.
+priv fn decode(d: decoder.Decoder, clips: [decoder.Clip], prompt: [u32], end: u32) -> (Vec<Vec<u32>>, f64)
+    needs { metal.Sys, std.Unsafe } fails { metal.Error }
+{
+    let decoding = decoder.Decoding.new(prompt, end, decoder.SLOTS)
+    defer decoder.Decoding.close(move decoding)
+    for i in 0..clips.len() { decoding.offer(i, clips[i]) }
+    let texts: Vec<Vec<u32>> = [[] for _ in clips]
+    let ms: f64 = 0.0
+    while d.advance(mut decoding)? is .Some(round) {
+        ms += round.ran.ms()
+        for t in round.ended { texts[t.clip] = t.tokens.clone() }
+    }
+    (texts, ms)
+}
+
+/// Decodes all chunks ROUNDS times: slots of finished clips go to waiting ones if there are more than [[decoder.SLOTS]].
+priv fn check_tokens(d: decoder.Decoder, chunks: [Chunk], rounds: u64, end: u32)
+    needs { metal.Sys, std.Unsafe, std.sys.Host } fails { metal.Error }
+{
+    let clips: Vec<decoder.Clip> = [c.clip for c in chunks]
+    let same: u64 = 0
+    for _ in 0..rounds {
+        let (all, _) = decode(d, clips, chunks[0].prompt, end)?
+        for clip in 0..chunks.len() {
+            let c = chunks[clip]
+            if all[clip].view_of() == c.text.view_of()[0..c.text.len() - 1] { same += 1 } else { std.sys.Stdio.eprintln("  ${c.name}: other tokens") }
+        }
+    }
+    std.sys.Stdio.eprintln("${chunks.len()} chunks decoded together, $rounds times: $same of ${chunks.len() * rounds} with the reference's tokens")
+}
+
+/// Every step feeds one token of each clip. What comes before the steps, cross-attention's keys and values and the prompt,
+/// is what is left when the first token of Vein's own text already ends it.
+priv fn time(d: decoder.Decoder, c: Chunk, together: u64, rounds: u64, end: u32)
+    needs { metal.Sys, std.Unsafe, std.sys.Host } fails { metal.Error }
+{
+    let clips: Vec<decoder.Clip> = [c.clip for _ in 0..together]
+    let (texts, _) = decode(d, clips, c.prompt, end)?
+    let tokens = texts[0].len()
+    if tokens == 0 { std.sys.Stdio.eprintln("${c.name} has no text to time"); return }
+    let whole: Vec<f64> = []
+    let before: Vec<f64> = []
+    let step: Vec<f64> = []
+    for _ in 0..rounds {
+        let (_, all) = decode(d, clips, c.prompt, end)?
+        let (_, start) = decode(d, clips, c.prompt, texts[0][0])?
+        whole.push(all)
+        before.push(start)
+        step.push((all - start) / tokens.to_f64())
+    }
+    std.sys.Stdio.eprintln("$together x ${c.name}, $tokens tokens each: ms per step $step, before the steps $before, together $whole")
+}
+
+priv fn run(args: [str])
+    needs { metal.Sys, std.Unsafe, std.sys.Host } fails { metal.Error, model.Error, std.sys.IoError, std.os.Errno, std.Malformed, std.Overflow }
+{
+    let pool = metal.Pool.open()
+    defer metal.Pool.close(move pool)
+    let gpu = metal.Gpu.open("build/vein.metallib")?
+    let m = model.Model.open(args[0])?
+    defer model.Model.close(move m)?
+    let d = decoder.Decoder.load(gpu, m, gpu.wrap(m.weights())?)?
+    let rounds = std.num.parse_u64(args[2])?
+    let chunks: Vec<Chunk> = []
+    for folder in args[3..args.len()] { chunks.push(Chunk.read(gpu, "$folder/${args[1]}")?) }
+
+    std.sys.Stdio.eprintln("one by one")
+    for i in 0..chunks.len() { check_logits(d, chunks[i..i + 1])? }
+    for first in 0..(chunks.len() + decoder.SLOTS - 1) / decoder.SLOTS {
+        let last = std.num.min((first + 1) * decoder.SLOTS, chunks.len())
+        std.sys.Stdio.eprintln("side by side")
+        check_logits(d, chunks[first * decoder.SLOTS..last])?
+    }
+    check_tokens(d, chunks, rounds, m.end())?
+    for together in [1u64, 2, 4, decoder.SLOTS] { time(d, chunks[0], together, rounds, m.end())? }
+}
+
+pub fn main() -> u8 {
+    provide { metal.Sys, std.Unsafe, std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 4 { std.sys.Stdio.eprintln("usage: decoder-measure MODEL_FOLDER REFERENCE ROUNDS FIXTURE_CHUNK..."); return 2 }
+        try { run(args)?; 0 } catch {
+            metal.Error { what } | model.Error { what } => { std.sys.Stdio.eprintln(what); 1 }
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("cannot read $path"); 1 }
+            std.Malformed { .. } | std.Overflow { .. } => { std.sys.Stdio.eprintln("ROUNDS must be a number"); 2 }
+            std.os.Errno { code } => { std.sys.Stdio.eprintln("system error $code"); 1 }
+        }
+    }
+}

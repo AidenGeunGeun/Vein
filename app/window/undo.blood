@@ -1,0 +1,65 @@
+/// What ⌘Z takes back in the window: a recording that went to the Trash, and a new title. macOS keeps the order, and names it in the menu.
+namespace window
+
+/// Moves a file to the Trash, and returns where it lies there.
+pub fn trash(path: str) -> str needs { Sys } fails { NotTrashed } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let (there, why): (Option<Obj>, Option<Obj>) = (.None, .None)
+    let _ = Sys.trash(Sys.files(Sys.files_class()), Sys.url(Sys.url_class(), string(path)), mut there, mut why)
+    if there is .Some(url) { return place_of(url) }
+    fail NotTrashed { why: if why is .Some(error) { Sys.utf8(Sys.words_of(error)) ?? "" } else { "" } }
+}
+pub struct NotTrashed { pub why: str }
+
+/// The person has deleted this recording, and may want it back. From any thread.
+pub fn deleted(id: str) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    post(DELETED, Sys.retain(string(id)).raw.to_i64())
+}
+
+/// The person has given this recording another title than it `had`.
+fn Window.retitled(w: Window, id: str, had: str, title: str) needs { Sys } { can_undo(w.frame, RETITLE, array([string(id), string(had), string(title)]), WORDS.rename) }
+
+/// Says that something could not be moved to the Trash or back.
+pub fn refuse() needs { Sys } { Sys.beep() }
+
+const PUT_BACK: std.ffi.CStr = c"veinPutBack:"
+priv const DELETE_AGAIN: std.ffi.CStr = c"veinDeleteAgain:"
+priv const RETITLE: std.ffi.CStr = c"veinRetitle:"
+
+/// While macOS undoes something, this is what it does again afterwards.
+fn can_undo(window: Obj, call: std.ffi.CStr, what: Obj, name: str) needs { Sys } {
+    let undoing = Sys.undoing(window)
+    Sys.can_undo(undoing, Sys.delegate(app()), Sys.selector(call), what)
+    Sys.name_undo(undoing, string(name))
+}
+
+@c_fn("vein_put_back")
+fn put_back(this: Obj, _method: Selector, id: Obj) {
+    provide { Sys } {
+        post(CHOSEN, Command.PutBack.number(), Sys.retain(id).raw.to_i64())
+        can_undo(Sys.window(parts(this).text), DELETE_AGAIN, id, WORDS.delete)
+    }
+}
+
+@c_fn("vein_delete_again")
+fn delete_again(this: Obj, _method: Selector, id: Obj) {
+    provide { Sys } {
+        // Nobody deletes what they cannot see.
+        if !is_seen(parts(this).text) { refuse(); return }
+        post(CHOSEN, Command.DeleteAgain.number(), Sys.retain(id).raw.to_i64())
+        // Now, because what is said later would end what else can be done again.
+        can_undo(Sys.window(parts(this).text), PUT_BACK, id, WORDS.delete)
+    }
+}
+
+@c_fn("vein_retitle")
+fn retitle(this: Obj, _method: Selector, what: Obj) {
+    provide { Sys } {
+        let (id, had, title) = (Sys.item(what, 0), Sys.item(what, 1), Sys.item(what, 2))
+        post(RETITLED, Sys.retain(had).raw.to_i64(), Sys.retain(id).raw.to_i64())
+        can_undo(Sys.window(parts(this).text), RETITLE, array([id, title, had]), WORDS.rename)
+    }
+}

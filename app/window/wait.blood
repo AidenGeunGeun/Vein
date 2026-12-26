@@ -1,0 +1,129 @@
+/// The page of a recording that has no transcript: what there is, what comes of it, and the button that asks for the transcript. Below it a line
+/// says what Vein is getting ready.
+namespace window
+
+/// `quiet` stands under the title: how long the recording is, when its transcript begins, how far it is or what went wrong. Beside this one so many
+/// `others` are only saved.
+@derive(Eq) pub struct Pending { pub title: str, pub quiet: str = "", pub button: Offer = .Nothing, pub others: u64 = 0 }
+
+/// What one can do about the transcript: nothing, ask for it, or take that back. A line that fills stands in the place of the button while it is made.
+@derive(Copy, Eq) pub enum Offer { Nothing, Transcribe, Asked, Runs { share: f64 } }
+
+/// What Vein is getting ready: how much of the line is full, and what stands under it.
+@derive(Eq) pub struct Coming { pub share: f64, pub text: str }
+
+priv const IN_THE_MIDDLE: i64 = 1
+
+/// The words and the button in the middle, and the line at the bottom of the page.
+struct Wait { room: Obj, title: Obj, quiet: Obj, one: Pill, all: Obj, runs: Bar, bottom: Obj, comes: Bar, amounts: Obj }
+
+/// A line that `done` fills.
+@derive(Copy) struct Bar { track: Obj, done: Obj }
+
+/// How high all of it is, how far its middle lies above that of the page, and how far each part begins below its top.
+priv const WAIT: f64 = 176.0
+priv const WAIT_HIGHER: f64 = 48.0
+priv const QUIET_AT: f64 = 42.0
+priv const ASK_AT: f64 = 88.0
+priv const ALL_AT: f64 = 140.0
+/// The line at the bottom: how high it is with its words, and how far above the edge.
+priv const COMES: f64 = 32.0
+priv const COMES_AT: f64 = 92.0
+priv const BAR: f64 = 370.0
+priv const ASK: Size = Size { w: 190.0, h: 40.0 }
+
+fn Wait.open(page: Size, delegate: Obj) -> Wait needs { Sys } {
+    // A veil would not let its button be clicked.
+    let room = plate(CLEAR, Rect { at: Point { y: ((page.h - WAIT) / 2.0 + WAIT_HIGHER).floor() }, size: Size { w: page.w, h: WAIT } }, WIDTH + BELOW + ABOVE)
+    let title = middle_line(page.w, WAIT, 0.0, font("SemiBold", TITLE), INK)
+    let quiet = middle_line(page.w, WAIT, QUIET_AT, font("Regular", TEXT), QUIET)
+    let one = Pill.open(delegate, Command.Transcribe.number(), WORDS.transcribe, TEXT, ASK)
+    place(one.button.view, Rect { at: Point { x: ((page.w - ASK.w) / 2.0).floor(), y: WAIT - ASK_AT - ASK.h }, size: ASK }, LEFT + RIGHT)
+    let all = written(delegate, CHOOSE, "Medium")
+    Sys.set_tag(all, Command.TranscribeAll.number())
+    let runs = Bar.open(page.w, WAIT - ASK_AT - ASK.h / 2.0)
+    for view in [title, quiet, one.button.view, all, runs.track] { Sys.add(room, view) }
+    let bottom = veil(CLEAR, Rect { at: Point { y: COMES_AT }, size: Size { w: page.w, h: COMES } }, WIDTH + ABOVE)
+    let comes = Bar.open(page.w, COMES - THICK)
+    let amounts = middle_line(page.w, COMES, 11.0, font("Regular", SMALL), QUIET)
+    for view in [comes.track, amounts] { Sys.add(bottom, view) }
+    for view in [room, one.button.view, all, runs.track, bottom] { unseen(view) }
+    Wait { room, title, quiet, one, all, runs, bottom, comes, amounts }
+}
+
+priv fn Bar.open(wide: f64, up: f64) -> Bar needs { Sys } {
+    let track = plate(LINE, Rect { at: Point { x: ((wide - BAR) / 2.0).floor(), y: up }, size: Size { w: BAR, h: THICK } }, LEFT + RIGHT)
+    let done = plate(RED, Rect { at: Point {}, size: Size { w: 0.0, h: THICK } }, 0)
+    Sys.add(track, done)
+    Bar { track, done }
+}
+
+priv fn Bar.fill(b: Bar, share: f64) needs { Sys } { slide(b.done, Rect { at: Point {}, size: Size { w: BAR * share, h: THICK } }, INTRODUCE, 0) }
+
+/// A line of text in the middle of a room so wide and high, `deep` below its top.
+priv fn middle_line(wide: f64, high: f64, deep: f64, letters: Obj, tone: str) -> Obj needs { Sys } {
+    let l = label("Regular", tone)
+    Sys.set_font(l, letters)
+    Sys.set_alignment(l, IN_THE_MIDDLE)
+    on_paper(l)
+    Sys.set_string(l, string("Vein"))
+    let tall = size(l).h
+    place(l, Rect { at: Point { x: INSET, y: high - deep - tall }, size: Size { w: wide - 2.0 * INSET, h: tall } }, WIDTH)
+    l
+}
+
+fn Wait.there(w: Wait) -> bool needs { Sys } { Sys.alpha(w.room) > 0.0 }
+
+/// Gives a line other words, which take the place of the old ones slowly where it `dissolves`.
+priv fn reword(l: Obj, text: str, dissolves: bool) needs { Sys } {
+    if (Sys.utf8(Sys.string_of(l)) ?? "") == text { return }
+    Sys.set_string(l, string(text))
+    if dissolves { dissolve(l) }
+}
+
+/// Shows this in the place of what `was` there, or goes.
+fn Wait.show(w: Wait, was: Option<Pending>, now: Option<Pending>) needs { Sys } {
+    haze(w.room, now is .Some(_))
+    let .Some(p) = now else { return }
+    let there = w.there() && was is .Some(_)
+    let before: Offer = if was is .Some(b) { b.button } else { .Nothing }
+    reword(w.title, p.title, there)
+    // A time that runs does not dissolve each second.
+    reword(w.quiet, p.quiet, there && !(p.button is .Runs { .. } && before is .Runs { .. }))
+    let asks = p.button is .Transcribe | .Asked
+    haze(w.one.button.view, asks)
+    if asks {
+        Sys.set_tag(w.one.button.view, (if p.button is .Asked { Command.StopTranscribing } else { Command.Transcribe }).number())
+        // Paper on ink where it can be pressed, and quiet where it has been.
+        let asked = p.button is .Asked
+        fade(w.one.fill, if asked { 0.0 } else { 1.0 }, CLICK)
+        fade(w.one.edge, if asked { 1.0 } else { 0.0 }, CLICK)
+        Sys.set_text_color(w.one.button.inside, color(if asked { QUIET } else { PAPER }))
+    }
+    haze(w.runs.track, p.button is .Runs { .. })
+    if p.button is .Runs { share } { w.runs.fill(share) }
+    let every = p.button is .Transcribe && p.others > 0
+    if every {
+        let words = "${WORDS.transcribe_all} ${p.others + 1}"
+        Sys.set_title(w.all, string(words))
+        let long = size(w.all)
+        let all = Sys.frame(w.room).size.w
+        place(w.all, roomy(Point { x: ((all - long.w) / 2.0).floor(), y: WAIT - ALL_AT - long.h }, long), LEFT + RIGHT)
+    }
+    haze(w.all, every)
+}
+
+/// What Vein is getting ready, which shows only on such a page.
+fn Wait.tell(w: Wait, coming: Option<Coming>) needs { Sys } {
+    haze(w.bottom, coming is .Some(_))
+    if coming is .Some(c) {
+        Sys.set_string(w.amounts, string(c.text))
+        w.comes.fill(c.share)
+    }
+}
+
+/// How far the transcript is that is made: the share, and the time it has reached.
+fn Wait.run(w: Wait, share: f64, text: str) needs { Sys } {
+    w.runs.fill(share)
+    Sys.set_string(w.quiet, string(text))
+}

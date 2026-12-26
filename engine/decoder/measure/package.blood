@@ -1,0 +1,8 @@
+/// Checks the decoder against the fixtures and times it.
+Package {
+    name: "decoder_measure"
+    src: "."
+    ffi: Ffi {}
+    entry: "decoder_measure.main"
+    deps: [Dep { name: "vein", allow_ffi: true }]
+}

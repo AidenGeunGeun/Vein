@@ -1,0 +1,66 @@
+/// The microphones of this Mac, and which of them Vein hears.
+namespace record
+
+/// Of what kind a microphone is, as far as that decides whether Vein takes it by itself.
+@derive(Copy, Eq, Show) pub enum Kind {
+    /// The Mac's own. Closing the lid cuts it off.
+    Own
+    /// An iPhone that lies nearby. It makes a sound when it is used, so only who chose it gets it.
+    Phone
+    Other
+}
+
+/// One that is there. macOS gives it another number each time that it is connected, and the same `uid`.
+@derive(Eq, Show) pub struct Microphone { pub uid: str, pub name: str, pub device: u32, pub kind: Kind }
+
+/// The one that the person has chosen. Its name is for when it is gone.
+@derive(Eq, Show) pub struct Chosen { pub uid: str, pub name: str }
+
+/// All that decides which one is heard.
+@derive(Eq, Show) pub struct Microphones {
+    /// Those that can be heard now, in the order of macOS.
+    pub all: Vec<Microphone>
+    /// None is Automatic.
+    pub chosen: Option<Chosen> = .None
+    /// The one that macOS would take.
+    pub standard: Option<u32> = .None
+    /// Those that did not open or brought nothing at all. They count as gone as long as there is another one.
+    pub failed: Vec<u32> = []
+    /// The one that the recording that runs hears.
+    pub heard: Option<u32> = .None
+}
+
+/// The one to open. If all have failed, that is the best of those.
+fn Microphones.best_device(m: Microphones) -> Option<u32> {
+    if m.best() is .Some(x) { return .Some(x.device) }
+    if (Microphones { failed: [], ..m.clone() }).best() is .Some(x) { .Some(x.device) } else { .None }
+}
+
+/// Whether another one takes over from the one that is heard.
+pub fn Microphones.changes(m: Microphones) -> bool { m.heard is .Some(_) && m.heard != m.best_device() }
+
+/// The one that Vein hears, or would hear if a recording began now.
+pub fn Microphones.used(m: Microphones) -> Option<Microphone> {
+    if m.heard is .Some(device) && !m.failed.contains(device) && m.all.find_index({ x => x.device == device }) is .Some(i) { return .Some(m.all[i].clone()) }
+    m.best()
+}
+
+/// The one that Automatic is.
+pub fn Microphones.automatic(m: Microphones) -> Option<Microphone> { Microphones { chosen: .None, heard: .None, ..m.clone() }.best() }
+
+/// Whether the person has chosen this one.
+pub fn Microphones.has_chosen(m: Microphones, one: Microphone) -> bool { m.chosen is .Some(c) && c.uid == one.uid }
+
+/// Whether this one is left out because it brought nothing.
+pub fn Microphones.leaves_out(m: Microphones, one: Microphone) -> bool { m.failed.contains(one.device) }
+
+/// The chosen one, else the Mac's own, else that of macOS, else any but an iPhone.
+fn Microphones.best(m: Microphones) -> Option<Microphone> {
+    for rank in 0..4u64 {
+        for x in m.all {
+            let fits = match rank { 0 => m.has_chosen(x), 1 => x.kind is .Own, 2 => m.standard == .Some(x.device) && !(x.kind is .Phone), _ => !(x.kind is .Phone) }
+            if fits && !m.failed.contains(x.device) { return .Some(x.clone()) }
+        }
+    }
+    .None
+}

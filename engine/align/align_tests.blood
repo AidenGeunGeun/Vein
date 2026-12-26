@@ -1,0 +1,32 @@
+namespace align
+
+/// Writes a head of random weights, for tests.
+pub fn write_random(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    let state: u64 = 1
+    for _ in 0..LABELS * (encoder.WIDTH + 1) {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        // From 1 up to 2, with either sign.
+        bytes.push_u16_le(0x3f80 | (state >> 48).to_u16() & 0x807f)
+    }
+    std.sys.Fs.write(std.path.join(folder, "alignment.bin"), std.bytes.Bytes.into_vec(move bytes))?
+    std.sys.write_text(std.path.join(folder, "alignment.json"), "{\"letters\": {}, \"merges\": []}")?
+}
+
+test "the way goes through the frames where the labels are loud, and a blank lies between two equal ones" {
+    // Labels 7, 7 and 8 over seven frames. The second 7 is loudest right after the first, where it would be the same one.
+    let scores: [f32] = [
+        -9.0, 9.0, 7.0, -1.0, -9.0, -9.0, -9.0
+        -9.0, 9.0, 7.0, -1.0, -9.0, -9.0, -9.0
+        -9.0, -9.0, -9.0, -9.0, -9.0, 9.0, 9.0
+    ]
+    assert best_way(scores, [7, 7, 8], 7, 1) == [(1, 2), (3, 4), (5, 7)]
+    assert room([7, 7, 8]) == 4
+}
+
+test "a text that does not fit into its frames is spread over them" {
+    let part = audio.Part { start: 1000, end: 9000 }
+    let marks = estimated("one two, three", part)
+    assert marks.len() == 3 && marks[0].start == 1000 && marks[2].end == 9000
+    for i in 1..marks.len() { assert marks[i].start == marks[i - 1].end && marks[i].start > marks[i - 1].start }
+}

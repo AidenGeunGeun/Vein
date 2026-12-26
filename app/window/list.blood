@@ -1,0 +1,238 @@
+/// The list of recordings, in the sidebar.
+namespace window
+
+/// What a row shows at its end.
+@derive(Eq) pub enum Mark {
+    Day { text: str }
+    /// A line that fills with the share of the work that is done.
+    Progress { share: f64 }
+    Failed
+}
+
+/// `can` is what can be done with the recording. Of the languages it needs to name only the first.
+@derive(Eq) pub struct Row { pub id: str, pub title: str, pub mark: Mark, pub can: Vec<Command> }
+
+/// A row and its views. The first one holds the others, is as high as the row, and keeps the ID of the recording and after it the numbers of what
+/// can be done. `place` is what a search has found.
+priv struct Line { row: Row, place: Option<Glimpse>, view: Obj, title: Obj, day: Obj, track: Obj, done: Obj, sign: Obj, found: Obj }
+
+/// `pill` lies behind the row that is selected. The lines `aside` are those that a search leaves out. They are kept, because making them
+/// anew takes longer than typing a letter.
+pub struct List { priv scroll: Obj, priv table: Obj, priv pill: Obj, priv lines: Vec<Line> = [], priv aside: Vec<Line> = [] }
+
+priv const PLAIN: i64 = 4
+priv const NO_HIGHLIGHT: i64 = -1
+priv const NO_RING: u64 = 1
+priv const BEHIND: i64 = -1
+
+fn List.open(delegate: Obj, languages: [str]) -> List needs { Sys } {
+    let table = Sys.autorelease(Sys.new(Sys.table_class()))
+    let column = Sys.autorelease(Sys.init_named(Sys.alloc(Sys.column_class()), string("recording")))
+    Sys.set_width(column, SIDEBAR - HAIRLINE)
+    Sys.add_column(table, column)
+    Sys.set_header(table, .None)
+    Sys.set_table_style(table, PLAIN)
+    Sys.set_row_height(table, ROW)
+    Sys.set_row_gaps(table, Size { w: 0.0, h: 0.0 })
+    Sys.set_highlight(table, NO_HIGHLIGHT)
+    Sys.set_focus_ring(table, NO_RING)
+    Sys.set_background(table, color(CLEAR))
+    let commands = menu("", [
+        Item { title: WORDS.copy, call: CHOOSE, tag: Command.Copy.number() }
+        Item { title: WORDS.copy_times, call: CHOOSE, tag: Command.CopyTimes.number() }
+    ])
+    add_recording(commands, languages, "")
+    Sys.set_delegate(commands, delegate)
+    Sys.set_context_menu(table, commands)
+    keep(table, [])
+    Sys.set_source(table, delegate)
+    Sys.set_delegate(table, delegate)
+    Sys.set_target(table, delegate)
+    Sys.set_action(table, .Some(Sys.selector(CLICK_ROW)))
+    Sys.set_double_action(table, .Some(Sys.selector(RENAME_ROW)))
+    let scroll = Sys.autorelease(Sys.new(Sys.scroll_class()))
+    Sys.set_opaque(scroll, false)
+    Sys.set_scroller(scroll, true)
+    Sys.set_document(scroll, table)
+    Sys.keep_clear_of_title_bar(scroll, false)
+    let pill = plate(FILL, Rect { at: Point { x: EDGE, y: 0.0 }, size: Size { w: SIDEBAR - HAIRLINE - 2.0 * EDGE, h: ROW } }, 0)
+    edge(pill, QUIET)
+    Sys.set_corners(layer(pill), CORNERS)
+    Sys.add_below(table, pill, BEHIND, .None)
+    List { scroll, table, pill }
+}
+
+fn List.selected(l: List) -> Option<u64> needs { Sys } {
+    let row = Sys.selected_row(l.table)
+    if row >= 0 && row.to_u64() < l.lines.len() { .Some(row.to_u64()) } else { .None }
+}
+
+fn List.find(l: List, id: str) -> Option<u64> { l.lines.find_index({ line => line.row.id == id }) }
+
+/// Shows `rows`, without those that a search has read and `found` to lack its phrase. Those that stay keep their views and move to their
+/// new places, and the recording `read` stays selected. Where that one is gone, the one in its place is selected, but none where a search
+/// leaves it out. While the person types a title, everything stays as it is.
+fn List.show(mut l: List, rows: [Row], found: Option<Found>, read: str) needs { Sys } {
+    for line in l.lines { if Sys.is_editable(line.title) { return } }
+    let before = l.selected()
+    let moved = false
+    let tops = l.tops()
+    let lines: Vec<Line> = []
+    let aside: Vec<Line> = []
+    // From where the top of each one comes. A new one was nowhere.
+    let from: Vec<Option<f64>> = []
+    for r in rows {
+        let was = l.find(r.id)
+        let line = if was is .Some(i) { l.lines[i].clone() }
+            else if l.aside.find_index({ line => line.row.id == r.id }) is .Some(i) { l.aside[i].clone() }
+            else { Line.open(Sys.delegate(l.table)) }
+        let height = line.height()
+        Line.update(mut line, r, if found is .Some(f) { f.place(r.id) } else { .None })
+        moved = moved || line.height() != height
+        if found is .Some(f) && f.lack.contains(r.id) { aside.push(line); continue }
+        moved = moved || was != .Some(lines.len())
+        from.push(if was is .Some(i) { .Some(tops[i]) } else { .None })
+        lines.push(line)
+    }
+    moved = moved || lines.len() != l.lines.len()
+    let first = l.lines.is_empty() && l.aside.is_empty()
+    l.lines = lines
+    l.aside = aside
+    // The table holds only what it shows.
+    let all: Vec<Obj> = [line.view for line in l.lines]
+    for line in l.aside { all.push(line.view) }
+    keep(l.scroll, all)
+    if moved {
+        let views: Vec<Obj> = [line.view for line in l.lines]
+        keep(l.table, views)
+        Sys.reload(l.table)
+        Sys.lay_out(l.table)
+        if !first {
+            let tops = l.tops()
+            for i in 0..tops.len() {
+                let view = l.lines[i].view
+                // AppKit's view of a row cuts off what leaves it, so that one moves.
+                if from[i] is .Some(top) { run_out(layer(Sys.superview(view) ?? view), "position.y", top - tops[i], MOVE) }
+                else { unseen(view); haze(view, true) }
+            }
+        }
+    }
+    if l.find(read) is .Some(i) { if moved || l.selected() != .Some(i) { l.select(i) } }
+    else if moved && found is .None && !l.lines.is_empty() { l.select(std.num.min(before ?? 0, l.lines.len() - 1)) }
+    else if moved { Sys.allow_no_row(l.table, true); Sys.select_no_row(l.table, .None) }
+    if moved { follow(l.table, l.pill, MOVE) }
+}
+
+/// Where each row begins.
+priv fn List.tops(l: List) -> Vec<f64> needs { Sys } {
+    let y = 0.0
+    let tops: Vec<f64> = []
+    for line in l.lines { tops.push(y); y += line.height() }
+    tops
+}
+
+@c_fn("vein_height")
+fn height(_this: Obj, _method: Selector, table: Obj, row: i64) -> f64 { provide { Sys } { Sys.frame(kept(table)[row.to_u64()]).size.h } }
+
+fn List.select(l: List, row: u64) needs { Sys } {
+    Sys.select_row(l.table, Sys.index(Sys.index_class(), row), false)
+    Sys.scroll_to_row(l.table, row.to_i64())
+}
+
+fn List.fill(l: List, row: u64, share: f64) needs { Sys } { l.lines[row].fill(share) }
+
+/// Puts the grey behind the row that is selected, and a line around it while keys go to the list.
+fn List.mark(l: List, focused: bool) needs { Sys } {
+    Sys.set_edge(layer(l.pill), if focused { THICK } else { 0.0 })
+    // A click below the last row leaves it selected.
+    Sys.allow_no_row(l.table, l.selected() is .None)
+    follow(l.table, l.pill, ANSWER)
+}
+
+/// Lets the grey slide to the row that is selected.
+priv fn follow(table: Obj, pill: Obj, feel: Feel) needs { Sys } {
+    let row = Sys.selected_row(table)
+    if row >= 0 {
+        let room = Sys.row_room(table, row)
+        slide(pill, Rect { at: Point { x: EDGE, y: room.at.y }, size: Size { w: Sys.frame(pill).size.w, h: room.size.h } }, feel, 0)
+    }
+    haze(pill, row >= 0, 0.0, 0.0)
+}
+
+/// Lets the person type another title into a row.
+fn List.rename(l: List, row: u64) needs { Sys } {
+    // One that is out of sight is in no window.
+    Sys.scroll_to_row(l.table, row.to_i64())
+    Sys.lay_out(l.table)
+    let title = l.lines[row].title
+    Sys.set_editable(title, true)
+    Sys.set_focus_ring(title, NO_RING)
+    let _ = Sys.focus(Sys.window(title), title)
+    if Sys.editor(title) is .Some(editor) { Sys.set_background(editor, color(CLEAR)) }
+}
+
+priv const WIDTH_OF_WORDS: f64 = SIDEBAR - HAIRLINE - 2.0 * INSET
+priv const TRACK: Rect = Rect { at: Point { x: INSET, y: 3.0 }, size: Size { w: WIDTH_OF_WORDS, h: THICK } }
+
+priv fn Line.open(delegate: Obj) -> Line needs { Sys } {
+    // The click that brings the window to the front selects a row too, not only on its words but wherever it lands.
+    let view = Sys.autorelease(Sys.new(class_of(c"VeinLine", Sys.view_class(), [(c"acceptsFirstMouse:", Sys.yes_code().raw(), c"B@:@")])))
+    let track = plate(LINE, TRACK, 0)
+    let done = plate(RED, TRACK, 0)
+    let title = label("Medium", INK)
+    Sys.set_delegate(title, delegate)
+    let day = label("Regular", QUIET)
+    let sign = Sys.image_view(Sys.image_view_class(), icon("exclamationmark", SMALL))
+    Sys.set_tint(sign, color(INK))
+    let found = label("Regular", QUIET)
+    for inner in [track, done, title, day, sign, found] { Sys.add(view, inner) }
+    for later in [track, done, day, sign, found] { unseen(later) }
+    // Unlike any row that comes, so that the first update sets everything.
+    Line { row: Row { id: "", title: "", mark: .Failed, can: [] }, place: .None, view, title, day, track, done, sign, found }
+}
+
+priv fn Line.fill(l: Line, share: f64) needs { Sys } { slide(l.done, Rect { at: TRACK.at, size: Size { w: WIDTH_OF_WORDS * share, h: THICK } }, INTRODUCE, 0) }
+
+priv fn Line.height(l: Line) -> f64 { if l.place is .None { ROW } else { TALL } }
+
+priv fn Line.update(mut l: Line, r: Row, place: Option<Glimpse>) needs { Sys } {
+    if l.row == r && l.place == place { return }
+    l.place = place.clone()
+    Sys.set_frame(l.view, Rect { at: Point {}, size: Size { w: SIDEBAR - HAIRLINE, h: l.height() } })
+    if place is .Some(p) {
+        Sys.set_styled(l.found, p.styled())
+        Sys.set_frame(l.found, Rect { at: Point { x: INSET - PADDING, y: 9.0 }, size: Size { w: WIDTH_OF_WORDS + PADDING, h: size(l.found).h } })
+    }
+    haze(l.found, place is .Some(_))
+    Sys.set_string(l.title, string(r.title))
+    let day = if r.mark is .Day { text } { text.clone() } else { "" }
+    let taken = if day.is_empty() { 0.0 } else { size_of(l.day, day).w + EDGE - PADDING }
+    let height = size(l.title).h
+    // The title keeps its distance from the top.
+    let y = if place is .None { ((ROW - height) / 2.0).floor() } else { TALL - height - 9.0 }
+    Sys.set_frame(l.title, Rect { at: Point { x: INSET - PADDING, y }, size: Size { w: WIDTH_OF_WORDS - taken, h: height } })
+    if !day.is_empty() { Sys.set_frame(l.day, Rect { at: Point { x: INSET + WIDTH_OF_WORDS - taken + EDGE, y }, size: Size { w: taken - EDGE + PADDING, h: height } }) }
+    Sys.set_frame(l.sign, Rect { at: Point { x: INSET + WIDTH_OF_WORDS - EDGE, y: l.height() - ROW }, size: Size { w: EDGE, h: ROW } })
+    if r.mark is .Progress { share } { l.fill(share) }
+    let runs = r.mark is .Progress { .. }
+    haze(l.track, runs, 0.0, 0.0)
+    haze(l.done, runs, 0.0, 0.0)
+    haze(l.sign, r.mark is .Failed)
+    haze(l.day, !day.is_empty())
+    let known: Vec<Obj> = [string(r.id)]
+    for c in r.can { known.push(number(c.number().to_f64())) }
+    keep(l.view, known)
+    l.row = r.clone()
+}
+
+/// The time and the words around a place in one line, with those that were looked for in ink.
+priv fn Glimpse.styled(g: Glimpse) -> Obj needs { Sys } {
+    let line = Sys.autorelease(Sys.new(Sys.paragraph_class()))
+    Sys.set_line_break(line, CUT_END)
+    let styled = Sys.autorelease(Sys.new(Sys.styled_class()))
+    for (text, weight, name) in [("${clock(g.at)}\u{2002}${g.before}", "Regular", QUIET), (g.words.clone(), "Medium", INK), (g.after.clone(), "Regular", QUIET)] {
+        let style = pairs([(string("NSFont"), font(weight, SMALL)), (string("NSColor"), color(name)), (string("NSParagraphStyle"), line)])
+        Sys.append(styled, Sys.autorelease(Sys.init_styled(Sys.alloc(Sys.styled_class()), string(text), style)))
+    }
+    styled
+}

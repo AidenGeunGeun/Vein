@@ -1,0 +1,395 @@
+/// Records the Mac's sound, the microphone or both, one recording at a time.
+namespace record
+
+/// What can be heard.
+@derive(Copy, Eq, Show, std.Json) pub enum Device { Mac, Microphone }
+
+/// What a recording hears at a time. It is never nothing.
+@derive(Copy, Eq, Show, std.Json) pub enum Source { Mac, Microphone, Both }
+
+/// The devices to hear, at least one.
+pub fn Source.devices(source: Source) -> Vec<Device> {
+    match source { .Mac => [.Mac], .Microphone => [.Microphone], .Both => [.Mac, .Microphone] }
+}
+
+/// The same with one device turned on or off. None where nothing would be left.
+pub fn Source.turned(source: Source, device: Device, on: bool) -> Option<Source> {
+    let mac = if device is .Mac { on } else { source != .Microphone }
+    let microphone = if device is .Microphone { on } else { source != .Mac }
+    if mac && microphone { .Some(.Both) } else if mac { .Some(.Mac) } else if microphone { .Some(.Microphone) } else { .None }
+}
+
+/// Whether macOS lets Vein hear a device.
+@derive(Copy, Eq, Show, std.Json) pub enum Permission {
+    Allowed
+    /// [[ask]] brings up macOS's question.
+    NotAsked
+    /// macOS does not ask again: only the person can change it, on the page that [[settings]] names.
+    Refused
+    /// A policy of this Mac forbids it, and the person cannot change that.
+    Forbidden
+    /// macOS did not say. A recording may start, and tells when it hears nothing.
+    Unknown
+}
+
+/// Missing sound, in seconds from the start. The recording holds silence there.
+@derive(Copy, Eq, Show, std.Json) pub struct Gap {
+    pub at: f64
+    pub seconds: f64
+    /// The one side that is missing, where the other was heard. None where nothing was. While a side is off, it is not missing.
+    pub side: Option<Device>
+}
+
+/// What is wrong at this moment. The recording goes on.
+@derive(Copy, Eq, Show, std.Json) pub enum Trouble {
+    /// No sound comes, or only exact silence, although another app has an output open or a microphone should hiss. That app
+    /// may be silent too, and the microphone muted, so this is a hint.
+    NothingHeard
+    /// The microphone is gone, and none has taken its place.
+    NoMicrophone
+    /// No microphone has been there yet. It is heard from when one is connected.
+    Awaited
+}
+
+/// The level and the state of one device that is on.
+@derive(Copy, Eq, Show, std.Json) pub struct Side {
+    pub device: Device
+    /// Whether sound comes from it, be it silence. As long as none does, the other cannot be turned off.
+    pub heard: bool
+    /// How loud it is at this moment, from 0 to 1. Changes a hundred times a second, so ask as often as you draw.
+    pub level: f32
+    pub trouble: Option<Trouble>
+}
+
+@derive(Eq, Show, std.Json) pub enum State {
+    Idle
+    Recording { folder: str, source: Source, seconds: f64, first: Side, second: Option<Side>, gaps: Vec<Gap> }
+}
+
+/// How it goes with a device, if a recording runs that hears it.
+pub fn State.side(s: State, device: Device) -> Option<Side> {
+    let .Recording { first, second, .. } = s else { return .None }
+    if first.device == device { .Some(first) } else { second }
+}
+
+/// Why a recording ended.
+@derive(Copy, Eq, Show, std.Json) pub enum End {
+    /// By a `stop`, or because the Mac fell asleep.
+    Stopped
+    DiskFull
+    /// Vein or the Mac went down in the middle.
+    Interrupted
+}
+
+/// Why none began.
+@derive(Eq, Show) pub enum Error {
+    NotAllowed { device: Device, permission: Permission }
+    /// One runs already.
+    Busy
+    NoMicrophone
+    DiskFull
+    /// What macOS refused, and its number for it.
+    System { what: str, code: i32 }
+}
+
+/// What there is to say of a recording that is over.
+@derive(Eq, Show) pub struct Finished {
+    pub seconds: f64
+    pub gaps: Vec<Gap>
+    pub end: End
+    /// Whether it heard both devices, at once or one after the other.
+    pub both: bool
+}
+
+/// The one place where a recording can be. Any task of the app may call it.
+pub shareable service Recorder {
+    fn permission(device: Device) -> Permission
+    /// Brings up macOS's question and returns at once. `permission` tells the answer once the person has given it.
+    fn ask(device: Device)
+    fn state() -> State
+    /// The microphones that were there when Vein last looked, and which one is heard. Never waits for macOS.
+    fn microphones() -> Microphones
+    /// Looks which are there now, without opening any. macOS may take its time to answer.
+    fn look() -> Microphones
+    /// Hears this microphone from now on, also in the recording that runs, or with None the one that is best (Automatic).
+    fn choose(microphone: Option<Chosen>)
+    /// Fails if macOS or this Mac stands in the way of hearing a device now.
+    fn ready(device: Device) fails { Error }
+    /// Begins a recording into `folder`, which exists, and returns when the first of its devices is open, or after 3 s if macOS
+    /// holds them up. Beside the Mac's sound a microphone may still be missing: it joins once it is there.
+    fn start(source: Source, folder: str) fails { Error }
+    /// Lets the recording into `folder` hear a device from this moment on, or not any more, and does not wait for it. False if that
+    /// recording does not run, or if no other device is heard that could go on.
+    fn turn(folder: str, device: Device, on: bool) -> bool fails { Error }
+    /// Ends the recording into `folder` and returns when its files are closed. False if that one does not run.
+    fn stop(folder: str) -> bool
+    /// Waits until a recording needs this device, and hears it for as long as that does. The app calls this in a loop, on a
+    /// task of its own for each device: macOS can hold up whoever opens one, and that must hold up nobody else.
+    fn listen(device: Device)
+    /// Listens to a device without recording it, beside whatever recording runs, for as long as it is `wanted`. `tell` hears how loud
+    /// it is, from 0 to 1, from when the device runs. Also returns when the device has changed.
+    fn overhear(device: Device, wanted: || -> bool, tell: |f32|) fails { Error }
+    /// Waits for the end of a recording, whoever or whatever ended it, and returns its folder.
+    fn ended() -> str
+    /// How long a recording is that is over, what is missing from it and why it ended.
+    fn measure(folder: str) -> Finished fails { Error }
+    /// Reads a recording that is over, also one that a crash cut off, and hands its sound to `hear` piece by piece, [[RATE]] samples a
+    /// second: what one device brought, or both as loud. May run while the next recording does, and beside [[encode]].
+    fn read(folder: str, side: Option<Device>, hear: |[f32]|) fails { Error }
+    /// Makes an M4A of that same sound, [[sound_in]] the folder, and checks it. Of both devices it also keeps what each one brought. Takes several times as long. Nothing here ever
+    /// deletes sound: the app deletes the folder once the M4A lies in the library.
+    fn encode(folder: str) fails { Error }
+}
+
+/// The page of System Settings where the person can allow a device.
+pub fn Device.settings(device: Device) -> str {
+    match device {
+        .Mac => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        .Microphone => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+    }
+}
+
+/// How far a device is since it was turned on.
+priv enum Stage {
+    /// No microphone has been there yet, so that nothing is missed. The time of this interval has not begun.
+    Absent
+    Opening, Refused { why: Error }, Opened
+}
+
+/// A time during which a device is on, by the clock of its recording, and what the device has brought in it. Turned on again, a device
+/// has another one.
+priv struct Interval {
+    device: Device
+    from: u64
+    until: Option<u64> = .None
+    stage: Stage = .Opening
+    levels: Levels = Levels {}
+    trouble: Option<Trouble> = .None
+}
+
+/// The recording that runs. Its times are on the clock that stands still while the Mac sleeps.
+struct Run {
+    folder: str
+    /// What is on now.
+    source: Source
+    began: u64
+    /// How long the Mac had slept by then.
+    slept: u64
+    activity: Activity
+}
+
+/// One opening of a device, which has a file of its own.
+@derive(Copy) priv struct File { device: Device, open: bool }
+
+/// What the tasks of the app and those that hear the devices tell each other.
+struct Desk {
+    run: Option<Run> = .None
+    /// The first reason to end, and when that was.
+    end: Option<(End, u64)> = .None
+    /// In the order in which the devices were turned on. Those that are on now are the devices of the source.
+    intervals: Vec<Interval> = []
+    files: Vec<File> = []
+    holes: Vec<Hole> = []
+    /// The microphones that were there at the last look, and the one that macOS would take.
+    microphones: Vec<Microphone> = []
+    standard: Option<u32> = .None
+    /// The person's choice, which outlasts a recording.
+    chosen: Option<Chosen> = .None
+    /// The microphones that did not open or brought nothing at all.
+    failed: Vec<u32> = []
+    /// The microphone that the recording hears.
+    heard: Option<u32> = .None
+}
+
+/// How long macOS may hold up a device before that is worth a word, and before the end stops waiting for it.
+priv const LATE: f64 = 3.0
+
+/// Whether nothing has come for too long. A task that hangs inside macOS cannot tell that itself.
+priv fn Interval.late(e: Interval, now: u64) -> bool { (now - std.num.min(std.num.max(e.levels.until, e.from), now)).to_f64() / 1e9 > LATE }
+
+priv fn Interval.heard(e: Interval, now: u64) -> bool { !e.levels.peaks.is_empty() && !e.late(now) && !(e.trouble is .Some(.NoMicrophone)) }
+
+/// Shows the side at the moment `now`.
+priv fn Interval.side(e: Interval, now: u64) -> Side {
+    let trouble: Option<Trouble> = if e.stage is .Absent { .Some(.Awaited) } else if e.late(now) && e.trouble is .None { .Some(.NothingHeard) } else { e.trouble }
+    Side { device: e.device, heard: e.heard(now), level: e.levels.at(now), trouble }
+}
+
+priv fn Desk.show(d: Desk, now: u64) -> State {
+    let .Some(r) = d.run else { return .Idle }
+    let sides = [d.intervals[d.on(device) ?? continue].side(now) for device in r.source.devices()]
+    let wants = [Want { device: e.device, from: r.at(e.from), until: r.at(e.until ?? now) } for e in d.intervals if !(e.stage is .Absent)]
+    .Recording {
+        folder: r.folder.clone(), source: r.source, seconds: r.at(now)
+        first: sides[0], second: sides.get_cloned(1), gaps: gaps(d.holes, wants)
+    }
+}
+
+/// Seconds from the start of the recording to a moment.
+fn Run.at(r: Run, moment: u64) -> f64 { (moment - r.began).to_f64() / 1e9 }
+
+fn Desk.runs(d: Desk, folder: str) -> bool { d.run is .Some(r) && r.folder == folder }
+
+/// The interval of a device that is on.
+fn Desk.on(d: Desk, device: Device) -> Option<u64> { d.intervals.find_index { e => e.device == device && e.until is .None } }
+
+/// Lets another microphone be taken instead of this one, if there is any.
+fn Desk.fails(mut d: Desk, microphone: u32) { if !d.failed.contains(microphone) { d.failed.push(microphone) } }
+
+/// Forgets the recording.
+fn Desk.clear(mut d: Desk) { d = Desk { microphones: d.microphones.clone(), standard: d.standard, chosen: d.chosen.clone() } }
+
+/// Lets the recording end now, unless it does already.
+fn Desk.end_by(mut d: Desk, why: End) needs { Devices } { if d.end is .None { d.end = .Some((why, Devices.awake())) } }
+
+/// Takes the recording into `folder` off the desk if it shall end, once no file of it is written any more. A device that is still being
+/// opened has none. One that macOS holds up later is not waited for long. Both find their recording gone.
+priv fn conclude(desk: std.sync.Mutex<Desk>, over: std.sync.Channel<str>, folder: str)
+    needs { std.sys.Clock, std.sys.Fs, Devices, Sys }
+{
+    loop {
+        let waits = desk.with { mut d =>
+            if d.run is .Some(r) && r.folder == folder && d.end is .Some((end, at)) {
+                let waits = d.files.any({ f => f.open }) && (Devices.awake() - at).to_f64() / 1e9 < LATE
+                if !waits {
+                    note(folder, .Ended { end, seconds: r.at(at) }) ?? ()
+                    r.activity.end()
+                    let _ = over.send(folder.clone())
+                    d.clear()
+                }
+                waits
+            } else { false }
+        }
+        if !waits { return }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+/// What was there at the last look. With the lid closed the Mac's own is not.
+priv fn last_seen(desk: std.sync.Mutex<Desk>) -> Microphones needs { Devices } {
+    let m = desk.with { mut d =>
+        Microphones { all: d.microphones.clone(), chosen: d.chosen.clone(), standard: d.standard, failed: d.failed.clone(), heard: d.heard }
+    }
+    if m.all.any({ x => x.kind is .Own }) && Devices.lid_closed() { m.all.retain { x => !(x.kind is .Own) } }
+    m
+}
+
+/// What is there now, without holding up whoever wants to see the desk.
+fn microphones_of(desk: std.sync.Mutex<Desk>) -> Microphones needs { Devices } {
+    let (all, standard) = (Devices.microphones(), Devices.number(SYSTEM, DEFAULT_INPUT, ANYWHERE))
+    desk.with { mut d => d.microphones = all.clone(); d.standard = standard }
+    last_seen(desk)
+}
+
+/// Whether macOS lets Vein hear a device, and one is there.
+priv fn Device.ready(d: Device, desk: std.sync.Mutex<Desk>) needs { Devices } fails { Error } {
+    let permission = Devices.permission(d)
+    if !(permission is .Allowed | .Unknown) { fail .NotAllowed { device: d, permission } }
+    match d {
+        .Mac => if output() is .None { fail .System { what: "no output", code: 0 } }
+        // The window asks this, which must not wait for macOS.
+        .Microphone => if last_seen(desk).best_device() is .None { fail .NoMicrophone }
+    }
+}
+
+priv fn release_folders(move c: std.sync.Channel<str>) { std.sync.Channel.release(move c) }
+priv fn release_bell(move c: std.sync.Channel<()>) { std.sync.Channel.release(move c) }
+
+/// Wakes the task that hears a device.
+priv fn ring(device: Device, mac: std.sync.Channel<()>, microphone: std.sync.Channel<()>) {
+    let _ = match device { .Mac => mac.send(()), .Microphone => microphone.send(()) }
+}
+
+pub layer Recorder.Live: Recorder needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Realtime, Memory, Devices, Sys, Files } {
+    let desk: std.sync.Mutex<Desk> = std.sync.Mutex.new(Desk {})
+    let over: std.sync.Channel<str> = std.sync.Channel.unbounded<str>()
+    defer release_folders(move over)
+    /// Hear of each time that the device is turned on. They are no semaphores, which would wake whoever waits 20 times a second (docs/blood.md).
+    let mac: std.sync.Channel<()> = std.sync.Channel.unbounded<()>()
+    defer release_bell(move mac)
+    let microphone: std.sync.Channel<()> = std.sync.Channel.unbounded<()>()
+    defer release_bell(move microphone)
+
+    fn permission(device: Device) -> Permission { Devices.permission(device) }
+    fn ask(device: Device) { Devices.ask(device) }
+    fn state() -> State { desk.with { mut d => d.show(Devices.awake()) } }
+    fn microphones() -> Microphones { last_seen(desk) }
+    fn look() -> Microphones { microphones_of(desk) }
+    fn choose(microphone: Option<Chosen>) { desk.with { mut d => d.chosen = microphone.clone(); d.failed = [] } }
+    fn ready(device: Device) fails { Error } { device.ready(desk)? }
+    fn start(source: Source, folder: str) fails { Error } {
+        let absent = false
+        for device in source.devices() { device.ready(desk) catch { why => if why is .NoMicrophone && source is .Both { absent = true } else { fail why } } }
+        if free_bytes(folder) < LEAST_FREE { fail .DiskFull }
+        // To the log an absent microphone is off, because nothing of it is missing.
+        note(folder, .Began { source: if absent { .Mac } else { source } }) catch { _ => fail .System { what: "write into $folder", code: 0 } }
+        let free = desk.with { mut d =>
+            let free = d.run is .None
+            if free {
+                let began = Devices.awake()
+                let run = Run { folder: folder.clone(), source, began, slept: Devices.slept(), activity: Activity.begin("recording") }
+                d.clear()
+                d.run = .Some(run)
+                d.intervals = [Interval { device, from: began, stage: if absent && device is .Microphone { .Absent } else { .Opening } } for device in source.devices()]
+            }
+            free
+        }
+        if !free { fail .Busy }
+        for device in source.devices() { ring(device, mac, microphone) }
+        // Until the first is open, or none can be. It may also be over already.
+        let since = Devices.awake()
+        loop {
+            let refused: Option<Error> = .None
+            let opening = desk.with { mut d =>
+                if d.run is .Some(r) && r.folder == folder && d.intervals.all({ e => e.stage is .Refused { .. } | .Absent }) {
+                    if d.intervals[0].stage is .Refused { why } { refused = .Some(why.clone()) }
+                    r.activity.end()
+                    d.clear()
+                }
+                d.runs(folder) && !d.intervals.any({ e => e.stage is .Opened })
+            }
+            if move refused is .Some(why) { fail why }
+            if !opening || (Devices.awake() - since).to_f64() / 1e9 > LATE { return }
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+    }
+    fn turn(folder: str, device: Device, on: bool) -> bool fails { Error } {
+        if !desk.with({ mut d => d.runs(folder) }) { return false }
+        if on { device.ready(desk)? }
+        let (done, new) = desk.with { mut d =>
+            let .Some(run) = d.run.clone() else { return (false, false) }
+            if run.folder != folder || d.end is .Some(_) { return (false, false) }
+            let now = d.on(device)
+            if now.is_some() == on { return (true, false) }
+            let .Some(source) = run.source.turned(device, on) else { return (false, false) }
+            let moment = Devices.awake()
+            if !on && !d.intervals.any({ e => e.device != device && e.until is .None && e.heard(moment) }) { return (false, false) }
+            // Together, so that the log tells the turns in their order.
+            note(folder, .Turned { source, at: run.at(moment) }) catch { _ => fail .System { what: "write into $folder", code: 0 } }
+            if on { d.failed = [] }
+            if now is .Some(i) { d.intervals[i].until = .Some(moment) } else { d.intervals.push(Interval { device, from: moment }) }
+            d.run = .Some(Run { source, ..run })
+            (true, on)
+        }
+        if new { ring(device, mac, microphone) }
+        done
+    }
+    fn stop(folder: str) -> bool {
+        let runs = desk.with { mut d =>
+            let runs = d.runs(folder)
+            if runs { d.end_by(.Stopped) }
+            runs
+        }
+        conclude(desk, over, folder)
+        runs
+    }
+    fn overhear(device: Device, wanted: || -> bool, tell: |f32|) fails { Error } { listen_only(device, desk, wanted, tell)? }
+    fn listen(device: Device) {
+        match device { .Mac => mac.recv() ?? (), .Microphone => microphone.recv() ?? () }
+        hear(device, desk, over)
+    }
+    fn ended() -> str { loop { return over.recv() ?? continue } }
+    fn measure(folder: str) -> Finished fails { Error } { measure_whole(folder)? }
+    fn read(folder: str, side: Option<Device>, hear: |[f32]|) fails { Error } { read_whole(folder, side, hear)? }
+    fn encode(folder: str) fails { Error } { make_m4a(folder)? }
+}

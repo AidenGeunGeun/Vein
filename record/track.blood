@@ -1,0 +1,121 @@
+/// The files of a recording while it runs: `mac-0.caf`, `mac-1.caf`, `microphone-0.caf` and so on, a new one each time a device is
+/// opened, and `recording.jsonl`, which says where on the recording's time they belong and what is missing. Together they always hold
+/// the recording up to a moment ago, whatever happens to Vein.
+namespace record
+
+/// A line of `recording.jsonl`. Times count in seconds from the start of the recording.
+@derive(Copy, Eq, Show, std.Json) priv enum Line {
+    Began { source: Source }
+    /// From here on something else is on.
+    Turned { source: Source, at: f64 }
+    /// The next file of this device starts here, with so many samples per second by the device's own word.
+    Stretch { device: Device, at: f64, rate: f64 }
+    /// How many samples the file that this device writes had after so many seconds of the host's clock, both counted from its first
+    /// sound. No two devices count equally fast: what they commonly differ by comes to a second in three hours.
+    Mark { device: Device, samples: u64, seconds: f64 }
+    Missing { hole: Hole }
+    Ended { end: End, seconds: f64 }
+}
+
+priv fn log_path(folder: str) -> str { std.path.join(folder, "recording.jsonl") }
+priv fn sound_path(folder: str, d: Device, n: u64) -> str {
+    std.path.join(folder, "${match d { .Mac => "mac", .Microphone => "microphone" }}-$n.caf")
+}
+
+/// Bytes before the first sample.
+priv const HEAD: u64 = 68
+
+/// A header of a Core Audio Format file with 16-bit mono samples. The length of the sound is left open, so that the file is
+/// valid at every moment.
+priv fn head(rate: f64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str("caff")
+    b.push_u16_be(1)
+    b.push_u16_be(0)
+    b.push_str("desc")
+    b.push_u64_be(32)
+    b.push_u64_be(rate.to_bits())
+    b.push_str("lpcm")
+    // Little-endian; 2 bytes and 1 frame in a packet; 1 channel of 16 bits.
+    for n in [2u32, 2, 1, 1, 16] { b.push_u32_be(n) }
+    b.push_str("data")
+    b.push_u64_be(std.u64.MAX)
+    b.push_u32_be(0)
+    b
+}
+
+/// Where the next sample is due: in the file, by the device's count, and on the clock of the host.
+@derive(Copy) priv struct Due { frame: u64, counted: Option<f64>, awake: u64 }
+
+/// The frame where a block belongs. The device goes on counting while sound is lost, but it may also start anew: then the
+/// clock decides, which is less exact.
+priv fn Due.place(due: Due, counted: f64, awake: u64, rate: f64) -> u64 {
+    let by_clock = (awake.to_i64() - due.awake.to_i64()).to_f64() / 1e9 * rate
+    let by_count = counted - (due.counted ?? std.f64.NEG_INFINITY)
+    let (ahead, least) = if (by_count - by_clock).abs() < CLOCK_ERROR * rate { (by_count, FEW) } else { (by_clock, 0.002 * rate) }
+    if ahead < least { due.frame } else { due.frame + ahead.round().to_u64() }
+}
+/// Seconds by which the clock's reading of a block may be off.
+priv const CLOCK_ERROR: f64 = 0.05
+/// Fewer frames than any block has, so that this many are no loss.
+priv const FEW: f64 = 8.0
+
+/// The sound of one device, as it is written.
+linear struct Stretch {
+    priv file: std.os.Fd
+    priv rate: f64
+    priv due: Due
+    /// Frame and time of the first block.
+    priv first: Option<(u64, u64)>
+}
+
+/// `awake` is the moment that the file begins with.
+fn Stretch.open(path: str, rate: f64, awake: u64) -> Stretch needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Truncate)?
+    errdefer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, head(rate))?
+    Stretch { file, rate, due: Due { frame: 0, counted: .None, awake }, first: .None }
+}
+
+/// Up to when the sound is written, on the clock of the host.
+fn Stretch.until(s: Stretch) -> u64 { s.due.awake }
+
+/// The [[Line.Mark]] for the sound that is written.
+fn Stretch.mark(s: Stretch, device: Device) -> Line {
+    let (frame, awake) = s.first ?? (s.due.frame, s.due.awake)
+    .Mark { device, samples: s.due.frame - frame, seconds: (s.due.awake - awake).to_f64() / 1e9 }
+}
+
+/// Writes a block to where it belongs and returns the seconds that are missing before it, which the file holds as silence.
+fn Stretch.write(mut s: Stretch, counted: f64, awake: u64, samples: [f32]) -> f64
+    needs { std.sys.Fs } fails { std.sys.IoError }
+{
+    let frame = s.due.place(counted, awake, s.rate)
+    let missing = (frame - s.due.frame).to_f64() / s.rate
+    let bytes = std.bytes.Bytes.with_capacity(samples.len() * 2)
+    for x in samples { bytes.push_u16_le(std.num.clamp((x * 32768.0).round(), -32768.0, 32767.0).to_i16().to_u16()) }
+    let _ = std.sys.Fs.write_at(s.file, HEAD + frame * 2, bytes.view_of())?
+    if s.first is .None { s.first = .Some((frame, awake)) }
+    s.due = Due {
+        frame: frame + samples.len(), counted: .Some(counted + samples.len().to_f64())
+        awake: awake + (samples.len().to_f64() / s.rate * 1e9).to_u64()
+    }
+    missing
+}
+
+/// Outlasts a loss of power from here on.
+fn Stretch.save(s: Stretch) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.sync(s.file, .Stable)? }
+
+fn Stretch.close(move s: Stretch) needs { std.sys.Fs } {
+    let Stretch { file, .. } = move s
+    std.sys.Fs.sync(file, .Stable) ?? ()
+    std.sys.Fs.close_quiet(move file)
+}
+
+/// Appends to the log, for good. Both devices do, each with one write to the end of the file.
+priv fn note(folder: str, line: Line) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let log = std.sys.Fs.open(log_path(folder), .Append)?
+    defer std.sys.Fs.close_quiet(move log)
+    std.sys.Fs.write_all(log, "${std.json.encode(line)}\n")?
+    std.sys.Fs.sync(log, .Stable)?
+}

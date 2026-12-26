@@ -1,0 +1,102 @@
+/// Where Vein belongs, as its disk image shows it: the line runs through its icon to the folder Applications. The whole picture is a button.
+namespace window
+
+/// The middle of the icon and of the folder, how large both are drawn, and the square of the icon in that, as in app/disk-image/layout.py.
+priv const PICTURE: Size = Size { w: 692.0, h: 400.0 }
+priv const FIELD: Size = Size { w: 1200.0, h: 800.0 }
+priv const FROM: f64 = 173.0
+priv const TO: f64 = 519.0
+priv const DEEP: f64 = 191.0
+priv const TILE: f64 = 128.0
+priv const FACE: f64 = 104.0
+priv const FACE_CORNERS: f64 = 23.0
+
+/// Title bar, close, and the content up to the top edge.
+priv const FIXED: u64 = 3 + 32768
+
+priv const CLOSE: u64 = 0
+priv const END: std.ffi.CStr = c"terminate:"
+
+/// Shows it until the person clicks, and does what `moved` says. If that went well, the icon goes into the folder. Who closes the window
+/// ends Vein.
+pub fn ask_to_move(moved: () -> bool) -> bool needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let w = WORDS
+    let delegate = Sys.new(class_of(c"VeinMover", Sys.object_class(), [
+        (CHOOSE, Sys.move_in_code().raw(), c"v@:@")
+        (SETTLED, Sys.settled_code().raw(), c"v@:@")
+    ]))
+    let bar = menu("", [])
+    hang(bar, menu("Vein", [Item { title: w.quit.clone(), call: END, key: "q" }]))
+    let _ = Sys.set_policy(app(), REGULAR)
+    Sys.set_delegate(app(), delegate)
+    Sys.set_menu(app(), bar)
+
+    let whole = Rect { at: Point {}, size: PICTURE }
+    let frame = Sys.init_window(Sys.alloc(Sys.window_class()), whole, FIXED, BUFFERED, true)
+    Sys.set_released_when_closed(frame, false)
+    Sys.set_title(frame, string("Vein"))
+    Sys.set_title_hidden(frame, HIDDEN)
+    Sys.set_clear_title_bar(frame, true)
+    let close = Sys.title_button(frame, CLOSE)
+    Sys.set_target(close, app())
+    Sys.set_action(close, .Some(Sys.selector(END)))
+    // On the red only black can be read, also on a dark Mac.
+    Sys.set_appearance(frame, .Some(appearance(true)))
+
+    let low = PICTURE.h - DEEP - TILE / 2.0
+    let vein = plate(CLEAR, square(FROM - TILE / 2.0, low, TILE), 0)
+    let dark = plate(BLACK, square((TILE - FACE) / 2.0, (TILE - FACE) / 2.0, FACE), 0)
+    Sys.set_corners(layer(dark), FACE_CORNERS)
+    Sys.add(vein, image("NSApplicationIcon", square(0.0, 0.0, TILE)))
+    Sys.add(vein, dark)
+    let sentence = label("SemiBold", INK)
+    Sys.set_font(sentence, font("SemiBold", TITLE))
+    Sys.set_string(sentence, string(w.move_in))
+    let size = size(sentence)
+    place(sentence, Rect { at: Point { x: ((PICTURE.w - size.w) / 2.0).floor(), y: LARGE + EDGE }, size }, 0)
+    let picture = veil(CLEAR, whole, 0)
+    let folder = square(TO - TILE / 2.0, low, TILE)
+    for view in [image("field", Rect { at: Point { y: PICTURE.h - FIELD.h }, size: FIELD }), image("applications", folder), sentence, vein] { Sys.add(picture, view) }
+    let button = Button.open(0, delegate, vein, dark)
+    Sys.set_title(button.view, string(w.move_in))
+    Sys.set_key(button.view, string("\r"))
+    Sys.set_focus_ring(button.view, NO_RING)
+    place(button.view, whole, 0)
+    Sys.add(button.view, picture)
+    Sys.add(Sys.content(frame), button.view)
+
+    Sys.center(frame)
+    Sys.finish_launching(app())
+    Sys.show(frame, .None)
+    let by_key = false
+    let ever = Sys.from_now(Sys.date_class(), HUGE)
+    loop {
+        let pool = Sys.pool_push()
+        defer Pool.close(move pool)
+        let e = Sys.next_event(app(), ANY, ever, string("kCFRunLoopDefaultMode"), true) ?? continue
+        let kind = Sys.event_type(e)
+        if kind == APPLICATION_DEFINED && Sys.event_subtype(e) == MOVE_IN { break }
+        if kind == KEY_DOWN || kind == MOUSE_DOWN { by_key = kind == KEY_DOWN }
+        Sys.send_event(app(), e)
+    }
+    if !moved() { return false }
+    keep_still(by_key)
+    shade(button.view, 0.0)
+    if !calm() { slide(vein, folder, MOVE, 0) }
+    haze(vein, false, MOVE.seconds / 2.0, 0.0)
+    Sys.flush(Sys.transaction_class())
+    true
+}
+
+@c_fn("vein_move_in")
+fn move_in(_this: Obj, _method: Selector, _button: Obj) { provide { Sys } { post(MOVE_IN) } }
+
+/// A picture of the app's own, or of macOS's.
+priv fn image(name: str, move at: Rect) -> Obj needs { Sys } {
+    let view = Sys.image_view(Sys.image_view_class(), Sys.image_named(Sys.image_class(), string(name)))
+    Sys.set_heard(view, false)
+    place(view, at, 0)
+    view
+}

@@ -1,0 +1,59 @@
+/// The menu in which the person chooses a microphone. It changes also while it is open.
+namespace window
+
+priv const REFILL: std.ffi.CStr = c"veinRefill:"
+priv const PICK: std.ffi.CStr = c"veinPick:"
+priv const CHANGES: std.ffi.CStr = c"veinChanges:"
+
+fn Buttons.choose_microphone(b: Buttons, now: record.Microphones) needs { Sys } {
+    fill_menu(b.microphones, choices(now))
+    let _ = Sys.pop_up(b.microphones, .None, Point { x: 0.0, y: ICON + 4.0 }, b.arrow.view)
+}
+
+/// Shows in the menu what is there now, also while it is open: then the loop stands still, but not what macOS calls. From any thread.
+pub fn show_microphones(now: record.Microphones) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    Sys.perform_there(Sys.delegate(app()), Sys.selector(REFILL), choices(now), false)
+    post(CHANGED)
+}
+
+/// First what Vein takes by itself, then all that are there. A chosen one that is gone stays, so that one sees what comes back.
+priv fn choices(now: record.Microphones) -> Obj needs { Sys } {
+    let name = WORDS.automatic
+    let all: Vec<Obj> = [choice(if now.automatic() is .Some(one) { "$name (${one.name})" } else { name.clone() }, .None, now.chosen is .None, true)]
+    for one in now.all { all.push(choice(one.name, .Some(record.Chosen { uid: one.uid.clone(), name: one.name.clone() }), now.has_chosen(one), !now.leaves_out(one))) }
+    if now.chosen is .Some(c) && !now.all.any({ one => now.has_chosen(one) }) { all.push(choice(c.name, now.chosen, true, false)) }
+    array(all)
+}
+
+priv fn choice(title: str, chooses: Option<record.Chosen>, on: bool, there: bool) -> Obj needs { Sys } {
+    let of: Vec<str> = if chooses is .Some(c) { [c.uid.clone(), c.name.clone()] } else { [] }
+    array([string(title), strings(of), Sys.yes(Sys.number_class(), on), Sys.yes(Sys.number_class(), there)])
+}
+
+priv fn fill_menu(m: Obj, choices: Obj) needs { Sys } {
+    for item in items(Sys.items_of(m)) { Sys.remove_item(m, item) }
+    for c in items(choices) {
+        let item = add(m, Item { title: Sys.utf8(Sys.item(c, 0)) ?? "", call: PICK })
+        keep(item, items(Sys.item(c, 1)))
+        Sys.set_state(item, if Sys.is_yes(Sys.item(c, 2)) { 1 } else { 0 })
+        Sys.set_enabled(item, Sys.is_yes(Sys.item(c, 3)))
+        if Sys.count(Sys.items_of(m)) == 1 && Sys.count(choices) > 1 { Sys.add_item(m, Sys.separator(Sys.menu_item_class())) }
+    }
+}
+
+@c_fn("vein_refill")
+fn refill(this: Obj, _method: Selector, choices: Obj) { provide { Sys } { fill_menu(parts(this).microphones, choices) } }
+
+@c_fn("vein_pick")
+fn pick(_this: Obj, _method: Selector, item: Obj) {
+    provide { Sys } {
+        let of = kept(item)
+        set_microphone(if of.len() == 2 { .Some(record.Chosen { uid: Sys.utf8(of[0]) ?? "", name: Sys.utf8(of[1]) ?? "" }) } else { .None })
+    }
+}
+
+/// Something changed on this Mac that the window has to look at again.
+@c_fn("vein_changed")
+fn changed(_this: Obj, _method: Selector, _note: Obj) { provide { Sys } { post(CHANGED) } }

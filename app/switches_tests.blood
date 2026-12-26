@@ -1,0 +1,41 @@
+namespace app
+
+priv fn side(device: record.Device, heard: bool, trouble: Option<record.Trouble>) -> record.Side { record.Side { device, heard, level: 0.0, trouble } }
+
+priv fn recording(source: record.Source, first: record.Side, second: Option<record.Side>) -> record.State {
+    .Recording { folder: "/one", source, seconds: 3755.0, first, second, gaps: [] }
+}
+
+priv fn one() -> record.Microphones { record.Microphones { all: [record.Microphone { uid: "own", name: "MacBook Pro Microphone", device: 1, kind: .Own }] } }
+
+test "each switch shows what Vein hears, and the note names the side that hears nothing" {
+    provide { std.sys.Host, Desk.Live, Readiness.Live, window.Sys } {
+        Readiness.set_model(.Here)
+        let desired = Desired { source: .Mac }
+        let shown = foot(desired, .Idle, one())
+        assert shown.mac == .On && shown.microphone == .Off && shown.clock is .None && shown.note == ""
+
+        // macOS asks about the microphone.
+        shown = foot(Desired { source: .Mac, asked: .Some(Asked { device: .Microphone, begins: false }) }, .Idle, one())
+        assert shown.mac == .On && shown.microphone == .Coming
+
+        // What a recording hears counts, not what the next one will. The only side is on from the start.
+        shown = foot(desired, recording(.Microphone, side(.Microphone, false, .None), .None), one())
+        assert shown.mac == .Off && shown.microphone == .On && shown.clock == .Some("1:02:35")
+        shown = foot(desired, recording(.Both, side(.Mac, true, .None), .Some(side(.Microphone, false, .None))), one())
+        assert shown.mac == .On && shown.microphone == .Coming
+
+        let (silent, fine) = (side(.Mac, true, .Some(.NothingHeard)), side(.Microphone, true, .None))
+        assert foot(desired, recording(.Both, silent, .Some(fine)), one()).note == "Mac silent"
+        assert foot(desired, recording(.Both, silent, .Some(side(.Microphone, true, .Some(.NothingHeard)))), one()).note == "No sound"
+        assert foot(desired, recording(.Both, side(.Mac, true, .None), .Some(side(.Microphone, true, .Some(.NoMicrophone)))), one()).note == "No microphone"
+
+        // What the person wants stays, also while none is there.
+        let none = record.Microphones { all: [] }
+        shown = foot(Desired { source: .Both }, .Idle, none)
+        assert shown.mac == .On && shown.microphone == .Gone { on: true } && shown.note == ""
+        shown = foot(desired, recording(.Both, side(.Mac, true, .None), .Some(side(.Microphone, false, .Some(.Awaited)))), none)
+        assert shown.microphone == .Gone { on: true } && shown.note == ""
+        assert foot(desired, .Idle, none).microphone == .Gone { on: false }
+    }
+}

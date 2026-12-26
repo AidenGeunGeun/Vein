@@ -1,0 +1,208 @@
+/// Looking for words in all recordings: a magnifier beside the plus, out of which a field grows over the other buttons of the list.
+namespace window
+
+/// The answer to the last phrase is here, or is still to come. `Eager`: and then the person wants to go to the first place at once.
+@derive(Copy, Eq) enum Reply { Here, Awaited, Eager }
+
+/// The time and the words of a place in a recording, with a little of what stands around them.
+@derive(Eq) pub struct Glimpse { pub at: u64, pub before: str, pub words: str, pub after: str }
+
+/// A recording that has the phrase, with the first `place` in it. There is none where only its title has the phrase.
+pub struct Hit { pub id: str, pub place: Option<Glimpse> }
+
+/// The recordings that have the phrase, and those that were read and `lack` it. Any other stays in the list, because nobody knows yet.
+struct Found { have: Vec<Hit>, lack: Vec<str> }
+
+priv fn Found.has(f: Found, id: str) -> bool { f.have.any({ hit => hit.id == id }) }
+fn Found.place(f: Found, id: str) -> Option<Glimpse> {
+    for hit in f.have { if hit.id == id { return hit.place.clone() } }
+    .None
+}
+
+/// `room` holds the `field`. `phrase` is what stands in it, and `found` the last answer. While the person only looks at what was found,
+/// `from` is the recording that they have come from. It is empty where that was none.
+struct Find {
+    look: Button, room: Obj, field: Obj
+    open: bool = false, phrase: Option<Phrase> = .None, found: Option<Found> = .None, reply: Reply = .Here, turn: i64 = 0, from: Option<str> = .None
+}
+
+fn Find.open(window: Obj, delegate: Obj) -> Find needs { Sys } {
+    let name = WORDS.find_all
+    let look = Button.symbol(LOOK_COMMAND, delegate)
+    look.name("magnifyingglass", name)
+    let field = label("Regular", INK)
+    Sys.set_editable(field, true)
+    Sys.set_focus_ring(field, NO_RING)
+    Sys.set_delegate(field, delegate)
+    Sys.set_name(Sys.cell(field), string(name))
+    // A field does not say that its text changes while a keyboard puts a letter together, but the cursor moves.
+    Sys.observe(Sys.notifications(Sys.center_class()), delegate, Sys.selector(TYPE), string("NSTextViewDidChangeSelectionNotification"), .None)
+    let room = plate(FILL, square(0.0, 0.0, ICON), 0)
+    Sys.set_corners(layer(room), CORNERS)
+    Sys.set_clips(layer(room), true)
+    let height = size(field).h
+    place(field, Rect { at: Point { x: ICON, y: ((ICON - height) / 2.0).floor() }, size: Size { w: WIDE - ICON - AROUND, h: height } }, 0)
+    Sys.add(room, field)
+    for view in [room, look.view] {
+        unseen(view)
+        Sys.add(window, view)
+    }
+    Find { look, room, field }
+}
+/// From the window's own buttons to the edge of the rows.
+priv const WIDE: f64 = SIDEBAR - EDGE - LIGHTS
+
+/// `there`: there is a list to look in.
+fn Find.arrange(f: Find, window: Size, there: bool) needs { Sys } {
+    let at = square(if f.open { LIGHTS } else { SIDEBAR - INSET - 2.0 * ICON }, window.h - (TOP + ICON) / 2.0, ICON)
+    let (next, name) = if f.open { (LEAVE_COMMAND, WORDS.close) } else { (LOOK_COMMAND, WORDS.find_all) }
+    if Sys.tag(f.look.view) != next {
+        Sys.set_tag(f.look.view, next)
+        f.look.say(name)
+        // It goes away from under the pointer.
+        shade(f.look.view, 0.0)
+    }
+    stand(f.look.view, if there { .Some(at) } else { .None }, BELOW)
+    // Seen first, so that it grows from the magnifier.
+    haze(f.room, there && f.open, 0.0, 0.0)
+    slide(f.room, if f.open { Rect { at: at.at, size: Size { w: WIDE, h: ICON } } } else { at }, MOVE, BELOW)
+}
+
+/// Goes to the field.
+fn Window.look(mut w: Window) needs { Sys } {
+    if closed() { w.toggle() }
+    w.find.open = true
+    w.arrange()
+    let _ = Sys.focus(w.frame, w.find.field)
+    w.mark()
+}
+
+/// Shows every recording again, and no field. Who has only looked is back where they were.
+fn Window.leave(mut w: Window) needs { Sys } {
+    if !w.find.open { return }
+    if Sys.editor(w.find.field) is .Some(_) { let _ = Sys.focus(w.frame, w.list.table) }
+    Sys.set_string(w.find.field, string(""))
+    w.find.open = false
+    w.forget()
+    w.arrange()
+}
+
+/// Ends what is looked for.
+priv fn Window.forget(mut w: Window) needs { Sys } {
+    let from = w.find.from.clone()
+    let to = if from is .Some(id) { id.clone() } else { w.selected() ?? "" }
+    w.find = Find { phrase: .None, found: .None, reply: .Here, turn: w.find.turn + 1, from: .None, ..w.find }
+    w.sift(to)
+    w.reader.light([], 0)
+    // Another recording finds its place when it comes.
+    if to != w.reader.shown.id { post(CHANGED); return }
+    w.passing = false
+    if from is .Some(_) { w.reader.go_back(w.memory.of(to).reads) }
+}
+
+/// What the person has only looked at is where they are now, and its sound is the one to hear.
+fn Window.stay(mut w: Window) needs { Sys } {
+    if w.find.from is .None { return }
+    w.find.from = .None
+    w.passing = false
+    w.take_sound(w.reader.shown.id, w.reader.shown.sound)
+    if w.reader.on() is .Some(spot) { w.stand(w.reader.shown.paragraphs[spot.paragraph]) }
+    w.answer(false)
+}
+
+/// Takes what stands in the field, and returns it where somebody has to look for it.
+fn Window.typed(mut w: Window) -> Option<Event> needs { Sys } {
+    let editor = Sys.editor(w.find.field) ?? return .None
+    let text = Sys.string_in(editor)
+    let marked = Sys.marked(editor)
+    let open = marked.at < Sys.length(text)
+    let phrase = Phrase.of(Sys.utf8(if open { Sys.until(text, marked.at) } else { text }) ?? "", if open { Sys.utf8(Sys.part(text, marked)) ?? "" } else { "" })
+    if same(phrase, w.find.phrase) { return .None }
+    if phrase is .Some(p) {
+        if w.find.from is .None {
+            w.remember_page()
+            w.find.from = .Some(w.reader.shown.id.clone())
+        }
+        w.find.reply = .Awaited
+        return w.seek(p)
+    }
+    w.forget()
+    .None
+}
+
+priv fn Window.seek(mut w: Window, p: Phrase) -> Option<Event> {
+    w.find.turn += 1
+    let phrase = Phrase { turn: w.find.turn, ..p.clone() }
+    w.find.phrase = .Some(phrase.clone())
+    .Some(.Sought { phrase })
+}
+
+/// Tells the loop, from any thread, which recordings have the phrase and which lack it.
+pub fn found(phrase: Phrase, have: [Hit], lack: [str]) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let hits: Vec<Obj> = [hit.packed() for hit in have]
+    post(FOUND, Sys.retain(array([array(hits), strings(lack)])).raw.to_i64(), phrase.turn)
+}
+
+priv fn Hit.packed(h: Hit) -> Obj needs { Sys } {
+    let parts: Vec<Obj> = [string(h.id)]
+    if h.place is .Some(p) { for part in [number(p.at.to_f64()), string(p.before), string(p.words), string(p.after)] { parts.push(part) } }
+    array(parts)
+}
+
+fn Hit.of(parts: [Obj]) -> Hit needs { Sys } {
+    let place: Option<Glimpse> = if parts.len() == 1 { .None } else {
+        .Some(Glimpse { at: Sys.integer(parts[1]).to_u64(), before: Sys.utf8(parts[2]) ?? "", words: Sys.utf8(parts[3]) ?? "", after: Sys.utf8(parts[4]) ?? "" })
+    }
+    Hit { id: Sys.utf8(parts[0]) ?? "", place }
+}
+
+/// Shows what was found: in the list, and on the page the first place in the recording that is selected, or in the first one that has the
+/// phrase. Where nothing was found, the wider phrase is looked for first.
+fn Window.answered(mut w: Window, found: Found) -> Option<Event> needs { Sys } {
+    if found.have.is_empty() && w.find.phrase is .Some(p) && p.wider() is .Some(wider) { return w.seek(wider) }
+    let reply = w.find.reply
+    let read = w.selected() ?? ""
+    w.find.found = .Some(found.clone())
+    w.find.reply = .Here
+    // What comes in later leaves the page as it is.
+    if reply is .Here { w.sift(read); return .None }
+    if w.find.from is .Some(id) && found.has(id) { read = id.clone() }
+    if !found.has(read) {
+        if !found.have.is_empty() { read = found.have[0].id.clone() } else if w.find.from is .Some(id) { read = id.clone() }
+    }
+    w.sift(read)
+    if read != w.reader.shown.id { post(CHANGED) } else if w.find.phrase is .Some(p) {
+        w.reader.light(w.reader.shown.spots(p), 0)
+        if w.reader.on() is .Some(spot) { w.reader.point(spot, AT_ONCE) } else { w.reader.go_back(w.memory.of(read).reads) }
+    }
+    if reply is .Eager { w.enter() }
+    .None
+}
+
+/// Goes to the first place in the recording that is selected.
+fn Window.enter(mut w: Window) needs { Sys } {
+    if w.find.phrase is .None { return }
+    if !(w.find.reply is .Here) { w.find.reply = .Eager; return }
+    if w.list.selected() is .None { return }
+    let _ = Sys.focus(w.frame, w.list.table)
+    w.mark()
+    // Another recording is shown at its first place as it comes.
+    if w.selected() == .Some(w.reader.shown.id.clone()) { w.step(.First) } else { w.find.from = .None }
+}
+
+/// Goes to a place in the text one reads, and with the sound too, unless that plays. After the last one comes the first.
+fn Window.step(mut w: Window, step: Step) needs { Sys } {
+    let count = w.reader.spots.len()
+    if count == 0 { return w.stay() }
+    w.reader.shine(match step { .First => 0, .Next => (w.reader.bright + 1) % count, .Previous => (w.reader.bright + count - 1) % count })
+    w.stay()
+    let spot = w.reader.on() ?? return
+    w.stand(w.reader.shown.paragraphs[spot.paragraph])
+    w.answer(false)
+    w.reader.point(spot, MOVE)
+}
+
+/// Lets the sound begin with a paragraph the next time.
+fn Window.stand(mut w: Window, p: Paragraph) needs { Sys } { if p.at is .Some(at) && w.sounds() && !w.player.plays { w.player.go(at.to_f64()) } }

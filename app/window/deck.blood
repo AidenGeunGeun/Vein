@@ -1,0 +1,133 @@
+/// The foot of the page one reads: play or pause, how far one is and how long it all is, and how fast. The line over it is the position.
+/// The button that copies the text stands at the top of the page.
+namespace window
+
+/// What the foot says: the place and how long it all is, or why nothing can be heard.
+@derive(Eq) priv struct Said { plays: bool = false, speed: u64 = 0, words: str = "", length: str = "" }
+
+/// `track` is where the mouse takes hold of the line, and `held` the place under the finger. `told` is what the foot says already.
+struct Deck { room: Obj, play: Button, clock: Obj, length: Obj, speed: Obj, line: Vein, track: Obj, copy: Button, held: Option<f64> = .None, told: Said = Said {} }
+
+priv const COPY_SYMBOL: str = "doc.on.doc"
+
+fn Deck.open(room: Obj, delegate: Obj) -> Deck needs { Sys } {
+    let w = WORDS
+    let d = Deck {
+        room, play: Button.symbol(PLAY_COMMAND, delegate), clock: written(delegate, CHOOSE, "Medium"), length: label("Regular", QUIET)
+        speed: written(delegate, CHOOSE, "Medium"), line: Vein.open(), track: track(delegate, w.position), copy: Button.symbol(Command.Copy.number(), delegate)
+    }
+    Sys.set_tint(d.play.inside, color(INK))
+    d.copy.name(COPY_SYMBOL, w.copy)
+    rest(d.clock, INK)
+    Sys.set_tag(d.clock, HERE_COMMAND)
+    Sys.set_tag(d.speed, SPEED_COMMAND)
+    Sys.set_tip(d.speed, string(w.speed))
+    Sys.add(room, d.line.room)
+    for view in [d.track, d.play.view, d.clock, d.length, d.speed, d.copy.view] {
+        unseen(view)
+        Sys.add(room, view)
+    }
+    d
+}
+
+/// Puts the foot in its place. `there` is whether the page has a sound.
+fn Deck.arrange(mut d: Deck, p: Player, form: Form, there: bool) needs { Sys } {
+    let all = Sys.frame(d.room).size
+    let left = if form is .Open { SIDEBAR } else { 0.0 }
+    // Beside the record button, where that one stands here too.
+    let first = left + INSET - AROUND + if form is .Closed { ICON + EDGE } else { 0.0 }
+    d.line.lie(if there { .Some(Rect { at: Point { x: left, y: FOOT }, size: Size { w: all.w - left, h: 0.0 } }) } else { .None }, d.share(p), WIDTH)
+    place(d.track, Rect { at: Point { x: left, y: FOOT - EDGE }, size: Size { w: all.w - left, h: 2.0 * EDGE } }, WIDTH)
+    Sys.set_hidden(d.track, !there)
+    stand(d.play.view, if there { .Some(square(first, (FOOT - ICON) / 2.0, ICON)) } else { .None }, 0)
+    d.say(p, MOVE)
+    haze(d.clock, there)
+    haze(d.length, there)
+    haze(d.speed, there)
+}
+
+/// Where the room beside it begins.
+fn Deck.end(d: Deck) -> f64 needs { Sys } { let last = Sys.frame(d.length); last.at.x + last.size.w + INSET }
+
+/// Offers to copy the text, where there is one.
+fn Deck.offer(d: Deck, there: bool) needs { Sys } {
+    let all = Sys.frame(d.room).size
+    stand(d.copy.view, if there { .Some(square(all.w - INSET - ICON + AROUND, all.h - (TOP + ICON) / 2.0, ICON)) } else { .None }, LEFT + BELOW)
+}
+
+/// Shows how far the sound is.
+fn Deck.tell(mut d: Deck, p: Player, feel: Feel) needs { Sys } {
+    d.line.fill(Sys.frame(d.line.room).size.w, d.share(p), feel)
+    if d.told != d.said(p) { d.say(p, feel) }
+}
+
+priv fn Deck.share(d: Deck, p: Player) -> f64 { if p.sound is .Some(sound) { (d.held ?? p.at) / std.num.max(sound.seconds, 1).to_f64() } else { 0.0 } }
+
+priv fn Deck.said(d: Deck, p: Player) -> Said {
+    if !p.why.is_empty() { return Said { plays: p.plays, speed: p.speed, words: p.why.clone() } }
+    Said { plays: p.plays, speed: p.speed, words: clock((d.held ?? p.at).to_u64()), length: if p.sound is .Some(sound) { "/ ${clock(sound.seconds)}" } else { "" } }
+}
+
+priv fn Deck.say(mut d: Deck, p: Player, feel: Feel) needs { Sys } {
+    let .Some(sound) = p.sound else { return }
+    let w = WORDS
+    let says = d.said(p)
+    d.told = says.clone()
+    if p.plays { d.play.name("pause.fill", w.pause) } else { d.play.name("play.fill", w.play) }
+    Sys.set_title(d.clock, string(says.words))
+    let at = size(d.clock)
+    Sys.set_string(d.length, string(says.length))
+    let length = size(d.length)
+    let x = Sys.frame(d.play.view).at.x + ICON + EDGE - AROUND
+    slide(d.clock, roomy(Point { x, y: ((FOOT - at.h) / 2.0).floor() }, at), feel, 0)
+    slide(d.length, Rect { at: Point { x: x + at.w, y: ((FOOT - length.h) / 2.0).floor() }, size: length }, feel, 0)
+    Sys.set_title(d.speed, string(SPEEDS[p.speed].1))
+    let speed = size(d.speed)
+    place(d.speed, roomy(Point { x: Sys.frame(d.room).size.w - INSET - speed.w, y: ((FOOT - speed.h) / 2.0).floor() }, speed), LEFT)
+    Sys.set_most(d.track, sound.seconds.to_f64())
+    Sys.set_real(d.track, d.held ?? p.at)
+    Sys.set_value_words(Sys.cell(d.track), string(says.words))
+}
+
+/// Shows for a moment that the text has been copied.
+fn Deck.copied(d: Deck) needs { Sys } {
+    turn_into(d.copy.inside, "checkmark")
+    Sys.perform(Sys.delegate(app()), Sys.selector(COPIED), d.copy.inside, 1.1)
+}
+priv const COPIED: std.ffi.CStr = c"veinCopied:"
+
+@c_fn("vein_copied")
+fn copied(_this: Obj, _method: Selector, symbol: Obj) { provide { Sys } { turn_into(symbol, COPY_SYMBOL) } }
+
+/// A slider of macOS's that shows nothing, so that VoiceOver and the keyboard know how to move the position.
+priv fn track(delegate: Obj, name: str) -> Obj needs { Sys } {
+    let slider = Sys.autorelease(Sys.new(class_of(c"VeinTrack", Sys.slider_class(), [
+        (c"drawRect:", Sys.draw_nothing_code().raw(), c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}")
+        (c"mouseDown:", Sys.take_hold_code().raw(), c"v@:@")
+        (c"mouseDragged:", Sys.take_hold_code().raw(), c"v@:@")
+        (c"mouseUp:", Sys.let_go_code().raw(), c"v@:@")
+    ])))
+    Sys.set_target(slider, delegate)
+    Sys.set_action(slider, .Some(Sys.selector(SEEK)))
+    Sys.set_name(Sys.cell(slider), string(name))
+    slider
+}
+priv const SEEK: std.ffi.CStr = c"veinSeek:"
+
+@c_fn("vein_draw_nothing")
+fn draw_nothing(_this: Obj, _method: Selector) {}
+
+@c_fn("vein_take_hold")
+fn take_hold(this: Obj, _method: Selector, event: Obj) {
+    provide { Sys } {
+        let share = Sys.converted(this, Sys.place_of(event), .None).x / Sys.frame(this).size.w
+        Sys.set_real(this, share * Sys.most(this))
+        post(HELD, (Sys.real(this) * 1000.0).to_i64())
+    }
+}
+
+@c_fn("vein_let_go")
+fn let_go(this: Obj, _method: Selector, _event: Obj) { provide { Sys } { let _ = Sys.send_action(this, Sys.action(this), Sys.target(this)) } }
+
+@c_fn("vein_seek")
+fn seek(_this: Obj, _method: Selector, slider: Obj) { provide { Sys } { post(SOUGHT, (Sys.real(slider) * 1000.0).to_i64()) } }

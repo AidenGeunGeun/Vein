@@ -1,0 +1,117 @@
+namespace app
+
+test "what Vein could not finish is there after the next start, until its transcript is in the library" {
+    provide { std.sys.Host, window.Sys } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            let file = Job { id: "file", title: "운영체제", source: "/a.m4a", date: "2026-12-24 14:05:12", language: .Some(Language { code: "ko" }), stage: .Waiting }
+            write_down(file)?
+            write_down(Job { id: "recorded", source: folder("recorded"), ..file.clone() })?
+            std.sys.Fs.make_dir_all(folder("without a note"))?
+            for id in ["recorded", "without a note"] { std.sys.write_text(std.path.join(folder(id), "sound.m4a"), id)? }
+            let passing = "${home.path()}/memo.mp3"
+            std.sys.write_text(passing, "taken in")?
+            provide { Desk.Live } { let _ = take_in(Job { id: "taken in", ..file.clone() }, passing, schedule.Progress.new())? }
+            std.sys.Fs.remove_tree(passing)?
+            // Vein ended before the sound of this one was there. It comes in again.
+            write_down(Job { id: "still outside", source: std.path.join(folder("still outside"), "sound.mp3"), ..file.clone() })?
+            let left = left_over()
+            assert left.len() == 4
+            for job in left {
+                assert job.kept() == (job.id != "file")
+                assert job.kept() || job.source == "/a.m4a"
+                assert job.id == "without a note" || job.title == "운영체제" && job.language == .Some(Language { code: "ko" })
+            }
+
+            // A folder where the unfinished transcript would be written.
+            let obstacle = std.path.join(library(), ".unfinished")
+            std.sys.Fs.make_dir_all(obstacle)?
+            for job in left { assert (try { store(job, Text { take: taken(job), length: Time { seconds: 1 }, heard: .NoSound })?; false } catch { std.sys.IoError { .. } => true, _ => ? }) }
+            assert left_over().len() == 4
+            assert std.sys.Fs.list(std.path.join(library(), "Audio"))?.is_empty()
+            std.sys.Fs.remove_tree(obstacle)?
+
+            for job in left { store(job, Text { take: taken(job), length: Time { seconds: 1 }, heard: .NoSound })? }
+            assert left_over().is_empty()
+            let done = entries()?
+            assert done.len() == 4
+            assert std.sys.Fs.list(std.path.join(library(), "Audio"))?.len() == 3
+            for e in done { assert if e.about.id == "file" { e.about.source == "/a.m4a" } else { std.sys.Fs.read_text(e.about.source)? == e.about.id } }
+        }
+    }
+}
+
+priv fn taken(job: Job) -> Take needs { std.sys.Env } { Take { sound: if job.source == folder(job.id) { std.path.join(job.source, "sound.m4a") } else { job.source.clone() } } }
+
+test "a recording that Vein went down at twice does not take it down a third time" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            let job = Job { id: "file", title: "", source: "/a.m4a", date: "2026-12-24 14:05:12", language: .Some(Language { code: "ko" }), stage: .Waiting }
+            for tries in [1u64, 2] {
+                write_down(Job { tries, ..job.clone() })?
+                assert left_over()[0].unfinished() == (tries == 1)
+            }
+        }
+    }
+}
+
+test "the engine is tuned only while no recording waits, and one that comes ends it" {
+    provide { std.sys.Host, window.Sys } { provide { Desk.Live } {
+        let job = Job { id: "file", title: "", source: "/a.m4a", date: "2026-12-24 14:05:12", language: .Some(Language { code: "ko" }), stage: .Waiting }
+        let progress = schedule.Progress.new()
+        Desk.tune()
+        Desk.add(job, progress)
+        assert Desk.next(progress) is .Recording { .. }
+        Desk.end(.None)
+        assert Desk.next(progress) is .Tuning
+        // What is only saved leaves it alone.
+        Desk.add(Job { id: "saved", stage: .Saved, ..job.clone() }, progress)
+        assert !progress.stop.load(.Relaxed)
+        // Asked for twice, it still ends when a recording comes.
+        Desk.tune()
+        Desk.add(job, progress)
+        assert progress.stop.load(.Relaxed)
+        Desk.end_tuning(false)
+        assert Desk.next(progress) is .Recording { .. }
+        assert !progress.stop.load(.Relaxed)
+        // One that waits does not end the work on another.
+        Desk.add(Job { id: "other", ..job.clone() }, progress)
+        assert !progress.stop.load(.Relaxed)
+        Desk.end(.None)
+        assert Desk.next(progress) is .Recording { .. }
+        Desk.end(.None)
+        assert Desk.next(progress) is .Tuning
+    } }
+}
+
+test "settings race while no recording waits, and the answer goes to who asked for these" {
+    provide { std.sys.Host, window.Sys } { provide { Desk.Live } {
+        let job = Job { id: "file", title: "", source: "/a.m4a", date: "2026-12-24 14:05:12", language: .Some(Language { code: "ko" }), stage: .Waiting }
+        let progress = schedule.Progress.new()
+        let race = Race { tried: chips.M4_PRO, keep: false }
+        Desk.race(race)
+        assert Desk.next(progress) is .Racing { .. }
+        // A recording ends it, and it begins again afterwards.
+        Desk.add(job, progress)
+        assert progress.stop.load(.Relaxed)
+        Desk.end_race(.None)
+        assert Desk.next(progress) is .Recording { .. }
+        Desk.end(.None)
+        assert Desk.next(progress) is .Racing { .. }
+        Desk.end_race(.Some(.Text { text: "won" }))
+        assert Desk.outcome(race) is .Some(.Text { text }) && text == "won"
+        // Given once. Asked again, they race again. Another who asks meanwhile gets a race of its own and takes nobody's answer.
+        assert Desk.outcome(race) is .None
+        Desk.race(race)
+        assert Desk.next(progress) is .Racing { .. }
+        Desk.end_race(.Some(.Text { text: "again" }))
+        Desk.race(Race { keep: true, ..race })
+        assert Desk.next(progress) is .Racing { race: other } && other.keep
+        assert Desk.outcome(race) is .Some(.Text { text }) && text == "again"
+    } }
+}

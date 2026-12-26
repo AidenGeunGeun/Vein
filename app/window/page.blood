@@ -1,0 +1,572 @@
+/// The reading view: a title, a line about the recording, and the text with its times beside it. All of it lies in one text
+/// view, so that a selection can start anywhere, and only the text can be selected.
+namespace window
+
+/// What the reading view shows: a recording, or nothing without an ID. Its sound can be heard where it is known. One that has
+/// no transcript is `pending`. `took` says how fast that was
+/// made, for whoever does not know yet how fast this Mac is.
+@derive(Eq) pub struct Page { pub pending: Option<Pending> = .None, pub id: str = "", pub title: str = "", pub about: str = "", pub took: str = "", pub paragraphs: Vec<Paragraph> = [], pub sound: Option<Sound> = .None }
+
+/// What is said from `at` on, in seconds. `note` stands on a line of its own after the text, in quiet letters. What Vein says itself
+/// has no time. `aside` is what only one of two sides misses, while the other goes on in the paragraph before. In a recording of both sides
+/// `microphone` tells what came from there.
+@derive(Eq) pub struct Paragraph { pub at: Option<u64> = .None, pub text: str = "", pub note: str = "", pub aside: bool = false, pub microphone: bool = false }
+
+/// What stands before the words of the microphone wherever no sign can.
+pub const MIC: str = "Mic: "
+
+/// What one copies: the paragraphs with an empty line between them, and what is missing at its place.
+pub fn Page.text(p: Page) -> str { std.text.join([q.said() for q in p.paragraphs if q.at is .Some(_)], "\n\n") }
+
+/// The same with the time before each paragraph, as it stands in the file.
+fn Page.timed(p: Page) -> str {
+    let parts: Vec<str> = []
+    for q in p.paragraphs { if q.at is .Some(s) { parts.push("[${s / 3600}:${two(s / 60)}:${two(s)}] ${q.said()}") } }
+    std.text.join(parts, "\n\n")
+}
+
+/// About when a letter of a paragraph is said, in seconds: a little early, because a word that has just gone by does not come again.
+fn Page.moment(p: Page, paragraph: u64, letter: u64) -> Option<f64> {
+    let q = p.paragraphs[paragraph]
+    let (.Some(from), .Some(sound)) = (q.at, p.sound.clone()) else { return .None }
+    let before = q.text.clone()
+    let n: u64 = 0
+    for (at, c) in q.text.char_indices() { if n >= letter { before = q.text[0..at].clone(); break }; n += width(c) }
+    let share = to_say(before) / std.num.max(to_say(q.text), 1.0)
+    let length = ends(p.paragraphs, paragraph, sound.seconds.to_f64()) - from.to_f64()
+    .Some(from.to_f64() + std.num.max(share * length - EARLIER, 0.0))
+}
+priv const EARLIER: f64 = 1.5
+
+/// About when the last word of a paragraph is over, in seconds of a recording of `length`. The same side begins its next one then, unless it
+/// is silent first: so a paragraph takes no longer than its letters may.
+pub fn ends(all: [Paragraph], paragraph: u64, length: f64) -> f64 {
+    let q = all[paragraph]
+    let from = (q.at ?? 0).to_f64()
+    let until = length
+    for o in all[paragraph + 1..] { if !o.aside && (o.microphone == q.microphone || o.text.is_empty()) && o.at is .Some(next) { until = next.to_f64(); break } }
+    std.num.max(from, std.num.min(until, from + SLOWEST * to_say(q.text)))
+}
+
+/// Seconds that people take to say this. In nine languages 25 words took 0.7 to 1.7 times as long (docs/evidence.md).
+priv fn to_say(text: str) -> f64 {
+    let seconds = 0.0
+    // Korean, Chinese and Japanese write a syllable or more as one letter.
+    for c in text.chars() { seconds += if c >= 0x1100 { 0.17 } else { 0.065 } }
+    seconds
+}
+priv const SLOWEST: f64 = 1.5
+
+/// The paragraph that one hears so many seconds into the recording: the last that has begun, unless it is over and another one goes on.
+fn Page.heard_at(p: Page, seconds: f64) -> Option<u64> {
+    let heard: Option<u64> = .None
+    let latest = 0.0
+    for i in 0..p.paragraphs.len() {
+        let q = p.paragraphs[i]
+        if q.aside || q.at is .None || q.at is .Some(from) && from.to_f64() > seconds { continue }
+        let end = std.num.min(ends(p.paragraphs, i, f64.INFINITY), seconds)
+        if end >= latest { heard = .Some(i); latest = end }
+    }
+    heard
+}
+
+priv fn Paragraph.said(q: Paragraph) -> str {
+    let text = if q.microphone && !q.text.is_empty() { "$MIC${q.text}" } else { q.text.clone() }
+    if q.note.is_empty() { text } else if text.is_empty() { "[${q.note}]" } else { "$text [${q.note}]" }
+}
+
+/// A place in a page: from which letter of a paragraph on, and how many, as AppKit counts them.
+@derive(Copy) struct Spot { paragraph: u64, from: u64, len: u64 }
+
+/// Where to go among the places that were found.
+@derive(Copy) enum Step { First, Next, Previous }
+
+/// Every place where a phrase was said.
+fn Page.spots(p: Page, phrase: Phrase) -> Vec<Spot> {
+    let all: Vec<Spot> = []
+    for i in 0..p.paragraphs.len() {
+        let q = p.paragraphs[i]
+        if q.at is .None { continue }
+        for (from, to) in phrase.places(q.text) { all.push(Spot { paragraph: i, from: letters(q.text[0..from]), len: letters(q.text[from..to]) }) }
+    }
+    all
+}
+
+/// AppKit counts those beyond the first 65,536 twice.
+priv fn letters(text: str) -> u64 {
+    let n: u64 = 0
+    for c in text.chars() { n += width(c) }
+    n
+}
+priv fn width(c: u32) -> u64 { if c > 0xffff { 2 } else { 1 } }
+
+/// So many seconds as a clock shows them: 0:34, and 1:02:35 after an hour.
+pub fn clock(seconds: u64) -> str {
+    if seconds < 3600 { "${seconds / 60}:${two(seconds)}" } else { "${seconds / 3600}:${two(seconds / 60)}:${two(seconds)}" }
+}
+
+/// What a clock shows of minutes or seconds.
+priv fn two(n: u64) -> str {
+    let figures = "${100 + n % 60}"
+    figures[1..3].clone()
+}
+
+/// `labels` are the title, the line about the recording and the one that says how fast its transcript was made, whose words
+/// are `took`, and `times` stand beside the paragraphs. They are used again for every page,
+/// because AppKit does not free all that belongs to a label once it leaves the window. `veil` lies over the text while another one
+/// condenses, and `leaving` holds a picture of the lines that leave while the page runs. `scroll` keeps the ID of the recording and the seconds of the paragraphs. `heard` is the paragraph that one hears, whose time is red.
+/// `spots` are marked because the person looks for them, and the one they are at more than the others, `bright`.
+pub struct Reader {
+    priv scroll: Obj, priv text: Obj, priv labels: Vec<Obj>, priv took: Obj, priv times: Vec<Obj>, priv veil: Obj, priv leaving: Obj, priv shown: Page, priv heard: Option<u64> = .None
+    priv spots: Vec<Spot> = [], priv bright: u64 = 0
+}
+
+/// Where the page begins: so many points below the start of a paragraph, which is known by its time.
+@derive(Copy, Eq) priv struct Place { at: u64, below: f64 }
+
+priv const BELOW_TEXT: i64 = 2
+
+fn Reader.open(delegate: Obj) -> Reader needs { Sys } {
+    let scroll = Sys.scrolling_text(Sys.text_view_class())
+    let text = Sys.document(scroll)
+    // Asked for its layout manager, the view lays the whole text out at once. By default it guesses the height of what it has
+    // not shown yet, and in three hours of text the scroller then misses its place by an hour.
+    let layout = Sys.autorelease(Sys.new(class_of(c"VeinLayout", Sys.layout_class(), [
+        (c"fillBackgroundRectArray:count:forCharacterRange:color:", Sys.mark_code().raw(), c"v@:^{CGRect={CGPoint=dd}{CGSize=dd}}Q{_NSRange=QQ}@")
+    ])))
+    Sys.set_layout(Sys.container(text), layout)
+    // What macOS hands back when it draws a mark. The colour itself is made then, because it depends on the appearance.
+    keep(layout, [Sys.paler(color(INK), MARKS[0]), Sys.paler(color(INK), MARKS[1])])
+    // The system's Japanese font would push its lines apart.
+    Sys.use_leading(layout, false)
+    Sys.keep_clear_of_title_bar(scroll, false)
+    Sys.set_editable(text, false)
+    Sys.use_find_bar(text, true)
+    Sys.set_delegate(text, delegate)
+    Sys.set_find_bar(scroll, BELOW_TEXT)
+    Sys.set_background(text, color(PAPER))
+    Sys.set_selection_style(text, pairs([(string(BACKGROUND), color(FILL))]))
+    Sys.set_width_follows(Sys.container(text), false)
+    Sys.set_padding(Sys.container(text), 0.0)
+    let title = Sys.long_label(Sys.field_class(), string(""))
+    Sys.set_font(title, font("SemiBold", TITLE))
+    Sys.set_text_color(title, color(INK))
+    Sys.set_selectable(title, false)
+    let about = label("Regular", QUIET)
+    let took = label("SemiBold", INK)
+    Sys.set_font(took, font("SemiBold", SMALL))
+    let line = veil(CLEAR, square(0.0, 0.0, ICON), 0)
+    for part in [small_beat(), took] { Sys.add(line, part) }
+    let speed = Button.around(Command.Speed.number(), delegate, line).view
+    Sys.set_hidden(speed, true)
+    for l in [title, about, took] { on_paper(l) }
+    for l in [title, about, speed] { Sys.add(text, l) }
+    keep(text, [])
+    Sys.observe(Sys.notifications(Sys.center_class()), delegate, Sys.selector(ROOM_CHANGED), string("NSViewFrameDidChangeNotification"), .Some(text))
+    // Most of the time nothing else holds the two veils.
+    Reader { scroll, text, labels: [title, about, speed], took, times: [], veil: Sys.retain(veil(PAPER, square(0.0, 0.0, 0.0), 0)), leaving: Sys.retain(veil(CLEAR, square(0.0, 0.0, 0.0), 0)), shown: Page {} }
+}
+
+/// Shows a page: at the first of the `spots` in it, or else at the `place` where one has read it, or at the paragraph that one hears `at` seconds.
+fn Reader.show(mut r: Reader, page: Page, spots: [Spot], at: Option<f64>, place: Option<Place>) needs { Sys } {
+    if r.shown == page { return }
+    let other = r.shown.id != page.id
+    Sys.remove(r.leaving)
+    // The page of a recording that has just begun is not there yet, and of nothing there is no picture.
+    let anew = other || r.shown.paragraphs != page.paragraphs
+    let condenses = anew && !Sys.is_still(Sys.transaction_class()) && Sys.visible(r.text).size.h > 0.0
+    if condenses { r.cover(other) }
+    r.hear(.None, false)
+    let used = page.paragraphs.len()
+    while r.times.len() < used {
+        let time = written(Sys.delegate(app()), LISTEN, "Regular")
+        Sys.set_skipped(time, true)
+        Sys.set_image(time, icon("mic", SMALL - 2.0))
+        Sys.add(r.text, time)
+        r.times.push(time)
+    }
+    for i in 0..r.times.len() { Sys.set_hidden(r.times[i], i >= used || page.paragraphs[i].at is .None) }
+    Sys.set_string(r.labels[0], string(page.title))
+    Sys.set_string(r.labels[1], string(page.about))
+    Sys.set_hidden(r.labels[2], page.took.is_empty())
+    if !page.took.is_empty() {
+        Sys.set_string(r.took, string("${page.took} ›"))
+        Sys.set_title(r.labels[2], string(page.took))
+        let words = size(r.took)
+        Sys.set_frame(r.took, Rect { at: Point { x: ICON, y: ((ICON - words.h) / 2.0).round() }, size: words })
+        Sys.set_frame(r.labels[2], Rect { at: Point {}, size: Size { w: ICON + words.w + EDGE, h: ICON } })
+    }
+
+    let styled = Sys.autorelease(Sys.new(Sys.styled_class()))
+    let letters = font("Regular", TEXT)
+    let notes = style(font("Regular", SMALL), QUIET, NOTE_RAISED, .Other)
+    for i in 0..page.paragraphs.len() {
+        let p = page.paragraphs[i].clone()
+        let words = style(letters, INK, RAISED, Script.of(p.text))
+        if p.at is .Some(from) {
+            Sys.set_title(r.times[i], string(clock(from)))
+            Sys.set_name(Sys.cell(r.times[i]), string(if p.microphone { "${WORDS.microphone}, ${clock(from)}" } else { clock(from) }))
+        }
+        Sys.set_image_place(r.times[i], if p.microphone { BEFORE_TITLE } else { NO_IMAGE })
+        Sys.set_tag(r.times[i], Sys.length(styled).to_i64())
+        Sys.append(styled, Sys.autorelease(Sys.init_styled(Sys.alloc(Sys.styled_class()), string(p.text), words)))
+        if !p.note.is_empty() {
+            // A line separator starts a line, but no paragraph.
+            let note = if p.text.is_empty() { p.note.clone() } else { "\u{2028}${p.note}" }
+            Sys.append(styled, Sys.autorelease(Sys.init_styled(Sys.alloc(Sys.styled_class()), string(note), notes)))
+        }
+        Sys.append(styled, Sys.autorelease(Sys.init_styled(Sys.alloc(Sys.styled_class()), string("\n"), words)))
+    }
+    let selected = Sys.selection(r.text)
+    Sys.set_text(Sys.storage(r.text), styled)
+    // A new title leaves the words selected.
+    Sys.select(r.text, if anew { Range { at: 0, len: 0 } } else { selected })
+    let beside = r.labels.clone()
+    // VoiceOver looks for nothing that lies in a text.
+    let heard = r.labels.clone()
+    heard.push(r.text)
+    for t in r.times[0..used] { beside.push(t); heard.push(t) }
+    keep(r.text, beside)
+    Sys.set_heard_in(r.scroll, Sys.as_heard(array(heard)))
+    let known: Vec<Obj> = [string(page.id)]
+    for p in page.paragraphs { known.push(number(if p.at is .Some(from) { from.to_f64() } else { -1.0 })) }
+    keep(r.scroll, known)
+    arrange(r.text)
+    if other { r.go_to_top() }
+    r.shown = page.clone()
+    r.hear(at, false)
+    r.light(spots, if other { 0 } else { r.bright })
+    if other {
+        if r.on() is .Some(spot) { r.point(spot, AT_ONCE) }
+        else if place is .Some(_) { r.go_back(place) }
+        else if r.heard is .Some(i) && !r.in_sight(i, true) { r.go_to(r.start(i), AT_ONCE) }
+    }
+    if condenses { r.condense(other) }
+}
+
+/// `NSNoImage` and `NSImageLeading`. All times stand in one column, and the signs in one to the left of it.
+priv const NO_IMAGE: u64 = 0
+priv const BEFORE_TITLE: u64 = 7
+priv const SIGN: f64 = 13.0
+
+/// Whether the times can be clicked, which they cannot without a sound.
+fn Reader.allow(mut r: Reader, sounds: bool) needs { Sys } {
+    for t in r.times {
+        Sys.set_action(t, if sounds { .Some(Sys.selector(LISTEN)) } else { .None })
+        Sys.set_role(Sys.cell(t), string(if sounds { "AXButton" } else { "AXStaticText" }))
+    }
+}
+
+/// Marks the paragraph that one hears `at` seconds. The text goes along, unless the person has scrolled the one before out of sight. With
+/// `there` they have asked for this place, and it is shown in any case.
+fn Reader.hear(mut r: Reader, at: Option<f64>, there: bool) needs { Sys } {
+    let now: Option<u64> = if at is .Some(seconds) { r.shown.heard_at(seconds) } else { .None }
+    if now == r.heard && !there { return }
+    let along = there || r.heard is .Some(before) && r.in_sight(before, false)
+    if r.heard is .Some(before) { r.mark(before, "Regular", QUIET) }
+    r.heard = now
+    if now is .Some(i) {
+        r.mark(i, "Medium", RED)
+        if along && !r.in_sight(i, true) { r.go_to(r.start(i), MOVE) }
+    } else if there { r.go_to(0.0, MOVE) }
+}
+
+priv fn Reader.mark(r: Reader, i: u64, weight: str, name: str) needs { Sys } {
+    Sys.set_font(r.times[i], font(weight, SMALL))
+    rest(r.times[i], name)
+}
+
+/// From where to where a paragraph goes.
+priv fn Reader.span(r: Reader, i: u64) -> (f64, f64) needs { Sys } {
+    let next = i + 1
+    let after = if next < r.shown.paragraphs.len() { Sys.tag(r.times[next]).to_u64() } else { Sys.length(Sys.string_in(r.text)) }
+    (line_of(r.text, Sys.tag(r.times[i]).to_u64()), line_of(r.text, after - 1) + TEXT_LINE)
+}
+
+/// Whether the paragraph can be read, the `whole` of it or a part.
+priv fn Reader.in_sight(r: Reader, i: u64, whole: bool) -> bool needs { Sys } {
+    let seen = Sys.visible(r.text)
+    let (top, end) = (seen.at.y + TOP, seen.at.y + seen.size.h)
+    let (from, to) = r.span(i)
+    if whole { from >= top && to <= end } else { from < end && to > top }
+}
+
+/// Where the page is at a paragraph: the first one has the title above it.
+priv fn Reader.start(r: Reader, i: u64) -> f64 needs { Sys } { if i == 0 { 0.0 } else { r.span(i).0 } }
+
+/// Where the person reads the page that is there. None at the top.
+fn Reader.place(r: Reader) -> Option<Place> needs { Sys } {
+    let top = Sys.visible(r.text).at.y + TOP
+    if top <= TOP { return .None }
+    let first = Sys.character_at(r.text, Point { x: 0.0, y: top }).to_i64()
+    let place: Option<Place> = .None
+    for i in 0..r.shown.paragraphs.len() {
+        if Sys.tag(r.times[i]) <= first && r.shown.paragraphs[i].at is .Some(at) { place = .Some(Place { at, below: top - r.span(i).0 }) }
+    }
+    place
+}
+
+/// Goes to where the person has read the page that is there.
+fn Reader.go_back(r: Reader, place: Option<Place>) needs { Sys } {
+    let .Some(p) = place else { return r.go_to_top() }
+    let y = 0.0
+    for i in 0..r.shown.paragraphs.len() {
+        if r.shown.paragraphs[i].at is .Some(at) && at <= p.at { y = r.span(i).0 + p.below + EDGE }
+    }
+    r.go_to(y, AT_ONCE)
+}
+
+/// As far up as macOS lets it.
+priv fn Reader.go_to_top(r: Reader) needs { Sys } { Sys.scroll_point(r.text, Point { x: 0.0, y: -TOP }) }
+
+/// When what is selected begins to be said.
+fn Reader.chosen(r: Reader) -> Option<f64> needs { Sys } {
+    let at = Sys.selection(r.text).at
+    let i = r.shown.paragraphs.len()
+    while i > 0 {
+        i -= 1
+        let start = Sys.tag(r.times[i]).to_u64()
+        if start <= at { return r.shown.moment(i, at - start) }
+    }
+    .None
+}
+
+/// What is selected of each paragraph. A few words from the middle of one are only these words.
+fn Reader.selected(r: Reader) -> Vec<Paragraph> needs { Sys } {
+    let (whole, chosen) = (Sys.string_in(r.text), Sys.selection(r.text))
+    let parts: Vec<Paragraph> = []
+    for i in 0..r.shown.paragraphs.len() {
+        let start = Sys.tag(r.times[i]).to_u64()
+        let end = if i + 1 < r.shown.paragraphs.len() { Sys.tag(r.times[i + 1]).to_u64() } else { Sys.length(whole) }
+        let (from, to) = (std.num.max(start, chosen.at), std.num.min(end, chosen.at + chosen.len))
+        if from >= to { continue }
+        let text = (Sys.utf8(Sys.part(whole, Range { at: from, len: to - from })) ?? "").trim().replace("\u{2028}", " ")
+        let begins = from == start || chosen.at + chosen.len > end
+        if !text.is_empty() { parts.push(Paragraph { at: r.shown.paragraphs[i].at, text, microphone: begins && r.shown.paragraphs[i].microphone }) }
+    }
+    parts
+}
+
+/// Marks these places, and one of them more than the others.
+fn Reader.light(mut r: Reader, spots: [Spot], bright: u64) needs { Sys } {
+    let layout = Sys.layout(r.text)
+    if !r.spots.is_empty() { Sys.unmark(layout, string(BACKGROUND), Range { at: 0, len: Sys.length(Sys.string_in(r.text)) }) }
+    r.spots = spots.to_vec()
+    for s in spots { Sys.mark(layout, string(BACKGROUND), kept(layout)[0], Range { at: r.letter(s), len: s.len }) }
+    r.bright = 0
+    if bright < spots.len() { r.shine(bright) }
+}
+priv const BACKGROUND: str = "NSBackgroundColor"
+
+/// Goes on to another one of the places.
+fn Reader.shine(mut r: Reader, bright: u64) needs { Sys } {
+    let layout = Sys.layout(r.text)
+    for (i, how) in [(r.bright, 0u64), (bright, 1)] {
+        let s = r.spots[i]
+        Sys.mark(layout, string(BACKGROUND), kept(layout)[how], Range { at: r.letter(s), len: s.len })
+    }
+    r.bright = bright
+}
+
+/// The place that the person is at.
+fn Reader.on(r: Reader) -> Option<Spot> { r.spots.get_cloned(r.bright) }
+
+/// How much ink marks a place that was found, and the one that the person is at.
+priv const MARKS: [f64; 2] = [0.1, 0.25]
+priv const OVER_ALL: u64 = 2
+/// Draws what lies behind letters: with round corners for a place that was looked for, and as macOS does for what is selected.
+@c_fn("vein_mark")
+fn mark_behind(this: Obj, _method: Selector, areas: [Rect], move _letters: Range, given: Obj) {
+    provide { Sys } {
+        let how = kept(this).find_index({ mark => mark.raw == given.raw })
+        if how is .None { return Sys.fill_all(areas, areas.len(), OVER_ALL) }
+        Sys.fill_with(Sys.paler(color(INK), MARKS[how ?? 0]))
+        for area in areas {
+            let round = Rect { at: Point { x: area.at.x - 3.0, y: area.at.y + 2.0 }, size: Size { w: area.size.w + 6.0, h: TEXT_LINE - 4.0 } }
+            Sys.fill(Sys.rounded(Sys.bezier_class(), round, 4.0, 4.0))
+        }
+    }
+}
+
+/// Which letter of the whole text a place begins with.
+priv fn Reader.letter(r: Reader, s: Spot) -> u64 needs { Sys } { Sys.tag(r.times[s.paragraph]).to_u64() + s.from }
+
+/// Brings a place into sight, with as much of what was said before it as there is room for.
+fn Reader.point(r: Reader, spot: Spot, feel: Feel) needs { Sys } {
+    let line = line_of(r.text, r.letter(spot))
+    let seen = Sys.visible(r.text)
+    let room = seen.size.h - TOP - SOFT - TEXT_LINE
+    if line >= seen.at.y + TOP && line <= seen.at.y + TOP + room { return }
+    let start = r.start(spot.paragraph)
+    r.go_to(if line - start <= room { start } else { line }, feel)
+}
+
+/// Lets what is so far down run to the top of the page.
+priv fn Reader.go_to(r: Reader, y: f64, feel: Feel) needs { Sys } {
+    let seen = Sys.visible(r.text)
+    let to = std.num.clamp(y - TOP - EDGE, 0.0, std.num.max(Sys.frame(r.text).size.h - seen.size.h, 0.0))
+    let by = to - seen.at.y
+    // macOS draws only what one sees, so of the lines that leave a picture stays until they have left. From far away nothing runs.
+    let runs = by != 0.0 && by.abs() < seen.size.h && feel.seconds > 0.0
+    if runs {
+        let leaves = Rect { at: Point { x: 0.0, y: if by > 0.0 { seen.at.y } else { seen.at.y + seen.size.h + by } }, size: Size { w: seen.size.w, h: by.abs() } }
+        Sys.not_later(Sys.object_class(), r.leaving)
+        Sys.remove(r.leaving)
+        for old in items(Sys.subviews(r.leaving)) { Sys.remove(old) }
+        place(r.leaving, leaves, 0)
+        Sys.add(r.leaving, picture(r.text, leaves, leaves))
+        Sys.add(r.text, r.leaving)
+        Sys.perform(r.leaving, Sys.selector(c"removeFromSuperview"), r.leaving, REST * feel.seconds)
+    }
+    // At once. With scrollPoint AppKit glides there after a key, and several keys lead it too far.
+    let clip = Sys.superview(r.text) ?? return
+    Sys.scroll_to(clip, Point { x: 0.0, y: to })
+    Sys.has_scrolled(r.scroll, clip)
+    if runs { run_out(layer(r.text), "position.y", by, feel) }
+}
+
+/// macOS draws letters thinner where it does not know what is behind them, and then a label would not look like its picture.
+priv fn on_paper(label: Obj) needs { Sys } {
+    Sys.set_opaque(label, true)
+    Sys.set_background(label, color(PAPER))
+}
+
+/// What one sees of the text. The title of a recording stays while its text arrives.
+fn Reader.seen(r: Reader, with_title: bool) -> Rect needs { Sys } {
+    let seen = Sys.visible(r.text)
+    let title = Sys.frame(r.labels[0])
+    let top = if with_title { seen.at.y } else { std.num.max(seen.at.y, title.at.y + title.size.h) }
+    Rect { at: Point { x: 0.0, y: top }, size: Size { w: seen.size.w, h: seen.at.y + seen.size.h - top } }
+}
+
+/// Lays a veil over the text, on which a picture of it goes away.
+fn Reader.cover(r: Reader, with_title: bool) needs { Sys } {
+    Sys.not_later(Sys.object_class(), r.veil)
+    if Sys.superview(r.veil) is .None {
+        for old in items(Sys.subviews(r.veil)) { Sys.remove(old) }
+        let seen = r.seen(with_title)
+        place(r.veil, seen, 0)
+        Sys.add(r.veil, picture(r.text, seen, seen))
+        Sys.add(r.text, r.veil)
+    }
+    for old in items(Sys.subviews(r.veil)) { haze(old, false) }
+    // The rest takes a moment where the text is long, and macOS moves things meanwhile.
+    Sys.flush(Sys.transaction_class())
+}
+
+/// Lets the text that is there now condense on the veil, part by part, and then takes the veil away.
+fn Reader.condense(r: Reader, with_title: bool) needs { Sys } {
+    // Not in the pictures.
+    Sys.set_hidden(r.veil, true)
+    let seen = r.seen(with_title)
+    place(r.veil, seen, 0)
+    let end = seen.at.y + seen.size.h
+    let top = seen.at.y
+    let parts = 0
+    let beside = kept(r.text)
+    for i in 1..=beside.len() {
+        let next = if i < beside.len() && parts + 1 < PARTS { std.num.min(Sys.frame(beside[i]).at.y - 4.0, end) } else { end }
+        if next <= top { continue }
+        let part = picture(r.text, Rect { at: Point { x: 0.0, y: top }, size: Size { w: seen.size.w, h: next - top } }, seen)
+        unseen(part)
+        Sys.add(r.veil, part)
+        haze(part, true, parts.to_f64() * STEP)
+        parts += 1
+        top = next
+    }
+    Sys.set_hidden(r.veil, false)
+    Sys.perform(r.veil, Sys.selector(c"removeFromSuperview"), r.veil, parts.to_f64() * STEP + REST * APPEAR.seconds)
+}
+
+/// A picture of a part of the text, with its times, for a view that lies over `whole`.
+priv fn picture(text: Obj, of: Rect, whole: Rect) -> Obj needs { Sys } {
+    let bits = Sys.bits(text, of)
+    Sys.draw_into(text, of, bits)
+    let image = Sys.autorelease(Sys.init_image(Sys.alloc(Sys.image_class()), of.size))
+    Sys.add_bits(image, bits)
+    let view = Sys.image_view(Sys.image_view_class(), image)
+    Sys.set_heard(view, false)
+    Sys.set_wants_layer(view, true)
+    // The veil counts from below, the text from above.
+    place(view, Rect { at: Point { x: of.at.x - whole.at.x, y: whole.at.y + whole.size.h - of.at.y - of.size.h }, size: of.size }, 0)
+    view
+}
+
+/// What a paragraph is written in, as far as AppKit has to be told. Arabic begins at the right. Chinese and Japanese share letters with
+/// Korean, whose forms macOS mixes in where the person reads Korean.
+@derive(Copy) priv enum Script { Other, Arabic, Chinese, Japanese }
+
+priv fn Script.of(text: str) -> Script {
+    let script = Script.Other
+    for c in text.chars() {
+        if c >= 0x600 && c < 0x700 { return .Arabic }
+        if c >= 0x3040 && c < 0x3100 { return .Japanese }
+        if c >= 0xac00 && c < 0xd7b0 { return .Other }
+        if c >= 0x4e00 && c < 0xa000 { script = .Chinese }
+    }
+    script
+}
+
+/// Text of `font`, in the middle of its line, which is so high, and with Korean words kept whole.
+priv fn style(font: Obj, name: str, raised: f64, script: Script, line: f64 = TEXT_LINE) -> Obj needs { Sys } {
+    let paragraph = Sys.autorelease(Sys.new(Sys.paragraph_class()))
+    Sys.set_line_height_from(paragraph, line)
+    Sys.set_line_height_to(paragraph, line)
+    Sys.set_paragraph_spacing(paragraph, PARAGRAPH_GAP)
+    Sys.set_break_strategy(paragraph, KOREAN_WORDS)
+    if script is .Arabic { Sys.set_alignment(paragraph, AT_RIGHT) }
+    let language = match script { .Chinese => "zh-Hans", .Japanese => "ja", .Other | .Arabic => "" }
+    pairs([(string("NSFont"), font), (string("NSColor"), color(name)), (string("NSParagraphStyle"), paragraph), (string("NSBaselineOffset"), number(raised)), (string("NSLanguage"), string(language))])
+}
+priv const KOREAN_WORDS: u64 = 2
+priv const AT_RIGHT: i64 = 2
+/// AppKit puts all that a line has over its letters above them. This much of it goes below.
+priv const RAISED: f64 = 4.5
+/// Small letters stand on the line of their time with this.
+priv const NOTE_RAISED: f64 = 7.0
+
+/// The width of the text, and where it starts, for the room there is.
+priv fn column(text: Obj) -> (f64, f64) needs { Sys } {
+    let room = Sys.frame(text).size.w
+    let width = std.num.min(COLUMN, room - TIMES - 2.0 * INSET)
+    // A little to the left of the middle, because the times weigh less than the text.
+    (width, std.num.max(INSET, ((room - TIMES - width) / 2.0).floor() - 20.0) + TIMES)
+}
+
+/// Where the line with this character starts, from the top of the view.
+priv fn line_of(text: Obj, character: u64) -> f64 needs { Sys } {
+    let layout = Sys.layout(text)
+    Sys.margin(text).h + Sys.line_at(layout, Sys.glyph(layout, character), 0).at.y
+}
+
+/// What lies beside the text is the title, the line about it, the line of the speed, and from here on the times.
+priv const FIRST_TIME: u64 = 3
+
+/// Arranges the text for another width, and keeps the line at the top of the window there.
+priv fn rearrange(text: Obj) needs { Sys } {
+    let top = Sys.visible(text).at.y
+    let reading = Sys.character_at(text, Point { x: 0.0, y: top })
+    let above = top - line_of(text, reading)
+    arrange(text)
+    if top > TOP { Sys.scroll_point(text, Point { x: 0.0, y: line_of(text, reading) + above }) }
+}
+
+/// Puts everything in `text` in its place.
+priv fn arrange(text: Obj) needs { Sys } {
+    let beside = kept(text)
+    let (width, left) = column(text)
+    let title = Sys.fit(beside[0], Size { w: width, h: HUGE }).h
+    Sys.set_frame(beside[0], Rect { at: Point { x: left - PADDING, y: TOP }, size: Size { w: width, h: title } })
+    let about = size(beside[1])
+    Sys.set_frame(beside[1], Rect { at: Point { x: left - PADDING, y: TOP + title + 8.0 }, size: about })
+    let top = TOP + title + 8.0 + about.h
+    // The beat begins where the words above it do.
+    Sys.set_frame(beside[2], Rect { at: Point { x: left - PADDING - (ICON - SYMBOL) / 2.0, y: top + EDGE }, size: Sys.frame(beside[2]).size })
+    top += 32.0 + if Sys.is_hidden(beside[2]) { 0.0 } else { ICON + EDGE - 8.0 }
+    Sys.set_container_size(Sys.container(text), Size { w: width, h: HUGE })
+    Sys.set_margin(text, Size { w: left, h: top })
+    for time in beside[FIRST_TIME..beside.len()] {
+        let sign = if Sys.image_place(time) == BEFORE_TITLE { SIGN } else { 0.0 }
+        Sys.set_frame(time, roomy(Point { x: left - TIMES - PADDING - sign, y: line_of(text, Sys.tag(time).to_u64()) + 6.0 }, size(time)))
+    }
+}

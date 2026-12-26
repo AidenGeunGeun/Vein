@@ -1,0 +1,50 @@
+namespace app
+
+test "the show says what this Mac reached, and invites only where nobody has tuned" {
+    let speed = Speed { chip: "M2 Max", gpu: 107.4, both: .Some(293.2), by_hand: false, low_power: false }
+    let shown = speed.show([], true, "/Volumes/A Disk/Vein.app")
+    assert shown.steps == [("GPU", 107.4), ("GPU + Neural Engine", 293.2)]
+    assert shown.hour == "An hour of speech in 12 seconds" && shown.spoken == "Your M2 Max transcribes an hour of speech in 12 seconds"
+    let .Some(invitation) = shown.invitation else { assert false; return }
+    assert invitation.sentence == "Your M2 Max can probably go even faster."
+    assert invitation.prompt.contains("Run `'/Volumes/A Disk/Vein.app/Contents/Helpers/vein' tune --help`") && !invitation.prompt.contains("/Applications")
+
+    // Where only the GPU works its speed is the one that counts. From 100 seconds on it is minutes.
+    let slow = Speed { chip: "M1", gpu: 36.1, both: .None, by_hand: false, low_power: false }
+    assert slow.show([], true, "").steps == [("GPU", 36.1)] && slow.show([], true, "").hour == "An hour of speech in 2 minutes"
+    assert (Speed { gpu: 36.4, ..slow.clone() }).show([], true, "").hour == "An hour of speech in 99 seconds"
+
+    assert (Speed { low_power: true, ..slow.clone() }).show([], true, "").hour == "An hour of speech in 2 minutes in Low Power Mode"
+
+    assert (Speed { by_hand: true, ..speed.clone() }).show([], true, "").invitation is .None
+    let faster = (Speed { before: .Some(250.0), ..speed.clone() }).show([], true, "")
+    assert faster.steps == [("Before", 250.0), ("Now", 293.2)] && faster.invitation is .None
+}
+
+test "there is nothing to show before Vein is tuned, and where the text was wrong" {
+    provide { Readiness.Live, window.Sys, std.sys.Host } {
+        assert speed() is .None
+        Readiness.set_tuned(.Found { tuning: vein.Tuning { gpu: .None, both: .None, settings: chips.M4_PRO } })
+        assert speed() is .None
+        Readiness.set_tuned(.Found { tuning: vein.Tuning { gpu: .Some(90.0), both: .None, settings: chips.M4_PRO } })
+        assert speed() is .Some(_)
+        // An agent made it faster.
+        Readiness.set_tuned(.Found { tuning: vein.Tuning { gpu: .Some(90.0), both: .Some(300.0), settings: chips.M4_PRO }, by_hand: true, before: .Some(280.0) })
+        assert speed() is .Some(s) && s.by_hand && s.before == .Some(280.0) && s.both == .Some(300.0)
+    }
+}
+
+test "while Vein tunes itself the best speed that still counts is shown, with what reached it" {
+    let trial = Trial {}
+    let (gpu, both) = (schedule.Settings { layers: 0, ..chips.M4_PRO }, schedule.Settings { layers: 36, ..chips.M4_PRO })
+    assert trial.best() is .None
+    trial.hear(.Ended { settings: gpu, speed: .Some(100.0) }, 17)
+    trial.hear(.Ended { settings: gpu, speed: .Some(90.0) }, 17)
+    assert trial.best() == .Some((100.0, false))
+    trial.hear(.Ended { settings: both, speed: .Some(290.0) }, 17)
+    assert trial.best() == .Some((290.0, true))
+    // Its text was wrong the second time.
+    trial.hear(.Ended { settings: both, speed: .None }, 17)
+    trial.hear(.Ended { settings: both, speed: .Some(300.0) }, 17)
+    assert trial.best() == .Some((100.0, false)) && trial.turns == 5
+}

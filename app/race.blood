@@ -1,0 +1,101 @@
+/// `vein tune try` and `vein tune keep`: a coding agent lets settings of its own race those in use, and keeps better ones.
+namespace app
+
+/// What a race showed. The speeds are seconds of sound that became text in a second.
+@derive(std.Json) priv struct Outcome {
+    priv chip: str, priv gpu_cores: u64, priv macos: str, priv vein: str
+    /// The settings in use, and the others.
+    priv now: vein.Raced
+    priv tried: vein.Raced
+    /// Whether every turn was faster than every turn of the settings in use.
+    priv faster: bool
+    /// Whether about as many letters are right.
+    priv text_right: bool
+    priv kept: bool
+    /// The file with this chip's entry for Vein's table.
+    @std.Json(omit_empty) priv entry: str = ""
+    @std.Json(omit_empty) priv note: str = ""
+    priv next: str
+}
+
+/// Lets the settings that `wanted` makes of those in use race them, and gives what came out to whoever asks again.
+fn race(step: Step, wanted: |schedule.Settings| -> schedule.Settings) -> Answer needs { Readiness, Desk, Machine } fails { Problem } {
+    if Readiness.model() is .Missing { missing } { return .Later { note: missing.text() } }
+    if Readiness.neural() is .Missing { missing } { return .Later { note: missing.text() } }
+    if Readiness.neural() is .Closed | .Opening { .. } { Readiness.need_encoder(); return .Later { note: "" } }
+    if Readiness.tuned() is .Not { why, .. } && !why.is_empty() { fail engine_stopped(why, "vein tune") }
+    if Readiness.tuned().due() { return .Later { note: "Vein tunes itself first" } }
+    let tried = wanted(settings())
+    let most = if Readiness.neural() is .Open { encoder } { encoder.layers() } else { 0 }
+    let race = Race { tried, keep: step is .Keep }
+    if Desk.outcome(race) is .Some(answer) { return answer }
+    let refusal = tried.refusal(most)
+    if !chips.Chip.this().multiplies().contains(tried.multiply) { refusal = .Some("the tensor kernels are for M5 and later") }
+    if refusal is .Some(why) { fail Problem { code: "bad_usage", message: "$why.", next: "vein tune --help" } }
+    Desk.race(race)
+    .Later { note: "" }
+}
+
+/// Runs a race that was asked for, and puts better settings to use where that was asked too.
+fn hold(race: Race, progress: schedule.Progress, device: metal.Gpu, m: model.Model, folder: str)
+    needs { Desk, Readiness, record.Sys, window.Sys, neural.Sys, metal.Sys, audio.Sys, Machine, std.Unsafe, std.tasks.Tasks } fails { neural.Error, metal.Error, audio.Error, model.Error, std.sys.IoError }
+{
+    // Not where it is asked for: whoever still waits for the answer of a race that was won would hear this instead.
+    if race.keep && race.tried == settings() {
+        Desk.end_race(.Some(Problem { code: "bad_usage", message: "These are the settings in use.", next: "vein tune --help" }.answer()))
+        return
+    }
+    let activity = record.Activity.begin("tuning")
+    defer activity.end()
+    let encoder: Option<neural.Encoder> = if Readiness.neural() is .Open { encoder } { .Some(encoder) } else { .None }
+    let clip = vein.Clip.open(m, folder)?
+    // Settings are not to be kept for having been lucky. Of settings that are equally fast, one wins all of three turns in 20 races, and
+    // all of five in 252.
+    let turns: u64 = 3
+    if race.keep { clip = clip.turned(); turns = 5 }
+    let (now, tried) = vein.race(device, m, folder, encoder, clip, settings(), race.tried, turns, progress) catch { vein.Stopped {} => { Desk.end_race(.None); return }, _ => ? }
+    let mac = Mac.this()
+    let out = Outcome {
+        chip: mac.chip.name.clone(), gpu_cores: mac.chip.cores, macos: mac.macos.clone(), vein: version()
+        faster: tried.beats(now), text_right: tried.as_right(now), kept: false, now, tried, next: "vein tune --help"
+        note: if window.low_power() { "This Mac is in Low Power Mode. Without it other settings may win." } else { "" }
+    }
+    if out.faster && out.text_right {
+        if race.keep {
+            put_to_use(out.tried, out.now.fastest())
+            out.kept = true
+            out.entry = std.path.join(support(), "chips.blood")
+            std.sys.write_text(out.entry, entry(mac, out.now, out.tried))?
+        } else {
+            out.next = keep_command(race.tried)
+        }
+    }
+    Desk.end_race(.Some(.Text { text: std.json.encode(out) }))
+}
+
+fn keep_command(s: schedule.Settings) -> str {
+    "vein tune keep --layers ${s.layers} --neural-seconds ${s.neural_seconds} --slots ${s.slots} --simdgroups ${s.simdgroups} --batch ${s.batch} --multiply ${s.multiply.name().lower()}"
+}
+
+/// `before` is how fast the settings were that these replace.
+priv fn put_to_use(r: vein.Raced, before: f64) needs { Readiness, window.Sys, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let gpu: Option<f64> = if Readiness.tuned() is .Found { tuning, .. } { tuning.gpu } else { .None }
+    let both: Option<f64> = .None
+    if r.settings.layers > 0 { both = .Some(r.fastest()) } else { gpu = .Some(r.fastest()) }
+    // Until the person has seen it, a gain counts from where the first one began.
+    let first = if Readiness.tuned() is .Found { before: .Some(earlier), .. } { earlier } else { before }
+    keep(.Found { tuning: vein.Tuning { gpu, both, settings: r.settings }, by_hand: true, before: .Some(first), low_power: window.low_power() })
+}
+
+/// This chip's place in `engine/chips.blood`.
+priv fn entry(mac: Mac, now: vein.Raced, r: vein.Raced) -> str needs { std.sys.Process, std.sys.Fs } {
+    let s = r.settings
+    """
+    Known {
+        chip: "${mac.chip.name}", cores: ${mac.chip.cores}
+        start: schedule.Settings { layers: ${s.layers}, neural_seconds: ${s.neural_seconds}, slots: ${s.slots}, simdgroups: ${s.simdgroups}, batch: ${s.batch}, multiply: .${s.multiply.name()} }
+        measured: .Some(Measured { vein: "${version()}", macos: "${mac.macos}", speed: ${r.fastest().round()}, before: ${now.fastest().round()} })
+    }
+
+"""
+}

@@ -1,0 +1,264 @@
+/// What Vein is getting ready, before the eyes of the person: how much has come, how far macOS is with the encoder, and the speeds that the
+/// tuning finds. What it shows comes from what happens, so nothing here is worked out before. When all is ready it goes over into the end of
+/// the show.
+namespace window
+
+/// What there is to show at a moment. `best` is the best speed so far, and what reached it. `words` stand under the line.
+pub struct Ready { pub title: str, pub doing: Doing, pub words: str, pub best: Option<(f64, str)>, pub pours: Option<Pours> }
+
+/// What Vein is getting ready: it fetches a share of everything, macOS has opened some of the parts of the encoder, or Vein tunes itself. Then
+/// all stands.
+pub enum Doing { Comes { share: f64 }, Opens { opened: u64, of: u64 }, Tunes, Stands { show: Show } }
+
+/// How often the text of the clip has been transcribed, with the part of it that has been given to the engine at this moment, and how many
+/// parts it has.
+@derive(Copy) pub struct Pours { pub given: f64, pub parts: u64 }
+
+/// The scene on the stage. `figure` is the number that one sees, and `step` says what reached it. `gaps` cut the line into the parts of the
+/// encoder. `whole` is until when the line is only red, after everything has come, and `ends` is when it goes over into the show.
+struct Live { ready: Ready, title: Obj, number: Number, figure: u64 = 0, step: Obj, words: Obj, gaps: Vec<Obj> = [], text: Option<Pouring> = .None, whole: f64 = 0.0, ends: Option<f64> = .None }
+
+/// The text of the clip while it pours: how high it is, from where to where it goes, and when it is there. `until` it was last transcribed.
+struct Pouring { room: Obj, columns: Vec<Obj>, high: f64, from: f64 = 0.0, to: f64 = 0.0, begun: f64 = 0.0, there: f64 = 0.0, until: f64 = 0.0 }
+
+/// Between two looks at what there is to show.
+priv const LOOK: f64 = 0.2
+/// So many parts of the clip the engine has in hand at the same time.
+priv const IN_HAND: f64 = 9.0
+/// The text goes when nothing has been transcribed for so long.
+priv const PAUSE: f64 = 1.0
+/// How high the line moves and how fast, while macOS works and while Vein tunes itself.
+priv const WAKES: (f64, f64) = (8.0, 4.0)
+priv const TUNES: (f64, f64) = (20.0, 18.0)
+priv const GAP: f64 = 12.0
+/// How long the line stays whole after everything has come.
+priv const WHOLE: f64 = 0.9
+/// How long the words under a beat are gone.
+priv const AWAY: f64 = 0.9
+/// How long everything takes to go before the number stands.
+priv const SILENCE: f64 = 0.55
+
+/// Whether there is nothing else to show: no recording, and none that runs.
+pub fn Window.is_empty(w: Window) -> bool { w.rows.is_empty() && w.foot.clock is .None }
+
+/// Shows what Vein is getting ready, or that there is nothing any more. `text` is asked for what is said in the clip when that begins to pour.
+pub fn Window.prepare(mut w: Window, ready: Option<Ready>, text: || -> Vec<str>) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let stage = w.stage.clone()
+    if w.welcome is .Some(_) || stage is .Some(Stage { act: .Film { .. }, .. }) { return }
+    let .Some(now) = ready else {
+        // The page before this one has left everything hidden.
+        if stage is .Some(_) { w.end_stage() } else if Sys.is_hidden(w.buttons.record.view) { w.arrange() }
+        return
+    }
+    match stage {
+        .None => { let unheard = w.clear(); w.lay_live(now, move unheard); w.arrange() }
+        .Some(s) => if w.has_turned(s) { w.lay_live(now, s.unheard.clone()); w.arrange() }
+    }
+    let .Some(s) = w.stage.clone() else { return }
+    let .Some(live) = s.live() else { return }
+    keep_still(false)
+    live.turn(now, w.vein, s.cover, Plan.of(s.size))
+    if now.pours is .Some(p) && !calm() {
+        if live.text is .None { live.text = .Some(Pouring.open(s.cover, Plan.of(s.size), text(), p.given)) }
+        if live.text is .Some(t) { live.text = .Some(t.gone(p, now.best, Plan.of(s.size))) }
+    }
+    if live.text is .Some(t) { fade(t.room, if live.ends is .None && Sys.time() < t.until + PAUSE { 1.0 } else { 0.0 }, INTRODUCE) }
+    w.stage = .Some(Stage { act: .Live { live }, ..s })
+}
+
+priv fn Stage.live(s: Stage) -> Option<Live> { if s.act is .Live { live } { .Some(live.clone()) } else { .None } }
+
+/// Whether what is getting ready can be seen.
+pub fn Window.is_live(w: Window) -> bool { w.stage is .Some(Stage { act: .Live { .. }, .. }) }
+
+priv fn Window.lay_live(mut w: Window, ready: Ready, move unheard: Vec<Obj>) needs { Sys } {
+    let again = w.stage is .Some(_)
+    if w.stage is .Some(s) && s.live() is .Some(old) { for gap in old.gaps { Sys.remove(gap) } }
+    let cover = w.cover()
+    let p = Plan.of(Sys.frame(cover).size)
+    keep_still(true)
+    let live = Live {
+        ready: Ready { title: ready.title.clone(), doing: .Tunes, words: "", best: .None, pours: .None }
+        title: stand_on(cover, ready.title, "Bold", READY_SIZE * std.num.min(p.scale, 1.0), INK, p.up(READY_AT))
+        number: Figures.open(cover, p).number(cover, p)
+        step: stand_on(cover, "", "SemiBold", STEP_SIZE, QUIET, p.below_number(STEP_BELOW)), words: stand_on(cover, "", "Medium", UNDER_SIZE, QUIET, p.up(UNDER_LINE))
+    }
+    for view in [live.title, live.step, live.words] { Sys.set_heard(Sys.cell(view), true); unseen(view) }
+    Sys.set_number(live.number.all, number(0.0), string(OPACITY))
+    w.vein.rest(LINE_WIDTH * std.num.min(p.scale, 1.0))
+    if !again { Sys.set_alpha(cover, 0.0) }
+    keep_still(again)
+    fade(cover, 1.0, APPEAR)
+    w.vein.lie(.Some(Rect { at: Point { y: p.up(LINE_AT) }, size: Size { w: p.all.w, h: 0.0 } }), ready.doing.share(), WIDTH + BELOW + ABOVE)
+    w.stage(cover, move .Live { live }, move unheard)
+    keep_still(again)
+}
+
+/// How much of the line is red.
+priv fn Doing.share(s: Doing) -> f64 { match s { .Comes { share } => share, .Opens { opened, of } => opened.to_f64() / of.to_f64(), .Tunes | .Stands { .. } => 1.0 } }
+
+/// Goes from what it shows to what there is now.
+priv fn Live.turn(mut l: Live, now: Ready, vein: Vein, cover: Obj, p: Plan) needs { Sys } {
+    let was = l.ready.clone()
+    if l.ends is .Some(_) { return }
+    let first = was.words.is_empty()
+    let long = p.all.w
+    let all_here = was.doing is .Comes { .. } && !(now.doing is .Comes { .. }) && !first
+    if all_here {
+        vein.fill(long, 1.0, INTRODUCE)
+        vein.beat(p.beat(0.5))
+        l.whole = Sys.time() + WHOLE
+    }
+    let after = if all_here { WHOLE } else { 0.0 }
+    if was.doing.share() != now.doing.share() || all_here { vein.fill(long, now.doing.share(), INTRODUCE, after) }
+    if now.doing is .Opens { of, .. } && l.gaps.is_empty() { l.gaps = gaps(vein, of, long, after) }
+    if !(now.doing is .Opens { .. }) { for gap in l.gaps { haze(gap, false, 0.0, 0.0) } }
+    match now.doing {
+        // Only the part that macOS works on moves.
+        .Opens { opened, of } => vein.work(WAKES.0 * p.scale, WAKES.1, opened.to_f64() / of.to_f64(), (opened + 1).to_f64() / of.to_f64())
+        .Tunes => vein.work(TUNES.0 * p.scale, TUNES.1)
+        _ => vein.work(0.0, 0.0)
+    }
+
+    if now.doing is .Stands { .. } {
+        for view in [l.title, l.step, l.words] { haze(view, false, 0.0, 0.0) }
+        l.ends = .Some(Sys.time() + SILENCE)
+        l.ready = now.clone()
+        // macOS needs a fifth of a second for the first sound.
+        if now.doing is .Stands { show } && show.heard { heartbeat(0.0) }
+        return
+    }
+    let best = if now.doing is .Comes { .. } { Option<(f64, str)>.None } else { now.best.clone() }
+    haze(l.title, best is .None)
+    if best is .None && l.figure > 0 {
+        // The text of the turns that reached it was wrong.
+        l.figure = 0
+        turn(l.number.all, OPACITY, 0.0, APPEAR)
+        l.step = exchange(l.step, cover, "", "SemiBold", STEP_SIZE, p.below_number(STEP_BELOW), 0.0)
+    }
+    if best is .Some((speed, what)) && Sys.time() >= l.whole {
+        let n = speed.round().to_u64()
+        let before = l.figure
+        if n != before {
+            l.figure = n
+            l.number.leap(before, n, before == 0 || what != (if was.best is .Some(b) { b.1 } else { "" }))
+            if before > 0 {
+                vein.beat(p.beat(0.8))
+                // The words under it give way.
+                let score = Score { starts: Sys.time(), still: calm() }
+                score.play(layer(l.words), OPACITY, AWAY, false, |t| number(1.0 - (glide(t / 0.12) - glide((t - AWAY + 0.3) / 0.3))))
+            }
+        }
+        let (size, grey) = if what.starts_with(WORDS.both) { (SECOND_NUMBER, GREY.1) } else { (FIRST_NUMBER, GREY.0) }
+        turn(l.number.all, "transform.scale", size / LARGEST, MOVE)
+        turn(l.number.all, OPACITY, grey, APPEAR)
+        l.step = exchange(l.step, cover, what, "SemiBold", STEP_SIZE, p.below_number(STEP_BELOW), 0.0)
+        // The number is a picture.
+        Sys.set_heard_value(Sys.cell(l.step), .Some(string("$n×, $what")))
+    }
+    let same = was.doing is .Comes { .. } && now.doing is .Comes { .. }
+    if same && !first { restate(l.words, now.words) } else { l.words = exchange(l.words, cover, now.words, "Medium", UNDER_SIZE, p.up(UNDER_LINE), after) }
+    l.ready = now.clone()
+}
+
+/// A beat in the middle of the window.
+priv fn Plan.beat(p: Plan, strong: f64) -> Beat needs { Sys } {
+    let long = BEAT_LONG * p.scale
+    let now = Sys.time()
+    Beat { from: (p.all.w - long) / 2.0, long, high: std.num.min(BEAT * strong * p.scale, SWING - LINE_WIDTH), rises: now, falls: now + 0.2 }
+}
+
+/// Paper over the line, between the parts of the encoder.
+priv fn gaps(vein: Vein, of: u64, long: f64, after: f64) -> Vec<Obj> needs { Sys } {
+    let all: Vec<Obj> = []
+    for i in 1..of {
+        let gap = veil(PAPER, Rect { at: Point { x: (long * i.to_f64() / of.to_f64() - GAP / 2.0).round(), y: SWING - GAP }, size: Size { w: GAP, h: 2.0 * GAP } }, LEFT + RIGHT)
+        unseen(gap)
+        Sys.add(vein.room, gap)
+        haze(gap, true, after, 0.0)
+        all.push(gap)
+    }
+    all
+}
+
+/// Other words in the place of a line that stands in the middle: the old ones go, and the new ones come.
+priv fn exchange(old: Obj, cover: Obj, text: str, weight: str, size: f64, up: f64, after: f64) -> Obj needs { Sys } {
+    if (Sys.utf8(Sys.string_of(old)) ?? "") == text { return old }
+    let new = stand_on(cover, text, weight, size, QUIET, up)
+    Sys.set_heard(Sys.cell(new), true)
+    unseen(new)
+    haze(new, true, after)
+    haze(old, false, 0.0, 0.0)
+    Sys.perform(old, Sys.selector(c"removeFromSuperview"), old, REST * LEAVE.seconds)
+    new
+}
+
+/// Goes on with the scene, and into the end of the show when it is over.
+fn Window.go_live(mut w: Window, stage: Stage, live: Live) -> f64 needs { Sys } {
+    let .Some(ends) = live.ends else { return LOOK }
+    let left = ends - Sys.time()
+    if left > 0.0 { return left }
+    let .Stands { show } = live.ready.doing else { return LOOK }
+    for gap in live.gaps { Sys.remove(gap) }
+    keep_still(true)
+    w.vein.rest(THICK)
+    let _ = w.show_film(show, Cues.of(show).big, is_awaited(), stage.unheard.clone())
+    0.0
+}
+
+/// The number runs from one to the other. It is there for good after a moment.
+priv fn Number.leap(n: Number, from: u64, to: u64, far: bool) needs { Sys } {
+    let long = if far { 0.55 } else { 0.3 }
+    let still = Sys.is_still(Sys.transaction_class())
+    let score = Score { starts: Sys.time(), still: calm() || still }
+    // The layers would else also go to their new values by themselves.
+    keep_still(true)
+    for place in n.places { Sys.end_animations(place) }
+    n.run(long, mut score, |t| mix(from.to_f64(), to.to_f64(), out(t / long)).round().to_u64())
+    keep_still(still)
+}
+
+priv fn Pouring.open(cover: Obj, p: Plan, text: [str], given: f64) -> Pouring needs { Sys } {
+    let still = Sys.is_still(Sys.transaction_class())
+    keep_still(true)
+    // It goes from the end of the second to the end of the first, which looks the same, and so for ever.
+    let column = Column.open(cover, p, text)
+    let (room, columns) = column.lay(cover, p, 2)
+    Sys.set_alpha(room, 0.0)
+    keep_still(still)
+    let at = given.fract() * column.high
+    Pouring { room, columns, high: column.high, from: at, to: at }
+}
+
+/// Lets the text come as fast as Vein transcribes it, as far as that is known, but only what the engine has in hand or has done.
+priv fn Pouring.gone(t: Pouring, p: Pours, best: Option<(f64, str)>, plan: Plan) -> Pouring needs { Sys } {
+    if t.high == 0.0 { return t.clone() }
+    let now = Sys.time()
+    let at = if now >= t.there { t.to } else { mix(t.from, t.to, (now - t.begun) / (t.there - t.begun)) }
+    // How far it may go: the same place in the first or the second one, whichever comes next.
+    let given = p.given.fract() * t.high
+    while given < at - 1.0 { given += t.high }
+    let long = 1.5 * LOOK
+    let left = given - at
+    let speed = if best is .Some((speed, _)) { speed / CLIP_SECONDS * t.high } else { left / 2.0 }
+    let behind = left - IN_HAND / p.parts.to_f64() * t.high
+    let to = at + std.num.min(left, std.num.max(speed * long, behind))
+    let back = if to > 2.0 * t.high { t.high } else { 0.0 }
+    let next = Pouring { from: at - back, to: to - back, begun: now, there: now + long, until: if to > at { now } else { t.until }, ..t.clone() }
+    keep_still(true)
+    for i in 0..next.columns.len() {
+        let l = next.columns[i]
+        Sys.set_number(l, number(plan.newest() + next.to), string("position.y"))
+        let film = Sys.autorelease(Sys.new(Sys.film_class()))
+        Sys.set_key_path(film, string("position.y"))
+        Sys.set_values(film, array([number(plan.newest() + next.from), number(plan.newest() + next.to)]))
+        Sys.set_duration(film, long)
+        Sys.set_begin(film, now + TRAIL * i.to_f64() / TRAIL_PARTS.to_f64())
+        Sys.set_fill_mode(film, string("backwards"))
+        Sys.add_animation(l, film, .Some(string("pours")))
+    }
+    keep_still(false)
+    next
+}

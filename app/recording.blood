@@ -1,0 +1,239 @@
+/// What Vein records itself. The sound lies in the recording's [[folder]] until its transcript is in the library.
+namespace app
+
+/// A date and time as every recording has them.
+fn civil(t: std.time.Timestamp) -> str needs { std.sys.Clock } fails { std.sys.IoError } { std.time.format_civil(std.time.local(t)?, "%F %T") }
+fn now() -> str needs { std.sys.Clock } fails { std.sys.IoError } { civil(std.sys.Clock.wall())? }
+
+/// What a recording is called until somebody names it: Recording-2026-Dec-24-2245.
+fn unnamed(date: str) -> str { "${window.WORDS.recording}-${date[0..4]}-${month_of(date)}-${date[8..10]}-${date[11..13]}${date[14..16]}" }
+
+/// Begins a recording and returns its ID. Whoever does it by command wants its transcript.
+fn begin(title: Option<str>, language: Option<Language>, source: record.Source, by_command: bool) -> str
+    needs { record.Recorder, window.Sys, Machine } fails { std.sys.IoError, Problem }
+{
+    let next = record_command(title, language, source)
+    if barred(source) is .Some((device, permission)) && permission != .Unknown { fail Problem.recorder(.NotAllowed { device, permission }, next) }
+    let id = new_id()?
+    let date = now()?
+    let folder = folder(id)
+    let job = Job { id: id.clone(), title: clean(title ?? unnamed(date)), source: folder.clone(), date, language: language.clone(), stage: .Recording { by_command } }
+    // First of all, because it waits for the window, which does not answer any more while Vein quits.
+    window.hush(true)
+    // Another recording may run.
+    errdefer { window.hush(record.Recorder.state() is .Recording { .. }); std.sys.Fs.remove_tree(folder) ?? () }
+    try {
+        write_down(job)?
+        record.Recorder.start(source, folder)?
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        why => fail Problem.recorder(why, next)
+    }
+    window.notify()
+    id
+}
+
+/// Changes what the recording that runs hears. False if it still hears something else, because nothing of the new comes yet.
+fn turn_to(id: str, source: record.Source) -> bool needs { record.Recorder, std.sys.Env, std.sys.Clock } fails { Problem } {
+    let again = "vein source $id ${options(source)} --ask"
+    // First what is new, because a recording always hears something.
+    for on in [true, false] {
+        for device in [record.Device.Mac, .Microphone] {
+            if source.devices().contains(device) != on { continue }
+            let start = std.time.Timer.start()
+            while !(record.Recorder.turn(folder(id), device, on) catch {
+                // What the person allows now counts for Vein only after this recording.
+                why => fail Problem { next: if why is .NotAllowed { permission: .Refused, .. } { "vein wait $id" } else { again.clone() }, ..Problem.recorder(why, again) }
+            }) {
+                match record.Recorder.state() {
+                    .Idle => fail Problem { code: "not_recording", message: "Vein is not recording.", next: "vein status" }
+                    .Recording { folder: runs, .. } => if runs != folder(id) { fail Problem { code: "not_recording", message: "It is not the recording $id that runs.", next: "vein status" } }
+                }
+                if start.elapsed_ms() > 3000 { return false }
+                std.sys.Clock.sleep(std.time.millis(50))
+            }
+        }
+    }
+    true
+}
+
+/// A job whose recording is over: with what is known of its sound, and waiting for its transcript, unless it began in the window and Vein has no
+/// model yet. Any other job as it is.
+fn ended(j: Job) -> Job needs { Readiness, record.Recorder } {
+    let .Recording { by_command } = j.stage else { return j.clone() }
+    let stage: Stage = if by_command || has_model() { .Waiting } else { .Saved }
+    // If it cannot be measured, transcribing it says why.
+    let .Ok(f) = try record.Recorder.measure(j.source) else { return Job { stage, ..j.clone() } }
+    Job { stage, length: .Some(Time { seconds: f.seconds.to_u64() }), gaps: spans(f.gaps), ended: f.end, ..j.clone() }
+}
+
+/// Puts every recording on the desk as it ends.
+fn collect(progress: schedule.Progress) needs { Desk, Readiness, record.Recorder, window.Sys, Machine } {
+    while true {
+        let folder = record.Recorder.ended()
+        window.hush(false)
+        Desk.enter()
+        defer Desk.leave()
+        let job = ended(job_of(folder))
+        write_down(job) ?? ()
+        Desk.add(job, progress)
+    }
+}
+
+/// Lets the window know of every microphone that comes or goes.
+fn watch_microphones() needs { record.Recorder, record.Sys, window.Sys, std.sys.Clock } {
+    let changes = record.Changes.begin()
+    while true {
+        window.show_microphones(record.Recorder.look())
+        // One that has just come may not be ready to be one yet.
+        std.sys.Clock.sleep(std.time.millis(500))
+        window.show_microphones(record.Recorder.look())
+        changes.next()
+    }
+}
+
+/// Hears a device in every recording that needs it.
+fn listen_to(device: record.Device) needs { record.Recorder } { while true { record.Recorder.listen(device) } }
+
+/// The recording that runs, if one does.
+fn running() -> Option<Recording> needs { record.Recorder, std.sys.Env, std.sys.Fs } {
+    let .Recording { folder, source, seconds, first, second, gaps } = record.Recorder.state() else { return .None }
+    let j = job_of(folder)
+    let begun_by = if j.stage is .Recording { by_command: true } { BY_COMMAND } else { BY_PERSON }
+    .Some(Recording {
+        id: j.id, title: j.title, state: .Recording, begun_by, date: j.date, length: Time { seconds: seconds.to_u64() }.text(), language: if j.language is .Some(l) { l.code } else { "" }, source: name(source)
+        microphone: if source is .Mac { "" } else if record.Recorder.microphones().used() is .Some(m) { m.name } else { "" }, missing: texts(spans(gaps))
+        note: "${warning(first)} ${if second is .Some(other) { warning(other) } else { "" }}".trim()
+    })
+}
+
+/// What an agent must know of a device while it is recorded.
+priv fn warning(side: record.Side) -> str {
+    match side.trouble {
+        .None => if side.heard { "" } else { "Vein does not hear ${heard_of(side.device)} yet." }
+        .Some(.Awaited) => "This Mac has no microphone. The recording hears the first one that is connected, and until then only the Mac's sound."
+        .Some(.NoMicrophone) => "The microphone is gone. The recording goes on, and takes the next one that is connected."
+        .Some(.NothingHeard) => match side.device {
+            .Mac => "Vein hears nothing of this Mac at the moment, although something may be playing. The recording goes on."
+            .Microphone => "Vein hears nothing from the microphone at the moment. The recording goes on."
+        }
+    }
+}
+
+/// What a recording hears, as answers say it.
+priv fn name(source: record.Source) -> str { match source { .Mac => "system", .Microphone => "mic", .Both => "system and mic" } }
+
+/// The gaps of a recording in whole seconds. Those of one side that touch are one.
+fn spans(gaps: [record.Gap]) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for g in gaps {
+        let s = Span { from: Time { seconds: g.at.to_u64() }, until: Time { seconds: (g.at + g.seconds).ceil().to_u64() }, side: g.side }
+        if out.find_index({ o => o.side == s.side && s.from <= o.until }) is .Some(i) { out[i].until = std.num.max(out[i].until, s.until) } else { out.push(s) }
+    }
+    out
+}
+
+/// Sound that can be transcribed, and what is known to be missing from it. Only with `both` it can be heard one device at a time.
+struct Take { sound: str, gaps: Vec<Span> = [], ended: record.End = .Stopped, both: bool = false }
+
+/// Notes what cannot be read in the sound itself.
+fn Take.lack(mut t: Take, s: Span) { if !t.gaps.contains(s) { t.gaps.push(s) } }
+
+/// What there is to transcribe. That of a recording of our own is a file only once it is encoded.
+fn take(job: Job) -> Take needs { record.Recorder, audio.Sys, Machine } fails { std.sys.IoError, Problem } {
+    let again = "vein transcribe ${job.id}"
+    if job.recorded() {
+        let f = record.Recorder.measure(job.source) catch { why => fail Problem.recorder(why, again) }
+        if f.seconds == 0.0 { fail Problem.unreadable(.NoSound, job.source, again) }
+        return Take { sound: record.sound_in(job.source), gaps: spans(f.gaps), ended: f.end, both: f.both }
+    }
+    let take = Take { sound: job.source.clone(), both: audio.has_track(job.source, record.Device.Microphone.track()) ?? false }
+    // Transcribed again, a recording of our own still has its gaps.
+    for e in entries()? { if e.about.id == job.id && in_library(job.source, job.id, job.date) { take.gaps = e.about.gaps.clone(); take.ended = e.about.ended } }
+    take
+}
+
+/// Reads what each of these devices brought, or with none all that one hears.
+fn Take.audible(mut t: Take, job: Job, devices: [Option<record.Device>]) -> Audible needs { record.Recorder, audio.Sys, Machine } fails { std.sys.IoError, Problem } {
+    let again = "vein transcribe ${job.id}"
+    let all = Audible {}
+    for device in devices {
+        if job.recorded() {
+            let thinned = audio.Thinned.new()
+            record.Recorder.read(job.source, device, { piece => thinned.add(piece.to_vec()) }) catch { why => fail Problem.recorder(why, again) }
+            all.add(device, thinned.end())
+            continue
+        }
+        let sound = audio.Sound.read(job.source, if device is .Some(d) { .Some(d.track()) } else { .None }) catch {
+            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+            why => fail Problem.unreadable(why, job.source, again)
+        }
+        all.add(device, sound.samples)
+        if sound.breaks_off { t.ended = .Interrupted }
+        let missing = sound.missing ?? continue
+        t.lack(Span { from: Time.of(missing.start), until: Time.of(missing.end) })
+        all.end = std.num.max(all.end, missing.end)
+    }
+    all
+}
+
+/// The device of a source that the person has to do something about first, so that they see one question of macOS at a time, and none
+/// where another device is refused.
+fn barred(source: record.Source) -> Option<(record.Device, record.Permission)> needs { record.Recorder } {
+    let said = [(d, record.Recorder.permission(d)) for d in source.devices()]
+    for first in [record.Permission.Forbidden, .Refused, .NotAsked, .Unknown] { for (d, p) in said { if p == first { return .Some((d, p)) } } }
+    .None
+}
+
+/// Lets macOS ask the person where they have not allowed `source` yet, with one question after the other. Until they have answered there is
+/// what to tell whoever waits for that.
+fn asking(source: record.Source, next: str) -> Option<Answer> needs { record.Recorder } {
+    let .Some((device, .NotAsked)) = barred(source) else { return .None }
+    record.Recorder.ask(device)
+    let what = "whether Vein may record ${heard_of(device)}"
+    .Some(.Later { note: "macOS asks the person $what.", give_up: .Some(Problem {
+        code: "not_answered", message: "macOS has asked the person $what, and there is no answer yet.", next: next.clone()
+        tell_person: "macOS shows a question on this Mac: $what. Please allow it."
+    }) })
+}
+
+/// The command that begins a recording like this one, and asks the person first.
+fn record_command(title: Option<str>, language: Option<Language>, source: record.Source) -> str {
+    "vein record ${options(source)}${if title is .Some(t) { " --title ${shell(t)}" } else { "" }}${if language is .Some(l) { " --language ${l.code}" } else { "" }} --ask"
+}
+
+/// Who began the recording that runs, for how long it has, and what an agent that wants it ended can do: that of a person is not its to end.
+fn in_the_way(r: Recording) -> Problem {
+    let since = "Vein has been recording ${r.title} (${r.id}) for ${r.length}."
+    if r.begun_by == BY_COMMAND { Problem { code: "recording", message: "$since A command began it. Ending it takes its ID.", next: "vein stop ${r.id}" } }
+    else { Problem { code: "recording", message: "$since The person at this Mac began it in Vein's window. Ask them before you end it. That takes its ID.", next: "vein wait ${r.id}" } }
+}
+const BY_COMMAND: str = "a command"
+priv const BY_PERSON: str = "the person at this Mac"
+
+/// Brings the person to where they allow a device: to macOS's question, or after a refusal to the page of System Settings.
+fn let_allow(device: record.Device) needs { record.Recorder, std.sys.Process } {
+    match record.Recorder.permission(device) { .NotAsked => record.Recorder.ask(device), .Refused => open_in_mac([device.settings()]) ?? (), _ => {} }
+}
+
+priv fn heard_of(device: record.Device) -> str { if device is .Mac { "what this Mac plays" } else { "the microphone" } }
+
+/// Why nothing is recorded. `next` is worth trying once the person has done their part.
+fn Problem.recorder(why: record.Error, next: str) -> Problem {
+    match why {
+        .NotAllowed { device, permission: .NotAsked } => Problem {
+            code: "not_asked", next: next.clone(), message: "The person has not been asked yet whether Vein may record ${heard_of(device)}. With --ask macOS asks them."
+            tell_person: "Vein may not record ${heard_of(device)} yet. macOS will ask you: please be at this Mac and allow it."
+        }
+        .NotAllowed { device, permission: .Forbidden } => Problem { code: "forbidden", message: "A policy of this Mac forbids recording ${heard_of(device)}, and the person cannot change it.", next: "vein status" }
+        .NotAllowed { device, .. } => Problem {
+            code: "not_allowed", next: "vein quit && $next"
+            message: "macOS does not let Vein record ${heard_of(device)}, because the person has refused it. Once they have changed that, Vein has to start anew."
+            tell_person: "In System Settings > Privacy & Security > ${if device is .Mac { "Screen & System Audio Recording > System Audio Recording Only" } else { "Microphone" }}, turn on Vein."
+        }
+        .Busy => Problem { code: "busy", message: "Vein makes one recording at a time, and one runs.", next: "vein status" }
+        .NoMicrophone => Problem { code: "no_microphone", message: "This Mac has no microphone at the moment.", next: next.clone(), tell_person: "Connect a microphone to this Mac." }
+        .DiskFull => Problem { code: "disk_full", message: "There is too little free space for a recording.", next: next.clone(), tell_person: "Free some space on this Mac's disk." }
+        .System { what, code } => Problem { code: "system", message: "macOS could not $what (error $code).", next: next.clone() }
+    }
+}

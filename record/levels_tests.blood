@@ -1,0 +1,15 @@
+namespace record
+
+test "a loud moment is shown for as long as it lasts, however macOS divides the sound" {
+    for frames in [128u64, 512, 4096] {
+        let levels = Levels {}
+        let begun: u64 = 5000000000
+        // Loud for the first 200 ms of 340.
+        for n in 0..16384 / frames {
+            let block: Vec<f32> = [if n * frames + i < 9600 { 0.8 } else { 0.1 } for i in 0..frames]
+            levels.add(begun + n * frames * 1000000000 / 48000, block, 48000.0)
+        }
+        for ms in 160..360 { assert levels.at(begun + ms * 1000000) == 0.8 }
+        for ms in 360..460 { assert levels.at(begun + ms * 1000000) == 0.1 }
+    }
+}

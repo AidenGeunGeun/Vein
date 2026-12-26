@@ -1,0 +1,83 @@
+/// What the window shows while Vein gets ready.
+namespace app
+
+/// None where something else belongs there: a recording that runs, and in a window with recordings all but what the person has `asked` for.
+fn ready(w: window.Window, asked: bool, progress: schedule.Progress) -> Option<window.Ready>
+    needs { Desk, Readiness, record.Recorder, record.Devices, window.Sys, std.sys.Process }
+{
+    if record.Recorder.state() is .Recording { .. } || !(asked || w.is_empty()) { return .None }
+    let words = window.WORDS
+    let trial = Readiness.trial()
+    let slow = if window.low_power() { " ${words.low_power}" } else { "" }
+    let ready = window.Ready {
+        title: "${words.ready_for} ${chips.Chip.this().name.replace("Apple ", "")}", doing: .Tunes, words: words.tunes.clone()
+        best: if trial.best() is .Some((speed, both)) { .Some((speed, "${if both { words.both } else { words.gpu }}$slow")) } else { .None }
+        pours: if Desk.tunes() { trial.pours(progress) } else { .None }
+    }
+    let .Some(now) = preparation() else {
+        // Whoever has looked on sees how it ends, and otherwise the first who opens an empty window.
+        if !w.is_live() && !window.first_show() || !w.seen() { return .None }
+        let speed = speed() ?? return .None
+        ready.doing = .Stands { show: speed.show([], !record.Devices.others_play(), bundle() ?? INSTALLED) }
+        return .Some(ready)
+    }
+    // Who knows how fast their Mac is has seen all this, and only a missing model is worth telling them.
+    if !asked && !window.first_show() && has_model() { return .None }
+    match now.what {
+        .Tuning => {}
+        .Encoder => {
+            let (opened, of) = if Readiness.neural() is .Opening { opened, of } { (opened, of) } else { (0u64, 1u64) }
+            ready.doing = .Opens { opened, of }
+            ready.words = words.wakes.clone()
+        }
+        .Download => {
+            let missing = missing() ?? return .None
+            ready.doing = .Comes { share: missing.share() }
+            ready.words = amounts(missing, true)
+            ready.pours = .None
+        }
+    }
+    .Some(ready)
+}
+
+/// What the page of a recording without a transcript shows of it. One that is asked for says when it begins, and a second time beside that
+/// would only confuse.
+fn coming() -> Option<window.Coming> needs { Desk, Readiness } {
+    let now = preparation() ?? return .None
+    let words = window.WORDS
+    .Some(match now.what {
+        .Download => window.Coming { share: now.share ?? 0.0, text: if missing() is .Some(m) { amounts(m, !Desk.jobs().any({ j => j.stage is .Waiting })) } else { "" } }
+        .Encoder => window.Coming { share: now.share ?? 0.0, text: words.wakes.clone() }
+        .Tuning => window.Coming { share: 1.0, text: words.tunes.clone() }
+    })
+}
+
+/// How far the download is, while there is one.
+fn missing() -> Option<Missing> needs { Readiness } {
+    match (Readiness.model(), Readiness.neural()) { (.Missing { missing }, _) => .Some(missing), (_, .Missing { missing }) => .Some(missing), _ => .None }
+}
+
+/// How much of all that is fetched has come and, where `timed`, how long the rest takes, or why no more comes.
+fn amounts(m: Missing, timed: bool) -> str {
+    let words = window.WORDS
+    match m.held {
+        .None => {
+            if m.total == 0 { return "" }
+            let left = if timed && m.until(m.total) is .Some(seconds) { ", ${minutes(seconds)} left" } else { "" }
+            "${gigabytes(m.downloaded, false)} of ${gigabytes(m.total, false)} GB$left"
+        }
+        .Some(.Broken { .. }) => words.broken_off
+        .Some(.NoRoom { needed }) => "${gigabytes(needed, true)} ${words.gigabytes_needed}"
+    }
+}
+
+/// So many seconds in minutes, rounded up.
+fn minutes(seconds: u64) -> str { "${std.num.max((seconds + 59) / 60, 1)} min" }
+
+/// How far the text of the clip is, or nothing where none is transcribed at this moment.
+priv fn Trial.pours(t: Trial, progress: schedule.Progress) -> Option<window.Pours> {
+    let since = t.since ?? return .None
+    let parts = std.num.max(progress.parts.load(.Relaxed), 1)
+    let given = std.num.min(progress.encoded.load(.Relaxed) - std.num.min(since, progress.encoded.load(.Relaxed)), parts)
+    .Some(window.Pours { given: t.turns.to_f64() + given.to_f64() / parts.to_f64(), parts })
+}

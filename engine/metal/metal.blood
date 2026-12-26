@@ -1,0 +1,327 @@
+/// Metal, bound directly. Everything the GPU modules need: kernels from the compiled metallib, buffers, command
+/// encoding and GPU timestamps.
+///
+/// Metal hands back command buffers and encoders autoreleased; [[Commands]] has a [[Pool]] of its own for them. `Pool`,
+/// `Commands`, `Running` and `Encoder` are linear: forgetting to close, commit, wait or end does not compile.
+namespace metal
+
+@derive(Copy) @repr(transparent) priv struct Obj { priv raw: u64 }
+@derive(Copy) @repr(transparent) priv struct Class { priv raw: u64 }
+
+/// `MTLSize`: a count of threadgroups, or of threads in one.
+@derive(Copy, Eq, Show) @repr(C)
+pub struct Size { pub w: u64, pub h: u64 = 1, pub d: u64 = 1 }
+
+/// The C and Objective-C calls. Only this namespace makes them.
+pub shareable extern service Sys {
+    priv fn pool_push() -> Pool = "objc_autoreleasePoolPush"
+    priv fn pool_pop(p: Pool) = "objc_autoreleasePoolPop"
+    priv fn retain(o: Obj) -> Obj = "objc_retain"
+    priv fn release(o: Obj) = "objc_release"
+    priv fn copy_words_in(to: std.ffi.MutPtr<u8>, @ptr from: [u32], n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
+    priv fn copy_words_out(@ptr mut to: [u32], from: std.ffi.MutPtr<u8>, n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
+    priv fn copy_bytes_out(@ptr mut to: [u8], from: std.ffi.MutPtr<u8>, n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
+    priv fn copy_floats_in(to: std.ffi.MutPtr<u8>, @ptr from: [f32], n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
+    priv fn copy_floats_out(@ptr mut to: [f32], from: std.ffi.MutPtr<u8>, n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
+
+    @objc_class("NSString") priv fn string_class() -> Class
+    @objc("alloc") priv fn alloc(c: Class) -> Obj
+    @objc("new") priv fn new(c: Class) -> Obj
+    @objc("initWithBytes:length:encoding:") priv fn init_string(s: Obj, @ptr bytes: [u8], len: u64, encoding: u64) -> Option<Obj>
+    @objc("UTF8String") priv fn utf8(s: Obj) -> Option<str>
+    @objc("localizedDescription") priv fn describe(e: Obj) -> Obj
+    @objc_class("NSMutableArray") priv fn array_class() -> Class
+    @objc("addObject:") priv fn keep(a: Obj, o: Obj)
+    @objc_class("NSURL") priv fn url_class() -> Class
+    @objc("fileURLWithPath:") priv fn file_url(c: Class, path: Obj) -> Obj
+
+    priv fn default_device() -> Option<Obj> = "MTLCreateSystemDefaultDevice"
+    @objc("name") priv fn name(d: Obj) -> Obj
+    @objc("newLibraryWithURL:error:") priv fn library(d: Obj, url: Obj, mut err: Option<Obj>) -> Option<Obj>
+    @objc_class("MTLFunctionConstantValues") priv fn constants_class() -> Class
+    @objc("setConstantValue:type:atIndex:") priv fn set_constant(c: Obj, @ptr value: [i32], kind: u64, index: u64)
+    @objc("newFunctionWithName:constantValues:error:") priv fn function(l: Obj, name: Obj, values: Obj, mut err: Option<Obj>) -> Option<Obj>
+    @objc("newComputePipelineStateWithFunction:error:") priv fn pipeline(d: Obj, f: Obj, mut err: Option<Obj>) -> Option<Obj>
+    @objc("maxTotalThreadsPerThreadgroup") priv fn most_threads(p: Obj) -> u64
+    @objc("newBufferWithLength:options:") priv fn buffer(d: Obj, len: u64, options: u64) -> Option<Obj>
+    @objc("newBufferWithBytesNoCopy:length:options:deallocator:") priv fn wrap(d: Obj, @ptr bytes: [u8], len: u64, options: u64, free: Option<Obj>) -> Option<Obj>
+    @objc("contents") priv fn contents(b: Obj) -> std.ffi.MutPtr<u8>
+
+    @objc("newCommandQueue") priv fn queue(d: Obj) -> Option<Obj>
+    @objc("commandBuffer") priv fn commands(q: Obj) -> Obj
+    @objc("computeCommandEncoderWithDispatchType:") priv fn encoder(c: Obj, order: u64) -> Obj
+    @objc("setComputePipelineState:") priv fn set_pipeline(e: Obj, p: Obj)
+    @objc("setBuffer:offset:atIndex:") priv fn set_buffer(e: Obj, b: Obj, at: u64, index: u64)
+    @objc("setBytes:length:atIndex:") priv fn set_bytes(e: Obj, @ptr words: [u32], len: u64, index: u64)
+    @objc("dispatchThreadgroups:threadsPerThreadgroup:") priv fn dispatch(e: Obj, move groups: Size, move threads: Size)
+    @objc("dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:")
+    priv fn dispatch_indirect(e: Obj, groups: Obj, at: u64, move threads: Size)
+    @objc("memoryBarrierWithScope:") priv fn barrier(e: Obj, scope: u64)
+    @objc("endEncoding") priv fn end(e: Obj)
+    @objc("commit") priv fn commit(c: Obj)
+    @objc("waitUntilCompleted") priv fn wait(c: Obj)
+    @objc("status") priv fn status(c: Obj) -> u64
+    @objc("error") priv fn error(c: Obj) -> Option<Obj>
+    @objc_class("MTLResidencySetDescriptor") priv fn residency_class() -> Class
+    @objc("newResidencySetWithDescriptor:error:") priv fn residency(d: Obj, how: Obj, mut err: Option<Obj>) -> Option<Obj>
+    @objc("addAllocation:") priv fn add(r: Obj, b: Obj)
+    @objc("requestResidency") priv fn request_residency(r: Obj)
+    @objc("endResidency") priv fn end_residency(r: Obj)
+    @objc("GPUStartTime") priv fn gpu_start(c: Obj) -> f64
+    @objc("GPUEndTime") priv fn gpu_end(c: Obj) -> f64
+
+}
+
+/// What Metal refused, in its own words where it gave any.
+@derive(Eq, Show) pub struct Error { pub what: str }
+
+priv const UTF8: u64 = 4
+priv const PRIVATE_STORAGE: u64 = 32
+priv const PAGE: u64 = 16384
+priv const TYPE_INT: u64 = 29
+priv const TYPE_BOOL: u64 = 53
+priv const STATUS_COMPLETED: u64 = 4
+priv const SCOPE_BUFFERS: u64 = 1
+
+/// An autorelease pool: `let pool = metal.Pool.open()`, then `defer metal.Pool.close(move pool)`.
+@repr(transparent) pub linear struct Pool { priv raw: u64 }
+
+pub fn Pool.open() -> Pool needs { Sys } { Sys.pool_push() }
+pub fn Pool.close(move p: Pool) needs { Sys } {
+    Sys.pool_pop(p)
+    let Pool { .. } = p
+}
+
+priv fn string(s: str) -> Obj needs { Sys } fails { Error } {
+    let bytes: [u8] = s
+    let .Some(text) = Sys.init_string(Sys.alloc(Sys.string_class()), bytes, bytes.len(), UTF8) else {
+        fail Error { what: "not UTF-8: $s" }
+    }
+    text
+}
+
+priv fn refused(what: str, err: Option<Obj>) -> Error needs { Sys } {
+    let why = match err {
+        .Some(e) => Sys.utf8(Sys.describe(e)) ?? ""
+        .None => "no reason given"
+    }
+    Error { what: "$what: $why" }
+}
+
+/// The device, its command queue and the compiled kernels. Lives as long as the program.
+@derive(Copy) pub struct Gpu { priv device: Obj, priv queue: Obj, priv library: Obj, priv owner: Option<Obj> = .None }
+
+/// Owns what a [[Gpu.owned_by]] makes, and releases all of it at once. Nothing on the GPU may still use it then.
+@repr(transparent) pub linear struct Owner { priv made: Obj }
+
+pub fn Owner.new() -> Owner needs { Sys } { Owner { made: Sys.new(Sys.array_class()) } }
+pub fn Owner.release(move o: Owner) needs { Sys } {
+    let Owner { made } = o
+    Sys.release(made)
+}
+
+/// The same GPU, but its buffers, pipelines and reaches belong to `owner`: never release one of them by itself.
+pub fn Gpu.owned_by(g: Gpu, owner: Owner) -> Gpu { Gpu { owner: .Some(owner.made), ..g } }
+
+/// Hands a new object to the owner, if there is one.
+priv fn Gpu.hand_over(g: Gpu, made: Obj) -> Obj needs { Sys } {
+    if g.owner is .Some(owner) {
+        Sys.keep(owner, made)
+        Sys.release(made)
+    }
+    made
+}
+
+/// Opens the default GPU with the kernels in the metallib at `path`.
+pub fn Gpu.open(path: str) -> Gpu needs { Sys } fails { Error } {
+    let .Some(device) = Sys.default_device() else { fail Error { what: "no GPU" } }
+    let .Some(queue) = Sys.queue(device) else { fail Error { what: "no command queue" } }
+    let name = string(path)?
+    defer Sys.release(name)
+    let err: Option<Obj> = .None
+    let .Some(library) = Sys.library(device, Sys.file_url(Sys.url_class(), name), mut err) else { fail refused(path, err) }
+    Gpu { device, queue, library }
+}
+
+/// The chip, such as `Apple M4 Pro`.
+pub fn Gpu.name(g: Gpu) -> str needs { Sys } {
+    let pool = Pool.open()
+    defer Pool.close(move pool)
+    Sys.utf8(Sys.name(g.device)) ?? ""
+}
+
+/// The value of a kernel's `[[function_constant(index)]]`.
+@derive(Copy) pub enum Constant { Int { index: u64, value: i32 }, Bool { index: u64, value: bool } }
+
+/// A kernel specialised by its function constants. Making one compiles it, so make them all when loading.
+@derive(Copy) @repr(transparent) pub struct Pipeline { priv obj: Obj }
+
+pub fn Gpu.pipeline(g: Gpu, kernel: str, constants: [Constant]) -> Pipeline needs { Sys } fails { Error } {
+    let values = Sys.new(Sys.constants_class())
+    defer Sys.release(values)
+    for c in constants {
+        match c {
+            .Int { index, value } => Sys.set_constant(values, [value], TYPE_INT, index)
+            .Bool { index, value } => Sys.set_constant(values, [if value { 1 } else { 0 }], TYPE_BOOL, index)
+        }
+    }
+    let name = string(kernel)?
+    defer Sys.release(name)
+    let err: Option<Obj> = .None
+    let .Some(function) = Sys.function(g.library, name, values, mut err) else { fail refused("kernel $kernel", err) }
+    defer Sys.release(function)
+    let .Some(obj) = Sys.pipeline(g.device, function, mut err) else { fail refused("pipeline $kernel", err) }
+    Pipeline { obj: g.hand_over(obj) }
+}
+
+/// The most threads that a threadgroup of this kernel may have on this chip. Before the M3 it depends on the registers that the
+/// kernel takes, and is 384 at least.
+pub fn Pipeline.most_threads(p: Pipeline) -> u64 needs { Sys } { Sys.most_threads(p.obj) }
+
+/// GPU memory. The handle is copied freely; whoever made the buffer calls [[Buffer.release]], or has an [[Owner]] do it, if it
+/// should not live as long as the program.
+@derive(Copy) pub struct Buffer { priv obj: Obj, pub len: u64 }
+
+/// `Shared` memory is visible to the CPU, the GPU and Core ML. `Private` is the GPU's alone.
+@derive(Copy, Eq) pub enum Memory { Shared, Private }
+
+pub fn Gpu.buffer(g: Gpu, len: u64, memory: Memory) -> Buffer needs { Sys } fails { Error } {
+    let options: u64 = match memory { .Shared => 0, .Private => PRIVATE_STORAGE }
+    let .Some(obj) = Sys.buffer(g.device, len, options) else { fail Error { what: "no memory for a buffer of $len bytes" } }
+    Buffer { obj: g.hand_over(obj), len }
+}
+
+/// A buffer over a file mapping, without copying it. Metal does not keep the mapping alive: its owner must outlive the
+/// last command that reads the buffer.
+pub fn Gpu.wrap(g: Gpu, mapping: [u8]) -> Buffer needs { Sys } fails { Error } {
+    let len = (mapping.len() + PAGE - 1) / PAGE * PAGE
+    let .Some(obj) = Sys.wrap(g.device, mapping, len, 0, .None) else { fail Error { what: "cannot map $len bytes for the GPU" } }
+    Buffer { obj: g.hand_over(obj), len }
+}
+
+pub fn Buffer.release(b: Buffer) needs { Sys } { Sys.release(b.obj) }
+
+/// The address of a shared buffer, for C and Core ML.
+pub fn Buffer.pointer(b: Buffer) -> std.ffi.MutPtr<u8> needs { Sys } { Sys.contents(b.obj) }
+
+priv fn Buffer.span(b: Buffer, at: u64, len: u64) -> std.ffi.MutPtr<u8>
+    needs { Sys, std.Unsafe } requires at + len <= b.len
+{
+    b.pointer().byte_add(at)
+}
+
+/// Copies between a shared buffer and Blood memory, starting `at` bytes into the buffer.
+pub fn Buffer.write_words(b: Buffer, at: u64, from: [u32]) needs { Sys, std.Unsafe } {
+    let len = from.len() * 4
+    let _ = Sys.copy_words_in(b.span(at, len), from, len)
+}
+pub fn Buffer.read_words(b: Buffer, at: u64, mut to: [u32]) needs { Sys, std.Unsafe } {
+    let len = to.len() * 4
+    let _ = Sys.copy_words_out(mut to, b.span(at, len), len)
+}
+pub fn Buffer.bytes(b: Buffer, at: u64, len: u64) -> Vec<u8> needs { Sys, std.Unsafe } {
+    let out = Vec.filled(len, 0u8)
+    let _ = Sys.copy_bytes_out(mut out, b.span(at, len), len)
+    out
+}
+pub fn Buffer.write_floats(b: Buffer, at: u64, from: [f32]) needs { Sys, std.Unsafe } {
+    let len = from.len() * 4
+    let _ = Sys.copy_floats_in(b.span(at, len), from, len)
+}
+pub fn Buffer.read_floats(b: Buffer, at: u64, mut to: [f32]) needs { Sys, std.Unsafe } {
+    let len = to.len() * 4
+    let _ = Sys.copy_floats_out(mut to, b.span(at, len), len)
+}
+
+/// Buffers to keep in the GPU's reach while it has nothing to do. macOS takes them away about a second after the last
+/// command and needs some 15 ms per GB to bring them back before the next.
+@derive(Copy) @repr(transparent) pub struct Reach { priv set: Obj }
+
+pub fn Gpu.reach(g: Gpu, buffers: [Buffer]) -> Reach needs { Sys } fails { Error } {
+    let how = Sys.new(Sys.residency_class())
+    defer Sys.release(how)
+    let err: Option<Obj> = .None
+    let .Some(set) = Sys.residency(g.device, how, mut err) else { fail refused("no residency set", err) }
+    for b in buffers { Sys.add(set, b.obj) }
+    Sys.commit(set)
+    Reach { set: g.hand_over(set) }
+}
+
+/// Keeps the buffers for about a second: macOS 27 lets go after that, whatever its documentation says. Ask again before.
+pub fn Reach.hold(r: Reach) needs { Sys } {
+    let pool = Pool.open()
+    defer Pool.close(move pool)
+    Sys.request_residency(r.set)
+}
+pub fn Reach.let_go(r: Reach) needs { Sys } { Sys.end_residency(r.set) }
+
+/// A command buffer being recorded, and the pool that is open until it is committed. Pools of a thread close in the reverse
+/// order, so a thread records one at a time.
+pub linear struct Commands { priv obj: Obj, priv pool: Pool }
+/// A committed command buffer.
+@repr(transparent) pub linear struct Running { priv obj: Obj }
+
+pub fn Gpu.commands(g: Gpu) -> Commands needs { Sys } {
+    let pool = Pool.open()
+    Commands { obj: Sys.retain(Sys.commands(g.queue)), pool }
+}
+
+pub fn Commands.commit(move c: Commands) -> Running needs { Sys } {
+    let Commands { obj, pool } = c
+    Sys.commit(obj)
+    pool.close()
+    Running { obj }
+}
+
+/// When something ran, in seconds on the host's uptime clock, which the CPU and the GPU share.
+@derive(Copy, Show) pub struct Span { pub start: f64, pub end: f64 }
+
+/// The present on that clock.
+pub fn now() -> f64 { std.perf.now_ns().to_f64() / 1e9 }
+
+pub fn Span.ms(s: Span) -> f64 { (s.end - s.start) * 1000.0 }
+
+/// Blocks until the GPU is done, and tells when it ran. A failed command buffer leaves its outputs undefined.
+pub fn Running.wait(move r: Running) -> Span needs { Sys } fails { Error } {
+    let Running { obj } = r
+    defer Sys.release(obj)
+    Sys.wait(obj)
+    if Sys.status(obj) != STATUS_COMPLETED { fail refused("the GPU stopped", Sys.error(obj)) }
+    Span { start: Sys.gpu_start(obj), end: Sys.gpu_end(obj) }
+}
+
+/// Waits for command buffers that a failure left behind, whose own outcome no longer matters.
+pub fn drain(move left: Vec<Running>) needs { Sys } {
+    for r in move left { let _ = r.wait() catch { Error { .. } => Span { start: 0.0, end: 0.0 } } }
+}
+
+/// Whether each dispatch waits for the one before it, or runs beside it until a [[Encoder.barrier]].
+@derive(Copy, Eq) pub enum Order { Serial, Concurrent }
+
+@repr(transparent) pub linear struct Encoder { priv obj: Obj }
+
+pub fn Commands.encoder(c: Commands, order: Order) -> Encoder needs { Sys } {
+    Encoder { obj: Sys.encoder(c.obj, match order { .Serial => 0, .Concurrent => 1 }) }
+}
+
+pub fn Encoder.end(move e: Encoder) needs { Sys } {
+    let Encoder { obj } = e
+    Sys.end(obj)
+}
+
+pub fn Encoder.set_pipeline(e: Encoder, p: Pipeline) needs { Sys } { Sys.set_pipeline(e.obj, p.obj) }
+pub fn Encoder.set_buffer(e: Encoder, index: u64, b: Buffer, at: u64) needs { Sys } {
+    Sys.set_buffer(e.obj, b.obj, at, index)
+}
+/// Binds a small constant: a kernel's parameter struct as 32-bit words, floats through `to_bits`.
+pub fn Encoder.set_words(e: Encoder, index: u64, words: [u32]) needs { Sys } {
+    Sys.set_bytes(e.obj, words, words.len() * 4, index)
+}
+pub fn Encoder.dispatch(e: Encoder, groups: Size, threads: Size) needs { Sys } {
+    Sys.dispatch(e.obj, move groups, move threads)
+}
+/// Dispatches as many threadgroups as the three `uint`s at byte `at` of `groups` say when the GPU gets there.
+pub fn Encoder.dispatch_indirect(e: Encoder, groups: Buffer, at: u64, threads: Size) needs { Sys } {
+    Sys.dispatch_indirect(e.obj, groups.obj, at, move threads)
+}
+pub fn Encoder.barrier(e: Encoder) needs { Sys } { Sys.barrier(e.obj, SCOPE_BUFFERS) }

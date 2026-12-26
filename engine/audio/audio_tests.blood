@@ -1,0 +1,154 @@
+namespace audio
+
+/// The features written out from their definition: pre-emphasis, a centred window, a Fourier sum per bin, a logarithm, and
+/// each bin's mean and standard deviation over the clip. `filters` passes frequency `2 b + 1` to bin `b`.
+priv fn by_definition(x: [f64], window: [f32], t: u64, b: u64) -> f64 {
+    let (re, im) = (0.0f64, 0.0f64)
+    for i in 0..WIDTH {
+        let at = t * HOP + i
+        if at >= WIDTH / 2 && at - WIDTH / 2 < x.len() {
+            let n = at - WIDTH / 2
+            let v = (x[n] - (if n > 0 { 0.97 * x[n - 1] } else { 0.0 })) * window[i].to_f64()
+            let turn = 2.0 * std.f64.PI * ((2 * b + 1) * i).to_f64() / TRANSFORM.to_f64()
+            re += v * turn.cos()
+            im += v * turn.sin()
+        }
+    }
+    (re * re + im * im + LOG_GUARD.to_f64()).ln()
+}
+
+test "features follow their definition" {
+    provide { Sys } {
+        let count: u64 = 4
+        let x: Vec<f32> = [((i * i * 7919 % 1009).to_f32() - 504.0) / 1009.0 for i in 0..count * HOP + 30]
+        let window: Vec<f32> = [((i * 31 % 17).to_f32() + 1.0) / 17.0 for i in 0..WIDTH]
+        let filters: Vec<f32> = [if i % POWERS == 2 * (i / POWERS) + 1 { 1.0 } else { 0.0 } for i in 0..BINS * POWERS]
+        let got = Mel.new(window, filters)?.features(x)
+        assert got.len() == count * BINS
+        let exact: Vec<f64> = [v.to_f64() for v in x]
+        for b in [0u64, 1, 63, 127] {
+            let logs: Vec<f64> = [by_definition(exact, window, t, b) for t in 0..count]
+            let mean = logs.fold(0.0, |a, v| a + v) / count.to_f64()
+            let deviation = (logs.fold(0.0, |a, v| a + (v - mean) * (v - mean)) / (count - 1).to_f64()).sqrt()
+            for t in 0..count {
+                assert (got[t * BINS + b].to_f64() - (logs[t] - mean) / (deviation + 1e-5)).abs() < 1e-3
+            }
+        }
+    }
+}
+
+test "a part starts at the quietest tenth of a second, and the one before hears two seconds of it" {
+    provide { Sys } {
+        let x = Vec.filled(80 * RATE, 0.5f32)
+        assert split(x.view_of()[..LONGEST]) == [Part { start: 0, end: LONGEST }]
+        for i in 0..WINDOW {
+            x[32 * RATE + i] = 0.1
+            x[64 * RATE + i] = 0.1
+            // Quieter still, but a part that started here would leave the one before too long.
+            x[33 * RATE + i] = 0.0
+        }
+        assert split(x) == [
+            Part { start: 0, end: 34 * RATE }
+            Part { start: 32 * RATE, end: 66 * RATE }
+            Part { start: 64 * RATE, end: 80 * RATE }
+        ]
+    }
+}
+
+test "the last part is not a short one" {
+    provide { Sys } {
+        let x = Vec.filled(LONGEST + WINDOW, 0.5f32)
+        for i in 0..WINDOW {
+            x[31 * RATE + i] = 0.1
+            x[32 * RATE + 5 * WINDOW + i] = 0.0
+        }
+        assert split(x) == [Part { start: 0, end: 33 * RATE }, Part { start: 31 * RATE, end: LONGEST + WINDOW }]
+    }
+}
+
+/// Within some hundredths of a second.
+priv fn near(a: u64, b: u64) -> bool { std.num.max(a, b) - std.num.min(a, b) < 500 }
+
+/// What Vein reads from a wave file with these samples, whose header promises `more` bytes that are not there.
+priv fn wave(rate: u32, channels: u16, samples: [u16], more: u32 = 0) -> Sound
+    needs { Sys, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, Unreadable }
+{
+    let dir = std.r#test.TempDir.with_prefix("vein-audio")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let bytes = samples.len().to_u32() * 2 + more
+    let wav = std.bytes.Bytes.new()
+    wav.push_str("RIFF"); wav.push_u32_le(36 + bytes); wav.push_str("WAVEfmt "); wav.push_u32_le(16)
+    for half in [1u16, channels] { wav.push_u16_le(half) }
+    for word in [rate, rate * channels.to_u32() * 2] { wav.push_u32_le(word) }
+    for half in [channels * 2, 16] { wav.push_u16_le(half) }
+    wav.push_str("data"); wav.push_u32_le(bytes)
+    for s in samples { wav.push_u16_le(s) }
+    // Its name says something else, as those of some messengers do.
+    let path = dir.join("wave.m4a")?
+    std.sys.Fs.write(path, wav.into_vec())?
+    Sound.read(path)?
+}
+
+test "every channel of a file is heard" {
+    provide { std.sys.Host, Sys } {
+        let left_and_right: Vec<u16> = [if i % 2 == 0 { 0u16 } else { (i / 2 * 32).to_u16() } for i in 0..2000]
+        let got = wave(16000, 2, left_and_right)?
+        assert got.missing is .None
+        assert got.samples.len() == 1000 && got.samples[999] == 999.0 * 32.0 / 32768.0 / 2.0
+        // The same on both, one of them the wrong way round.
+        let turned: Vec<u16> = [if i % 2 == 0 { 8192u16 } else { 57344 } for i in 0..2000]
+        assert wave(16000, 2, turned)?.samples[999].abs() == 0.25
+    }
+}
+
+test "sound of another rate keeps its times" {
+    provide { std.sys.Host, Sys } {
+        for rate in [8000u32, 44100, 48000] {
+            // Two seconds, of which the last half is loud.
+            let half: u64 = rate.to_u64() / 2
+            let sound: Vec<u16> = [if i < 3 * half { 0 } else { 16000 } for i in 0..4 * half]
+            let got = wave(rate, 1, sound)?.samples
+            assert near(got.len(), 2 * RATE)
+            let .Some(rise) = got.find_index({ x => x > 0.25 }) else { assert false; return }
+            assert near(rise, 3 * RATE / 2)
+        }
+    }
+}
+
+test "a file whose end is missing says how much" {
+    provide { std.sys.Host, Sys } {
+        let got = wave(16000, 1, Vec.filled(2 * RATE, 100u16), 6 * RATE.to_u32())?
+        assert got.samples.len() == 2 * RATE
+        let .Some(missing) = got.missing else { assert false; return }
+        assert missing.start == 2 * RATE && near(missing.end, 5 * RATE)
+        // More than 2 GB is as true a length as any.
+        assert wave(16000, 1, Vec.filled(2 * RATE, 100u16), 3_000_000_000)?.missing is .Some(_)
+    }
+}
+
+priv fn noise(seconds: u64, height: f32) -> Vec<f32> { [((i * i * 7919 % 1009).to_f32() - 504.0) / 504.0 * height for i in 0..seconds * RATE] }
+
+test "only what is clearly empty is left out: a quiet remark stays, and so does all that lies over music" {
+    let room = noise(120, 0.0005)
+    for i in 60 * RATE..61 * RATE { room[i] *= 5.0 }
+    assert occupied(room) == [Part { start: 59 * RATE, end: 62 * RATE }]
+    assert occupied(noise(60, 0.05)) == [Part { start: 0, end: 60 * RATE }]
+    assert occupied(Vec.filled(60 * RATE, 0.0f32)).is_empty()
+}
+
+/// Most of the sound of a room is low, and a hiss is not.
+priv fn room(height: f32) -> Vec<f32> {
+    let all = noise(20, height)
+    for i in 1..all.len() { all[i] += all[i - 1] * 0.95 }
+    all
+}
+
+test "a place is quiet only if nothing stands out there and the room could not hide it" {
+    let word = Part { start: 9 * RATE, end: 10 * RATE }
+    assert is_quiet(room(0.0002), word)
+    assert !is_quiet(room(0.02), word) && !is_quiet(noise(20, 0.0002), word)
+    // A remark that begins where the word is said to end.
+    let remark = room(0.0002)
+    for i in 10 * RATE..11 * RATE { remark[i] *= 5.0 }
+    assert !is_quiet(remark, word)
+}

@@ -1,0 +1,237 @@
+/// The buttons that belong to the whole window, and the words beside the one that records.
+namespace window
+
+/// What the foot of the list shows. Vein records as long as there is a clock. Otherwise it is where the model is seen to come, as long as
+/// some is missing, unless the page is.
+@derive(Eq) pub struct Foot {
+    pub mac: Switch = .On
+    pub microphone: Switch = .Off
+    pub microphones: record.Microphones
+    pub clock: Option<str> = .None
+    pub coming: Option<Coming> = .None
+    /// This Mac has become faster, and the person has not seen that.
+    pub faster: bool = false
+    pub note: str = ""
+    /// A newer Vein waits, and nothing keeps this one.
+    pub update: bool = false
+}
+
+/// Whether Vein hears a device while it records, or will. One that is `Coming` was turned on and is not heard yet, and one that is `Gone`
+/// comes back by itself where it is on.
+@derive(Copy, Eq) pub enum Switch { Off, Coming, On, Gone { on: bool } }
+
+/// Without any recording the window is empty: only the buttons that make one, which stand lower while something is on the stage. Otherwise the
+/// list is open or closed.
+@derive(Copy, Eq) enum Form { Empty, Stage, Open, Closed }
+
+/// The record button is a ring and a dot. In the empty window the plus has a ring too, and each of the two its name below it.
+struct Buttons { room: Obj, record: Button, ring: Obj, open: Button, open_ring: Obj, names: [Obj; 2], clock: Obj, note: Obj, speed: Button, light: Button, microphone: Button, arrow: Button, microphones: Obj, mac: Button, sidebar: Button, update: Pill }
+
+fn Buttons.open(room: Obj, delegate: Obj) -> Buttons needs { Sys } {
+    let nothing = square(0.0, 0.0, 0.0)
+    let (ring, open_ring) = (veil(CLEAR, nothing, 0), veil(CLEAR, nothing, 0))
+    edge(ring, RED)
+    edge(open_ring, QUIET)
+    // The shade is as large as the dot ever gets, which cuts it.
+    let (dot, dark) = (veil(RED, nothing, 0), plate(BLACK, square(0.0, 0.0, LARGE), 0))
+    Sys.set_clips(layer(dot), true)
+    Sys.add(dot, dark)
+    let b = Buttons {
+        room, record: Button.open(Command.Record.number(), delegate, dot, dark), ring, open: Button.symbol(Command.Open.number(), delegate), open_ring
+        names: [label("Regular", INK), label("Regular", INK)], clock: label("Medium", INK), note: label("Regular", QUIET)
+        speed: Button.around(Command.Speed.number(), delegate, small_beat()), light: Button.symbol(LIGHT_COMMAND, delegate), microphone: Button.symbol(0, delegate), arrow: Button.symbol(MICROPHONES_COMMAND, delegate), microphones: menu("", []), mac: Button.symbol(0, delegate), sidebar: Button.symbol(SIDEBAR_COMMAND, delegate)
+        update: Pill.open(delegate, Command.Update.number(), WORDS.update, SMALL, UPDATE_ROOM)
+    }
+    // The second click of a double one must not end what the first began.
+    Sys.ignore_double_clicks(b.record.view, true)
+    Sys.add(b.record.view, ring)
+    Sys.add(b.record.view, dot)
+    Sys.add(b.open.view, open_ring)
+    let w = WORDS
+    b.open.say(w.open_file)
+    b.sidebar.name("sidebar.left", w.sidebar)
+    b.speed.say(w.this_speed)
+    Sys.set_image(b.arrow.inside, icon("chevron.down", TIP))
+    let _ = Sys.retain(b.microphones)
+    Sys.set_enabling(b.microphones, false)
+    Sys.set_string(b.names[0], string(w.record))
+    Sys.set_string(b.names[1], string(w.open_file))
+    Sys.add(room, b.record.view)
+    Sys.add(room, b.open.view)
+    for later in [b.names[0], b.names[1], b.clock, b.note, b.speed.view, b.light.view, b.microphone.view, b.arrow.view, b.mac.view, b.sidebar.view, b.update.button.view] {
+        unseen(later)
+        Sys.add(room, later)
+    }
+    b
+}
+
+priv const UPDATE_ROOM: Size = Size { w: 76.0, h: 26.0 }
+
+fn Buttons.views(b: Buttons) -> [Obj; 13] { [b.record.view, b.open.view, b.names[0], b.names[1], b.clock, b.note, b.speed.view, b.light.view, b.microphone.view, b.arrow.view, b.mac.view, b.sidebar.view, b.update.button.view] }
+
+/// Lets them all be gone at once.
+fn Buttons.hide(b: Buttons) needs { Sys } { for view in b.views() { unseen(view) } }
+
+/// Puts everything in its place: two large buttons in the middle of an empty window, or each around the list. `beside` is where the words
+/// in the foot begin. While one is `finding`, a field lies where two of them stand.
+fn Buttons.arrange(b: Buttons, foot: Foot, form: Form, finding: bool, beside: f64) needs { Sys } {
+    let w = WORDS
+    let all = Sys.frame(b.room).size
+    let recording = foot.clock is .Some(_)
+    let what = if recording { Command.Stop } else { Command.Record }
+    Sys.set_tag(b.record.view, what.number())
+    b.record.say(if recording { w.stop } else { w.record })
+    b.microphone.tell(.Microphone, foot.microphone, foot.mac)
+    b.mac.tell(.Mac, foot.mac, foot.microphone)
+    b.arrow.say(if foot.microphones.used() is .Some(m) { "${w.microphone}: ${m.name}" } else { w.no_microphone })
+    if is_light(b.room) { b.light.name("moon", w.dark) } else { b.light.name("sun.max", w.light) }
+
+    let low = (FOOT - ICON) / 2.0
+    let top = all.h - (TOP + ICON) / 2.0
+    // The symbols fill half of their buttons and end where the days in the list do.
+    let right = SIDEBAR - INSET - ICON + AROUND
+    let microphone = right - ARROW - ICON
+    let empty = form is .Empty | .Stage
+    let large = if form is .Stage { ON_STAGE_LARGE } else { LARGE }
+    let x = ((all.w - 2.0 * large - APART) / 2.0).floor()
+    let y = if form is .Stage { (DOORS_AT * Plan.of(all).scale - large / 2.0).floor() } else { ((all.h - LARGE) / 2.0).floor() + HIGHER }
+    let second = x + large + APART
+    b.set_record(if empty { square(x, y, large) } else { square(INSET, low, ICON) }, recording, if empty { MIDDLE } else { 0 })
+    haze(b.record.view, true, 0.0, 0.0)
+    b.set_open(if empty { square(second, y, large) } else { square(right, top, ICON) }, if empty { MIDDLE } else { BELOW })
+    haze(b.open.view, form != .Closed && !finding, 0.0, 0.0)
+    for (name, over) in [(b.names[0], x), (b.names[1], second)] {
+        let size = size(name)
+        if empty { place(name, Rect { at: Point { x: over + (large - size.w) / 2.0, y: y - EDGE - size.h }, size }, MIDDLE) }
+        haze(name, empty)
+    }
+    stand(b.sidebar.view, if empty || finding { .None } else { .Some(square(LIGHTS, top, ICON)) }, BELOW)
+    // Beside the button that copies, or that closes the stage.
+    let update = Rect { at: Point { x: all.w - INSET - ICON - EDGE - UPDATE_ROOM.w, y: all.h - (TOP + UPDATE_ROOM.h) / 2.0 }, size: UPDATE_ROOM }
+    stand(b.update.button.view, if foot.update { .Some(update) } else { .None }, LEFT + BELOW)
+
+    let clock = size_of(b.clock, foot.clock ?? "")
+    let note = size_of(b.note, foot.note)
+    // The stage would hide the clock.
+    Sys.set_enabled(b.speed.view, !recording)
+    // Two of them give way to words that need their place.
+    let end = beside + std.num.max(if recording { clock.w } else { 0.0 }, if foot.note.is_empty() { 0.0 } else { note.w }) + AROUND
+    // While Vein records they stay where they are when the list closes.
+    for (button, at, width, fits) in [
+        (b.speed, microphone - 2.0 * ICON, ICON, foot.faster && !empty && !recording && end <= microphone - 2.0 * ICON), (b.light, microphone - ICON, ICON, empty || end <= microphone - ICON)
+        (b.microphone, microphone, ICON, true), (b.arrow, right - ARROW - 4.0, ARROW, true), (b.mac, right, ICON, true)
+    ] {
+        let place: Option<Rect> = if fits && (empty || form is .Open || recording) {
+            .Some(Rect { at: Point { x: if empty { all.w - SIDEBAR + at } else { at }, y: low }, size: Size { w: width, h: ICON } })
+        } else { .None }
+        stand(button.view, place, if empty { LEFT } else { 0 })
+    }
+
+    let line = ((FOOT - clock.h) / 2.0).floor()
+    // A note stands below the clock.
+    let up = if recording && !foot.note.is_empty() { (clock.h / 2.0).ceil() } else { 0.0 }
+    say_at(b.clock, recording, Point { x: beside, y: line + up }, clock, 0)
+    if empty { say_at(b.note, !foot.note.is_empty(), Point { x: (all.w - note.w) / 2.0, y: if form is .Stage { y + large + EDGE } else { y - LINE_BELOW - EDGE - note.h } }, note, MIDDLE) }
+    else { say_at(b.note, !foot.note.is_empty(), Point { x: beside, y: line - up }, note, 0) }
+}
+
+/// Shows how it goes with a device, beside the `other`. The only one that is on stays so, because something has to be heard.
+priv fn Button.tell(b: Button, device: record.Device, now: Switch, other: Switch) needs { Sys } {
+    let w = WORDS
+    let (name, symbol, without) = named(device)
+    let alone = now is .On && !(other is .On)
+    let off = now is .Off | .Gone { on: false }
+    let what = Command.Turn { device, on: off }.number()
+    let title = if now is .Gone { .. } { w.no_microphone.clone() } else { "$name ${match now { .Off => w.off, .Coming => w.coming, _ => w.on }}" }
+    if alone { title.push(". ${if device is .Mac { w.microphone_first } else { w.mac_first }}") }
+    // Both the command and the symbol change with it.
+    if Sys.tag(b.view) != what { b.name(if off { without } else { symbol }, title) } else { b.say(title) }
+    Sys.set_tag(b.view, what)
+    Sys.set_tint(b.inside, color(if now is .On { INK } else { QUIET }))
+    fade(b.inside, if now is .Coming | .Gone { .. } { FAINT } else { 1.0 }, APPEAR)
+    // There is nothing to turn on where none is there, but one that is on can be turned off.
+    let free = if now is .Gone { on: false } { false } else { now is .Off || other is .On }
+    if !free { shade(b.view, 0.0) }
+    Sys.set_enabled(b.view, free)
+}
+
+/// What a device is called, its symbol, and the one for when it is not heard.
+priv fn named(device: record.Device) -> (str, str, str) needs { Sys } {
+    match device { .Microphone => (WORDS.microphone, "mic", "mic.slash"), .Mac => (WORDS.this_mac, "speaker.wave.2", "speaker.slash") }
+}
+
+/// What the person chose last, also before Vein was started anew.
+pub fn Window.source(_w: Window) -> Option<record.Source> needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    match Sys.whole(Sys.defaults(Sys.defaults_class()), string(SOURCE)) { MAC => .Some(.Mac), MICROPHONE => .Some(.Microphone), BOTH => .Some(.Both), _ => .None }
+}
+
+pub fn Window.remember(_w: Window, source: record.Source) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    Sys.set_whole(Sys.defaults(Sys.defaults_class()), match source { .Mac => MAC, .Microphone => MICROPHONE, .Both => BOTH }, string(SOURCE))
+}
+priv const SOURCE: str = "Source"
+/// They have been these numbers since the first version, and are in people's preferences.
+priv const MAC: i64 = 10
+priv const MICROPHONE: i64 = 11
+priv const BOTH: i64 = 12
+
+/// How wide the arrow beside the microphone is, and its symbol.
+priv const ARROW: f64 = 14.0
+priv const TIP: f64 = 8.0
+
+fn square(x: f64, y: f64, width: f64) -> Rect { Rect { at: Point { x, y }, size: Size { w: width, h: width } } }
+
+/// While Vein records, the dot is a square.
+fn Buttons.set_record(b: Buttons, at: Rect, recording: bool, resizing: u64) needs { Sys } {
+    let width = at.size.w
+    let gap = width * if recording { 0.32 } else { 0.18 }
+    slide(b.record.view, at, MOVE, resizing)
+    round(b.ring, square(0.0, 0.0, width), width / 2.0)
+    turn(layer(b.ring), EDGE_WIDTH, if width > ICON { THICKER } else { THICK }, MOVE)
+    round(b.record.inside, square(gap, gap, width - 2.0 * gap), if recording { 2.5 } else { width / 2.0 - gap })
+}
+
+fn Buttons.set_open(b: Buttons, at: Rect, resizing: u64) needs { Sys } {
+    let was = Sys.frame(b.open.view).size.w
+    let width = at.size.w
+    slide(b.open.view, at, MOVE, resizing)
+    if was == width { return }
+    let large = width > ICON
+    let whole = square(0.0, 0.0, width)
+    round(b.open_ring, whole, width / 2.0)
+    turn(layer(b.open_ring), EDGE_WIDTH, if large { THICKER } else { 0.0 }, MOVE)
+    round(b.open.shade, whole, if large { width / 2.0 } else { CORNERS })
+    let symbol = symbol_in(width)
+    Sys.set_image(b.open.inside, icon("plus", symbol))
+    Sys.set_tint(b.open.inside, color(if large { INK } else { QUIET }))
+    swell(b.open.inside, symbol_in(was) / symbol, AT_ONCE)
+    swell(b.open.inside, 1.0, MOVE)
+    // Its middle goes with that of the ring.
+    for way in ["position.x", "position.y"] { run_out(layer(b.open.inside), way, (was - width) / 2.0, MOVE) }
+}
+/// How large the plus is in a button so wide.
+priv fn symbol_in(width: f64) -> f64 { if width > ICON { LARGE_SYMBOL * width / LARGE } else { SYMBOL } }
+priv const EDGE_WIDTH: str = "borderWidth"
+
+priv fn round(plate: Obj, at: Rect, corners: f64) needs { Sys } {
+    slide(plate, at, MOVE, 0)
+    turn(layer(plate), "cornerRadius", corners, MOVE)
+}
+
+/// Gives a label its text, unless there is none: then the old one stays, to go with.
+priv fn size_of(label: Obj, text: str) -> Size needs { Sys } {
+    if !text.is_empty() { Sys.set_string(label, string(text)) }
+    size(label)
+}
+
+/// A label moves only to another line. Within its line it follows its text at once.
+priv fn say_at(label: Obj, there: bool, at: Point, size: Size, resizing: u64) needs { Sys } {
+    if there {
+        let to = Rect { at, size }
+        if Sys.frame(label).at.y == at.y { place(label, to, resizing) } else { slide(label, to, MOVE, resizing) }
+    }
+    haze(label, there)
+}

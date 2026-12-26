@@ -1,0 +1,24 @@
+/// Listens without recording, so that a person can see that Vein hears them. Nothing is kept: of each block only its level
+/// stays, for a moment.
+namespace record
+
+/// How often the level is told, which is as often as one draws.
+priv const GLANCE_MS: i64 = 30
+
+priv fn listen_only(device: Device, desk: std.sync.Mutex<Desk>, wanted: || -> bool, tell: |f32|)
+    needs { std.sys.Clock, Realtime, Memory, Devices } fails { Error }
+{
+    let best = if device is .Mac { Option<u32>.None } else { microphones_of(desk).best_device() }
+    if device is .Microphone && best is .None { fail .NoMicrophone }
+    let c = Capture.open(best, wanted) catch { Unwanted {} => return, why => { if best is .Some(m) { desk.with { mut d => d.fails(m) } }; fail why } }
+    defer Capture.close(move c)
+    let levels = Levels { until: c.started }
+    let sound = Vec.filled(c.handover.places.room, 0.0f32)
+    while wanted() && c.holds() && (best is .None || microphones_of(desk).best_device() == best) {
+        let now = Devices.awake()
+        tell(levels.at(now))
+        std.sys.Clock.sleep(std.time.millis(GLANCE_MS))
+        while c.handover.take(mut sound) is .Some(block) { levels.add(Devices.nanos(block.at.host), sound[0..block.frames], c.rate) }
+        if best is .Some(m) && now > levels.until + NOTHING_NS { desk.with { mut d => d.fails(m) }; return }
+    }
+}

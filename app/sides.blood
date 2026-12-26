@@ -1,0 +1,254 @@
+/// What the engine hears of a recording, and where in it each word was said. Of both devices it hears one after the other, as if the
+/// other had not been there.
+namespace app
+
+/// `len` samples from `at` on in what is heard, which the recording has from `from` on.
+@derive(Copy) priv struct Stretch { priv at: u64, priv from: u64, priv len: u64 }
+
+/// The sound of one device, or all there is, which lies in what is heard up to `end`.
+struct Side { device: Option<record.Device>, stretches: Vec<Stretch>, end: u64 }
+
+/// Sound in which somebody may speak, with nothing between it: short remarks are understood much better together than each alone. `end` is
+/// that of the recording, and it is `silent` if nothing in it sounds at all.
+struct Audible { samples: Vec<f32> = [], parts: Vec<audio.Part> = [], sides: Vec<Side> = [], end: u64 = 0, silent: bool = true }
+
+fn Audible.add(mut a: Audible, device: Option<record.Device>, sound: [f32]) needs { audio.Sys } {
+    a.end = std.num.max(a.end, sound.len())
+    a.silent = a.silent && sound.all({ x => x == 0.0 })
+    a.join(device, sound, audio.occupied(sound), { p => p.start })
+}
+
+/// Joins `places` of `sound` to what is heard. `origin` says where in the recording one lies.
+priv fn Audible.join(mut a: Audible, device: Option<record.Device>, sound: [f32], places: [audio.Part], origin: |audio.Part| -> u64) needs { audio.Sys } {
+    let begin = a.samples.len()
+    let stretches: Vec<Stretch> = []
+    for p in places {
+        stretches.push(Stretch { at: a.samples.len(), from: origin(p), len: p.end - p.start })
+        a.samples.append_copy(sound[p.start..p.end].to_vec())
+    }
+    for p in audio.split(a.samples[begin..]) { a.parts.push(audio.Part { start: begin + p.start, end: begin + p.end }) }
+    a.sides.push(Side { device, stretches, end: a.samples.len() })
+}
+
+priv fn Side.has(s: Side, said: vein.Said) -> bool { said.part.start < s.end && !s.stretches.is_empty() && said.part.start >= s.stretches[0].at }
+
+/// Where in the recording a word lies. One at a joint of two stretches belongs to that which has more of it.
+priv fn Side.place(s: Side, w: vein.Word) -> vein.Word {
+    let i = s.stretch_at((w.start + w.end) / 2)
+    vein.Word { text: w.text.clone(), start: s.stretches[i].place(w.start), end: s.stretches[i].place(w.end) }
+}
+
+priv fn Side.stretch_at(s: Side, at: u64) -> u64 {
+    let (first, after) = (0u64, s.stretches.len())
+    while after - first > 1 {
+        let middle = (first + after) / 2
+        if s.stretches[middle].at <= at { first = middle } else { after = middle }
+    }
+    first
+}
+
+priv fn Stretch.place(s: Stretch, at: u64) -> u64 { s.from + std.num.min(at.saturating_sub(s.at), s.len) }
+
+/// The stretches in which no word was found, although others lay beside them. The model overlooks a quiet remark between louder sounds, and
+/// hears it alone.
+fn Audible.wordless(a: Audible, said: [vein.Said]) -> Vec<audio.Part> { a.stretches_where(said, { side, text => text.is_empty() && side.stretches.len() > 1 }) }
+
+/// The stretches of the microphone with letters that nobody writes in the languages of this Mac, whose person speaks into it. The model
+/// may have mistaken the language of a short remark.
+fn Audible.foreign(a: Audible, said: [vein.Said], languages: [str]) -> Vec<audio.Part> {
+    a.stretches_where(said, { side, text => side.device == .Some(.Microphone) && [c for c in text.chars() if is_foreign(c, languages)].len() > 0 })
+}
+
+/// Those whose words `ask` wants, and that are no longer than the model takes.
+priv fn Audible.stretches_where(a: Audible, said: [vein.Said], ask: |Side, str| -> bool) -> Vec<audio.Part> {
+    let all: Vec<audio.Part> = []
+    for side in a.sides {
+        let texts: Vec<str> = Vec.filled(side.stretches.len(), "")
+        for s in said { if side.has(s) { for w in s.words { texts[side.stretch_at((w.start + w.end) / 2)].push(w.text) } } }
+        for i in 0..texts.len() {
+            let s = side.stretches[i]
+            if s.len <= audio.LONGEST && ask(side, texts[i]) { all.push(audio.Part { start: s.at, end: s.at + s.len }) }
+        }
+    }
+    all
+}
+
+/// Whether this is a letter that none of `languages` has. Those of English stand in all of them.
+priv fn is_foreign(c: u32, languages: [str]) -> bool {
+    let its: Vec<str> = if c >= 0xc0 && c < 0x250 && c != 0xd7 && c != 0xf7 || c >= 0x1e00 && c < 0x1f00 { ["de", "es", "fr", "it", "nl", "pl", "pt", "vi"] }
+        else if c >= 0x370 && c < 0x400 || c >= 0x1f00 && c < 0x2000 { ["el"] }
+        else if c >= 0x620 && c < 0x64b { ["ar"] }
+        else if c >= 0x3041 && c < 0x3100 && c != 0x30fb { ["ja"] }
+        else if c >= 0x3400 && c < 0xa000 { ["ja", "zh"] }
+        else if c >= 0xac00 && c < 0xd7a4 { ["ko"] }
+        else { return false }
+    !languages.any({ l => its.contains(l) })
+}
+
+/// Hears each of `parts` with each of the prompts, and gives the text that the model finds likeliest. Nothing is no text, and one that was
+/// cut is what the model makes of a noise.
+fn likeliest(parts: [audio.Part], prompts: [Vec<u32>], hear: |[audio.Part], [u32]| -> Vec<vein.Said> fails E) -> Vec<vein.Said> fails E {
+    let best: Vec<Option<vein.Said>> = [.None for _ in parts]
+    for p in prompts {
+        let said = hear(parts, p)?
+        for i in 0..said.len() {
+            if said[i].words.is_empty() || said[i].cut || best[i] is .Some(b) && b.sure >= said[i].sure { continue }
+            best[i] = .Some(said[i].clone())
+        }
+    }
+    [s.clone() for b in best if b is .Some(s)]
+}
+
+/// `said`, with what is `better` in place of the words of the same stretches.
+fn Audible.replaced(a: Audible, said: [vein.Said], better: [vein.Said]) -> Vec<vein.Said> {
+    let all: Vec<vein.Said> = []
+    for s in said {
+        for side in a.sides {
+            if !side.has(s) { continue }
+            let words = [w.clone() for w in s.words if !better.any({ b => b.part.start == side.stretches[side.stretch_at((w.start + w.end) / 2)].at })]
+            all.push(vein.Said { words, ..s.clone() })
+        }
+    }
+    all.append_move(better.to_vec())
+    all
+}
+
+/// The sentences of every side, each with its times in the recording, and one side after the other.
+fn Audible.sentences(a: Audible, said: [vein.Said]) -> Vec<Sentence> {
+    let all: Vec<Sentence> = []
+    for side in a.sides {
+        let words: Vec<Placed> = []
+        for s in said {
+            if !side.has(s) { continue }
+            let until = side.stretches[side.stretch_at(s.part.end - 1)].place(s.part.end)
+            for i in 0..s.words.len() {
+                let w = side.place(s.words[i])
+                // The texts of two parts have no space between them.
+                if i == 0 && !words.is_empty() { w.text = "${space_after(words[words.len() - 1].word.text)}${w.text}" }
+                words.push(Placed { word: w, lost: if s.cut && i + 1 == s.words.len() { .Some(until) } else { .None } })
+            }
+        }
+        // What was heard again comes last.
+        words.sort_by({ (a: Placed, b: Placed) -> Ordering => a.word.start.cmp(b.word.start) })
+        all.append_move(sentences(side.device, words))
+    }
+    all
+}
+
+/// Whether the microphone hears the loudspeakers, so that what the Mac says would stand there twice. A few places tell it, because hearing
+/// everything twice before the two are heard as one would take three times as long.
+fn Audible.doubled(a: Audible, hear: |Audible| -> Vec<vein.Said> fails E) -> bool needs { audio.Sys } fails E {
+    let (places, quarters) = a.places()
+    if places.is_empty() { return false }
+    let few = Audible {}
+    for side in a.sides {
+        let inside: Vec<audio.Part> = []
+        for p in places {
+            for s in side.stretches {
+                let (from, until) = (std.num.max(s.from, p.start), std.num.min(s.from + s.len, p.end))
+                if from < until { inside.push(audio.Part { start: s.at + from - s.from, end: s.at + until - s.from }) }
+            }
+        }
+        few.join(side.device, a.samples, inside, { p => side.stretches[side.stretch_at(p.start)].place(p.start) })
+    }
+    let all = few.sentences(hear(few)?)
+    let echoed: u64 = 0
+    for p in places {
+        let (total, twice): (u64, u64) = (0, 0)
+        for s in all {
+            if s.start() < p.start || s.start() >= p.end { continue }
+            if s.device == .Some(.Mac) { total += s.letters().len() } else if s.echoes(all) { twice += s.letters().len() }
+        }
+        // Loudspeakers bring more than half of it, also while somebody talks. A leak that covers only a piece of the place brings less.
+        if 2 * twice > total { echoed += 1 }
+    }
+    // What leaks for a moment is left out sentence by sentence.
+    2 * echoed >= quarters
+}
+
+/// Of each quarter of the recording the half minute in which both sides have most sound, and in how many quarters the Mac has any: loudspeakers
+/// would be heard in each of those.
+priv fn Audible.places(a: Audible) -> (Vec<audio.Part>, u64) {
+    let count = a.end / PLACE + 1
+    // How much sound each side has in every half minute.
+    let sound: Vec<Vec<u64>> = []
+    for side in a.sides {
+        let there = Vec.filled(count, 0u64)
+        for s in side.stretches {
+            for i in s.from / PLACE..=(s.from + s.len) / PLACE { if i < count { there[i] += std.num.min(s.from + s.len, (i + 1) * PLACE) - std.num.max(s.from, i * PLACE) } }
+        }
+        sound.push(there)
+    }
+    let places: Vec<audio.Part> = []
+    let quarters: u64 = 0
+    for quarter in 0..4u64 {
+        let (best, most, of_mac): (u64, u64, u64) = (0, audio.RATE, 0)
+        for i in quarter * count / 4..(quarter + 1) * count / 4 {
+            of_mac = std.num.max(of_mac, sound[0][i])
+            let both = std.num.min(sound[0][i], sound[1][i])
+            if both > most { best = i; most = both }
+        }
+        if of_mac > audio.RATE { quarters += 1 }
+        if most > audio.RATE { places.push(audio.Part { start: best * PLACE, end: (best + 1) * PLACE }) }
+    }
+    (places, quarters)
+}
+priv const PLACE: u64 = 30 * audio.RATE
+
+/// A letter or digit, and about when it is said.
+@derive(Copy) priv struct Letter { priv c: std.text.Char, priv at: u64 }
+
+priv fn Sentence.letters(s: Sentence) -> Vec<Letter> {
+    let all: Vec<Letter> = []
+    for w in s.words { all.append_copy(letters(w)) }
+    all
+}
+
+priv fn letters(w: vein.Word) -> Vec<Letter> {
+    let these: Vec<std.text.Char> = [std.text.lower_char(c) for (_, c) in w.text.char_indices() if std.text.is_alphanumeric(c)]
+    [Letter { c: these[i], at: w.start + (w.end - w.start) * (2 * i + 1) / (2 * these.len()) } for i in 0..these.len()]
+}
+
+/// Whether a sentence of the microphone is one that the Mac says at the same moment. Two people do say one short word at once, so a short
+/// one never counts.
+fn Sentence.echoes(s: Sentence, all: [Sentence]) -> bool {
+    if s.device != .Some(.Microphone) { return false }
+    let mine = s.letters()
+    mine.len() >= LEAST_LETTERS && 10 * shared(mine, s.beside(all)) >= 7 * mine.len()
+}
+
+/// `s` without what is only an echo. What stands before or after the words of the Mac is somebody's own.
+fn Sentence.own(s: Sentence, all: [Sentence]) -> Option<Sentence> {
+    if !s.echoes(all) { return .Some(s.clone()) }
+    let theirs = s.beside(all)
+    let echo = [2 * shared(letters(w), theirs) > letters(w).len() for w in s.words]
+    let (first, last) = (echo.find_index({ e => e }) ?? 0, echo.len() - 1)
+    while last > first && !echo[last] { last -= 1 }
+    let words = [s.words[i].clone() for i in 0..s.words.len() if i < first || i > last]
+    if words.is_empty() { .None } else { .Some(Sentence { words, ..s.clone() }) }
+}
+
+/// What the Mac says about when `s` is said.
+priv fn Sentence.beside(s: Sentence, all: [Sentence]) -> Vec<Letter> {
+    let theirs: Vec<Letter> = []
+    for o in all { if o.device == .Some(.Mac) && o.start() <= s.end() + NEAR && o.end() + NEAR >= s.start() { theirs.append_copy(o.letters()) } }
+    theirs
+}
+
+/// How many letters both have in the same order and at the same moment.
+priv fn shared(mine: [Letter], theirs: [Letter]) -> u64 {
+    let row = Vec.filled(theirs.len() + 1, 0u64)
+    for m in mine {
+        let left: u64 = 0
+        for j in 0..theirs.len() {
+            let above = row[j + 1]
+            let same = m.c == theirs[j].c && m.at < theirs[j].at + NEAR && theirs[j].at < m.at + NEAR
+            row[j + 1] = std.num.max(if same { left + 1 } else { 0 }, std.num.max(above, row[j]))
+            left = above
+        }
+    }
+    row[theirs.len()]
+}
+priv const LEAST_LETTERS: u64 = 8
+/// An echo comes a little later, over Bluetooth by some tenths of a second, and the times of the words have their errors.
+priv const NEAR: u64 = 6 * audio.RATE / 10

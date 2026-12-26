@@ -1,0 +1,84 @@
+/// The command `vein`: turns its arguments into a request, asks the app, and prints the answer.
+namespace app
+
+/// `called` is the word that stood before the arguments.
+fn command(called: str, args: [str]) -> u8 needs { Machine, std.os.Libc } {
+    let vein = shell(called)
+    let (text, exit): (str, u8) = try {
+        let (text, exit) = answer(args)?.printed(vein)
+        // All that an agent needs to use Vein. It is there too where Vein cannot be reached.
+        if args.is_empty() { text = "$text\n\n${help(PAGE, vein)}" }
+        (text, exit)
+    } catch { Help { text } => (help(text, vein), 0) }
+    std.sys.Stdio.write_out("$text\n") ?? ()
+    exit
+}
+
+/// A help names every command as `vein`, which need not be on the PATH of whoever reads it.
+priv fn help(text: str, vein: str) -> str { "${if vein == "vein" { "" } else { "Here vein stands for $vein\n\n" }}${text.trim()}" }
+
+priv fn answer(args: [str]) -> Answer needs { Machine, std.os.Libc } fails { Help } {
+    try {
+        if misplaced()? { fail not_installed() }
+        if !args.is_empty() { exchange(understood(args)?)? }
+        else if runs()? { ask(.Status)? }
+        else { .Text { text: "Vein is not running. The next command starts it." } }
+    } catch {
+        std.sys.IoError { kind, path } => Problem.io(kind, path, "vein status").answer()
+        std.os.Errno { code } => Problem { code: "system", message: "macOS error $code.", next: "vein status" }.answer()
+        std.json.Bad { .. } | std.Malformed { .. } => other_version().answer()
+        Help { text } => fail Help { text }
+        problem => problem.answer()
+    }
+}
+
+/// Asks until every recording in the answer has ended, or for as long as the request says.
+priv fn exchange(request: Request) -> Answer
+    needs { Machine, std.os.Libc } fails { std.sys.IoError, std.os.Errno, std.json.Bad, std.Malformed, Problem }
+{
+    let seconds: u64 = match request { .Transcribe { wait, .. } | .Wait { wait, .. } => wait, .Cancel { .. } => 50, _ => 0 }
+    let before = build()
+    let start = std.time.Timer.start()
+    if request is .Quit && !runs()? { return .Text { text: "{\"state\":\"ended\"}" } }
+    let a = ask(request)?
+    let said = ""
+    let since = std.time.Timer.start()
+    while a is .Later { note, give_up } {
+        if note != said { std.sys.Stdio.eprintln(note); said = note.clone(); since = std.time.Timer.start() }
+        if give_up is .Some(problem) && since.elapsed_ms() > 60_000 { fail problem.clone() }
+        std.sys.Clock.sleep(std.time.seconds(1))
+        a = if request is .Update { check, .. } { ask_through_change(check, a, before)? } else { ask_again(request)? }
+    }
+    while a is .Recordings { items } && start.elapsed_ms() < seconds * 1000 {
+        let open = unfinished(items)
+        if open.is_empty() { break }
+        std.sys.Clock.sleep(std.time.millis(500))
+        if ask_again(.Wait { ids: open, wait: 0 })? is .Recordings { items: now } { a = .Recordings { items: updated(items, now) } }
+    }
+    a
+}
+
+/// Asks again how an update goes on, also while Vein gives way to the newer one. `last` was the answer before, and `before` the build of the old one.
+priv fn ask_through_change(only_check: bool, last: Answer, before: str) -> Answer
+    needs { Machine, std.os.Libc } fails { std.sys.IoError, std.os.Errno, std.json.Bad, std.Malformed, Problem }
+{
+    // The newer one need not look once more.
+    if build() != before { return versions(.None) }
+    let ended: Option<Problem> = .None
+    let now: Option<Answer> = try { .Some(ask_again(.Update { check: only_check, again: true })?) } catch {
+        Problem { code: "ended", message, next, tell_person } => { ended = .Some(Problem { code: "ended", message, next, tell_person }); .None }
+        _ => ?
+    }
+    if ended is .Some(_) { await_change() }
+    if build() != before { return versions(.None) }
+    // It gave way, and the old one is there again. It could go on like that for ever.
+    let restarted = match now { .Some(.Later { note, .. }) => !(last is .Later { note: said, .. } && said == note), .None => true, _ => false }
+    if restarted && last is .Later { give_up: .Some(failure), .. } && failure.code == NOT_UPDATED { fail failure.clone() }
+    now ?? fail ended ?? other_version()
+}
+
+/// `items` with those that are in `now` as they are there.
+priv fn updated(items: [Recording], now: [Recording]) -> Vec<Recording> {
+    [if now.find_index({ n => n.id == r.id }) is .Some(i) { now[i].clone() } else { r.clone() } for r in items]
+}
+

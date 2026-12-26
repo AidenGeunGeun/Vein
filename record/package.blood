@@ -1,0 +1,33 @@
+/// Records the Mac's sound, the microphone or both into a file.
+Package {
+    name: "record"
+    src: "."
+    ffi: Ffi {
+        symbols: [
+            "@indirect", "vein_devices_changed", "dispatch_semaphore_create", "dispatch_semaphore_signal", "dispatch_semaphore_wait", "vein_sound_arrived", "vein_answered",
+            "memcpy", "usleep", "bzero", "calloc", "free", "mmap", "mlock", "munmap", "dlopen", "dlsym", "statvfs", "clock_gettime_nsec_np",
+            "__atomic_load_8", "__atomic_store_8", "__atomic_fetch_add_8",
+            "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "alloc", "retain", "release", "autorelease",
+            "NSString", "initWithBytes:length:encoding:", "NSNumber", "numberWithBool:", "boolValue", "UTF8String", "NSArray", "arrayWithObjects:count:",
+            "NSDictionary", "dictionaryWithObjects:forKeys:",
+            "NSProcessInfo", "processInfo", "beginActivityWithOptions:reason:", "endActivity:",
+            "AVCaptureDevice", "authorizationStatusForMediaType:", "requestAccessForMediaType:completionHandler:",
+            "CATapDescription", "initStereoGlobalTapButExcludeProcesses:", "setPrivate:",
+            "AudioHardwareCreateProcessTap", "AudioHardwareDestroyProcessTap", "AudioHardwareCreateAggregateDevice",
+            "AudioHardwareDestroyAggregateDevice", "AudioObjectGetPropertyData", "AudioObjectSetPropertyData",
+            "AudioObjectAddPropertyListener", "IOServiceMatching", "IOServiceGetMatchingService", "IORegistryEntryCreateCFProperty", "IOObjectRelease",
+            "AudioDeviceCreateIOProcID", "AudioDeviceDestroyIOProcID", "AudioDeviceStart", "AudioDeviceStop",
+            "AudioConvertHostTimeToNanos",
+            "CFURLCreateFromFileSystemRepresentation", "CFRelease", "ExtAudioFileOpenURL",
+            "ExtAudioFileGetProperty", "ExtAudioFileSetProperty", "ExtAudioFileRead", "ExtAudioFileDispose",
+            "vDSP_vadd",
+            "AVAssetWriter", "initWithURL:fileType:error:", "addInput:", "startWriting", "startSessionAtSourceTime:", "endSessionAtSourceTime:",
+            "finishWriting", "cancelWriting", "status", "error", "code", "AVAssetWriterInput", "initWithMediaType:outputSettings:sourceFormatHint:",
+            "setMarksOutputTrackAsEnabled:", "setMetadata:", "isReadyForMoreMediaData", "appendSampleBuffer:", "markAsFinished",
+            "AVMutableMetadataItem", "metadataItem", "setIdentifier:", "setDataType:", "setValue:", "numberWithUnsignedLongLong:", "usleep",
+            "CMAudioFormatDescriptionCreate", "CMBlockBufferCreateWithMemoryBlock", "CMBlockBufferReplaceDataBytes",
+            "CMAudioSampleBufferCreateReadyWithPacketDescriptions",
+        ]
+        macos: Link { frameworks: ["Foundation", "CoreAudio", "AudioToolbox", "AVFoundation", "CoreMedia", "Accelerate", "IOKit"] }
+    }
+}

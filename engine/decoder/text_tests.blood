@@ -1,0 +1,51 @@
+namespace decoder
+
+priv fn plain(text: str) -> Timed { Timed { text: text.clone(), marks: [] } }
+
+test "a sentence that goes on after a cut stays one, with every word once" {
+    let met: [(str, str, str)] = [
+        ("The night train is the best way, better than a plane.", "Better than a plane ride, and cheaper", "The night train is the best way, better than a plane ride, and cheaper")
+        ("이 상자를 혼자 옮길 수가.", "혼차 옮길 수가 없습니다. 그래서", "이 상자를 혼자 옮길 수가 없습니다. 그래서")
+        ("今日は天気がいいので。", "がいいので、散歩に行きます。", "今日は天気がいいので、散歩に行きます。")
+        ("We have opened 1,200 libraries.", "Libraries. This year", "We have opened 1,200 libraries. This year")
+        // The model often ends with half a word, and starts with the rest of one.
+        ("You will need an umbre", "need an umbrella for this", "You will need an umbrella for this")
+        ("You will need an umb", "ill need an umbrella", "You will need an umbrella")
+    ]
+    for (before, after, whole) in met {
+        let (first, second) = meet(plain(before), plain(after))
+        assert join([first.text, second.text], "auto") == whole
+    }
+}
+
+test "texts that do not agree, and what somebody says twice, keep all their words" {
+    for (before, after) in [("it opens on the twenty first", "21 2031 in Oslo"), ("How big was it?", "It was huge."), ("네.", "그러면 시작할게요."), ("", "네."), ("네.", "")] {
+        let (first, second) = meet(plain(before), plain(after))
+        assert first.text == before && second.text == after
+    }
+    // More letters than two seconds hold: he said it again.
+    let twice = "We will come back to this result at the end of the lecture, and then prove it."
+    let (first, second) = meet(plain("$twice $twice Now"), plain("then prove it. Now $twice"))
+    assert "${first.text} ${second.text}" == "$twice $twice Now $twice"
+}
+
+test "a text is its words, each with the space before it and the punctuation after it" {
+    let texts: [(str, [str])] = [
+        ("\"Well, 1,200 of them,\" he said.", ["\"Well,", " 1,200", " of", " them,\"", " he", " said."])
+        ("오늘은 (아마) SVM을 - 배웁니다.", ["오늘은", " (아마)", " SVM을 -", " 배웁니다."])
+        ("今日はGPUの話。次", ["今", "日", "は", "GPU", "の", "話。", "次"])
+        ("...", ["..."])
+        ("", [])
+    ]
+    for (text, right) in texts { assert words(text) == right }
+}
+
+test "where two texts meet, each letter keeps the time of the text that it comes from" {
+    let before = Timed { text: "You will need an umb", marks: [Mark { at: 0, start: 10, end: 20 }, Mark { at: 9, start: 40, end: 50 }, Mark { at: 14, start: 50, end: 52 }, Mark { at: 17, start: 60, end: 70 }] }
+    let after = Timed { text: "ill need an umbrella", marks: [Mark { at: 4, start: 41, end: 51 }, Mark { at: 9, start: 51, end: 52 }, Mark { at: 10, start: 53, end: 54 }, Mark { at: 12, start: 61, end: 90 }] }
+    let (first, second) = meet(before, after)
+    assert first.text == "You will" && second.text == "need an umbrella"
+    assert first.marks == [Mark { at: 0, start: 10, end: 20 }]
+    // They turn in the middle of "an".
+    assert [m.start for m in second.marks] == [40, 50, 53, 61] && [m.at for m in second.marks] == [0, 5, 6, 8]
+}

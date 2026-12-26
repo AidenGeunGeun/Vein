@@ -1,0 +1,405 @@
+/// Vein's one window: the list on the left, the reading view on the right, and the record button below the list. Behind the list one sees
+/// the blur of what lies behind the window, and the page one reads on is solid.
+namespace window
+
+/// `side` holds the list, and `page` the reading view, whose `sole` is there while the list is closed or the page has a sound. `by_key`:
+/// the person used the keyboard last, not the mouse. `rows` are all recordings, also those that a search leaves out. `wanted` is what a command shows the person, until it is there.
+/// The page is `passing` while a search only shows it, and nobody remembers its place.
+pub struct Window {
+    priv frame: Obj, priv side: Obj, priv page: Obj, priv sole: Obj
+    priv list: List, priv reader: Reader, priv buttons: Buttons, priv foot: Foot, priv vein: Vein, priv wait: Wait, priv deck: Deck
+    priv player: Player, priv find: Find, priv rows: Vec<Row> = [], priv wanted: Option<(str, Option<u64>)> = .None, priv memory: Memory, priv passing: bool = false, priv languages: Vec<str>, priv panel: Option<Panel> = .None, priv settings: Settings = Settings {},
+    priv welcome: Option<Welcome> = .None, priv stage: Option<Stage> = .None, priv by_key: bool = false
+}
+
+priv const REGULAR: i64 = 0
+/// Title bar, close, minimize, resize, and the content up to the top edge.
+priv const STYLE: u64 = 15 + 32768
+priv const BUFFERED: u64 = 2
+priv const HIDDEN: i64 = 1
+/// The style whose buttons stand 26 points below the edge.
+priv const UNIFIED: i64 = 3
+priv const SIDEBAR_BLUR: i64 = 7
+
+/// Starts AppKit and makes the window, without showing it. A recording can be transcribed again in one of `languages`. Other apps write
+/// into the folder `inbox` what they promise.
+pub fn Window.open(languages: [str], inbox: str) -> Window needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    // With a mouse macOS shows scrollers all the time, unless the person has said when.
+    Sys.unless_set(Sys.defaults(Sys.defaults_class()), pairs([(string("AppleShowScrollBars"), string("WhenScrolling"))]))
+    let delegate = delegate()
+    let _ = Sys.set_policy(app(), REGULAR)
+    Sys.set_delegate(app(), delegate)
+    start_updates()
+    Sys.set_menu(app(), menu_bar(languages))
+
+    let frame = Sys.init_window(Sys.alloc(Sys.window_class()), Rect { at: Point {}, size: ROOM }, STYLE, BUFFERED, true)
+    Sys.set_released_when_closed(frame, false)
+    Sys.set_delegate(frame, delegate)
+    Sys.set_least_size(frame, LEAST_ROOM)
+    Sys.set_title(frame, string("Vein"))
+    Sys.set_title_hidden(frame, HIDDEN)
+    Sys.set_clear_title_bar(frame, true)
+    Sys.set_toolbar(frame, Sys.autorelease(Sys.init_named(Sys.alloc(Sys.toolbar_class()), string("Vein"))))
+    Sys.set_toolbar_style(frame, UNIFIED)
+    accept_files(frame)
+
+    let content = whole()
+    Sys.set_content(frame, content)
+    let all = Sys.frame(content).size
+    let whole = Rect { at: Point {}, size: all }
+    let list = List.open(delegate, languages)
+    let reader = Reader.open(delegate)
+    let side = plate(CLEAR, Rect { at: Point {}, size: Size { w: SIDEBAR, h: all.h } }, HEIGHT)
+    let page = plate(PAPER, whole, WIDTH + HEIGHT)
+    let sole = plate(PAPER, Rect { at: Point {}, size: Size { w: all.w, h: FOOT } }, WIDTH)
+    place(list.scroll, Rect { at: Point { y: FOOT + EDGE }, size: Size { w: SIDEBAR - HAIRLINE, h: all.h - FOOT - EDGE - TOP } }, HEIGHT)
+    place(reader.scroll, whole, WIDTH + HEIGHT)
+    Sys.add(side, list.scroll)
+    let wait = Wait.open(all, delegate)
+    for view in [reader.scroll, soft(Rect { at: Point { y: all.h - TOP }, size: Size { w: all.w, h: TOP } }, false), sole, wait.room, wait.bottom] { Sys.add(page, view) }
+    Sys.add(sole, soft(Rect { at: Point { y: FOOT }, size: Size { w: all.w, h: SOFT } }, true))
+    let blur = Sys.autorelease(Sys.new(Sys.blur_class()))
+    Sys.set_material(blur, SIDEBAR_BLUR)
+    place(blur, whole, WIDTH + HEIGHT)
+    let vein = Vein.open()
+    for view in [blur, plate(HAZE, whole, WIDTH + HEIGHT), side, page, vein.room] { Sys.add(content, view) }
+    for view in [side, page, sole] { unseen(view) }
+    let deck = Deck.open(content, delegate)
+    let buttons = Buttons.open(content, delegate)
+    let find = Find.open(content, delegate)
+    let player = Player.open()
+    give(delegate, Parts {
+        table: list.table
+        text: reader.text
+        record_button: buttons.record.view
+        speed_button: buttons.speed.view
+        microphones: buttons.microphones
+        update_button: buttons.update.button.view
+        selection: list.pill
+        voice: player.voice
+        search: find.field
+        inbox: string(inbox)
+    })
+
+    // As when the lid closes, and with it the Mac's own microphone.
+    Sys.observe(Sys.notifications(Sys.center_class()), delegate, Sys.selector(CHANGES), string("NSApplicationDidChangeScreenParametersNotification"), .None)
+
+    Sys.center(frame)
+    let _ = Sys.remember_frame(frame, string("Vein"))
+    Sys.finish_launching(app())
+    // What the window begins with is simply there.
+    keep_still(true)
+    let w = Window { frame, side, page, sole, list, reader, buttons, foot: Foot { microphones: record.Microphones { all: [] } }, vein, wait, deck, player, find, memory: Memory.open(), languages: [l.clone() for l in languages] }
+    w.dress()
+    w
+}
+
+pub fn Window.show(w: Window) needs { Sys } { Sys.show(w.frame, .None) }
+
+/// Puts the window above all others. What the person types goes on to the app that they are using.
+pub fn Window.raise(w: Window) needs { Sys } { Sys.raise(w.frame) }
+
+/// Shows the recordings from top to bottom.
+pub fn Window.list(mut w: Window, rows: [Row]) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let first = w.rows.is_empty() && !rows.is_empty()
+    w.rows = [r.clone() for r in rows]
+    if rows.is_empty() { w.leave() }
+    w.sift(w.selected() ?? "")
+    w.arrange()
+    if first { let _ = Sys.focus(w.frame, w.list.table) }
+}
+
+/// Lets the list show what was found, or everything. The recording `read` stays selected.
+fn Window.sift(mut w: Window, read: str) needs { Sys } {
+    List.show(mut w.list, w.rows, w.find.found, read)
+    w.mark()
+}
+
+/// Puts everything in its place.
+fn Window.arrange(mut w: Window) needs { Sys } {
+    if w.welcome is .Some(_) { return }
+    if w.stage is .Some(_) { return w.buttons.arrange(w.foot, .Stage, false, 0.0) }
+    let recording = w.foot.clock is .Some(_)
+    let form: Form = if w.rows.is_empty() && !recording { .Empty } else if closed() { .Closed } else { .Open }
+    let all = Sys.frame(Sys.content(w.frame)).size
+    // Its frame stays in the window, because AppKit lets go of rows that cannot be seen.
+    if Sys.is_hidden(w.side) && Sys.alpha(w.side) > 0.0 { Sys.set_number(layer(w.side), number(-SIDEBAR), string(ASIDE)) }
+    if form is .Open { Sys.set_hidden(w.side, false) }
+    haze(w.side, form != .Empty)
+    turn(layer(w.side), ASIDE, if form is .Closed { -SIDEBAR } else { 0.0 }, MOVE)
+    if form is .Closed { later(w.side, MOVE) }
+
+    let left = if form is .Open { SIDEBAR } else { 0.0 }
+    let (was, text_was, wait_was) = (Sys.frame(w.reader.scroll), column(w.reader.text).1, Sys.frame(w.wait.runs.track).at.x)
+    stand(w.page, if form is .Empty { .None } else { .Some(Rect { at: Point { x: left }, size: Size { w: all.w - left, h: all.h } }) }, WIDTH + HEIGHT)
+    let sounds = w.sounds()
+    let below = if form is .Closed || sounds { FOOT } else { 0.0 }
+    let now = Rect { at: Point { y: below }, size: Size { w: all.w - left, h: all.h - below } }
+    place(w.reader.scroll, now, WIDTH + HEIGHT)
+    // The text keeps to the middle of its page, and what cuts it off goes along with the page.
+    run_out(layer(w.reader.text), "position.x", text_was - column(w.reader.text).1, MOVE)
+    for view in [w.wait.room, w.wait.bottom] { run_out(layer(view), "position.x", wait_was - Sys.frame(w.wait.runs.track).at.x, MOVE) }
+    run_out(layer(w.reader.scroll), "position.y", was.at.y - now.at.y, MOVE)
+    for cut in [layer(w.reader.scroll), layer(Sys.superview(w.reader.text) ?? w.reader.scroll)] {
+        run_out(cut, "bounds.size.width", was.size.w - now.size.w, MOVE)
+        run_out(cut, "bounds.size.height", was.size.h - now.size.h, MOVE)
+    }
+    haze(w.sole, below > 0.0, 0.0, 0.0)
+    w.deck.arrange(w.player, form, sounds)
+    w.deck.offer(!w.reader.shown.text().is_empty())
+    w.reader.allow(w.reader.shown.sound is .Some(_) && !recording)
+
+    w.wait.tell(if w.reader.shown.pending is .Some(_) { w.foot.coming.clone() } else { .None })
+    let red = if recording { 1.0 } else { 0.0 }
+    match form {
+        .Empty | .Stage => w.vein.lie(.None, 0.0, MIDDLE)
+        .Open => w.vein.lie(.Some(Rect { at: Point { y: FOOT }, size: Size { w: SIDEBAR, h: 0.0 } }), red, 0)
+        .Closed => w.vein.lie(.Some(Rect { at: Point { y: FOOT }, size: Size { w: all.w, h: 0.0 } }), red, WIDTH)
+    }
+    w.find.arrange(all, form is .Open && !w.rows.is_empty())
+    w.buttons.arrange(w.foot, form, w.find.open, if form is .Closed && sounds { w.deck.end() } else { INSET + ICON + EDGE } - PADDING)
+}
+
+/// Closes the list, or opens it again, and remembers it.
+fn Window.toggle(mut w: Window) needs { Sys } {
+    w.leave()
+    Sys.set_on(Sys.defaults(Sys.defaults_class()), !closed(), string(CLOSED))
+    if closed() && Sys.focused(w.frame).raw == w.list.table.raw { let _ = Sys.focus(w.frame, w.reader.text) }
+    w.arrange()
+}
+priv const CLOSED: str = "ListClosed"
+fn closed() -> bool needs { Sys } { Sys.is_set(Sys.defaults(Sys.defaults_class()), string(CLOSED)) }
+
+/// Makes everything light where it is dark, and dark where it is light. Vein stays so, unless the Mac looks like that anyway: then it follows
+/// the Mac again.
+fn Window.turn_round(w: Window) needs { Sys } {
+    let light = !is_light(app())
+    Sys.set_appearance(app(), .None)
+    let follows = is_light(app()) == light
+    if !follows { Sys.set_appearance(app(), .Some(appearance(light))) }
+    Appearance.choose(if follows { .System } else if light { .Light } else { .Dark })
+    if !Sys.is_still(Sys.transaction_class()) { dissolve(Sys.content(w.frame)) }
+}
+
+pub fn Window.tell(mut w: Window, foot: Foot) needs { Sys } {
+    if w.foot == foot { return }
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    // The line belongs to the sound only while Vein records.
+    if foot.clock is .Some(_) { w.player.pause() } else if w.foot.clock is .Some(_) { w.vein.hear(0.0, 0.0) }
+    w.foot = foot.clone()
+    w.arrange()
+    w.say_speed()
+    Sys.set_badge(Sys.dock_tile(app()), if foot.clock is .Some(_) { .Some(string("●")) } else { .None })
+}
+
+/// So loud are the Mac, `above` the line, and the microphone, `below` it, from 0 to 1.
+pub fn Window.hear(w: Window, above: f32, below: f32) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    w.vein.hear(above.to_f64(), below.to_f64())
+}
+
+/// Whether the window is there at all, be it behind others.
+pub fn Window.visible(w: Window) -> bool needs { Sys } { Sys.is_visible(w.frame) }
+
+/// Whether any part of the window can be seen.
+pub fn Window.seen(w: Window) -> bool needs { Sys } { Sys.seen(w.frame) & VISIBLE != 0 }
+priv const VISIBLE: u64 = 2
+
+fn Window.mark(w: Window) needs { Sys } { w.list.mark(w.by_key && Sys.focused(w.frame).raw == w.list.table.raw) }
+
+/// The ID of the recording that is selected. Where a search leaves that out, it is the one that one still reads, or has come from.
+pub fn Window.selected(w: Window) -> Option<str> needs { Sys } {
+    if w.list.selected() is .Some(i) { return .Some(w.list.lines[i].row.id.clone()) }
+    if w.find.found is .None { return .None }
+    let left = if w.find.from is .Some(id) { id.clone() } else { w.reader.shown.id.clone() }
+    if left.is_empty() { .None } else { .Some(left) }
+}
+
+/// What the person looks for in all recordings, again as it stands: one that has just come may have that.
+pub fn Window.sought(mut w: Window) -> Option<Phrase> {
+    if w.find.phrase is .Some(p) { w.find.phrase = .Some(Phrase { wide: false, ..p.clone() }) }
+    w.find.phrase.clone()
+}
+
+/// Selects a recording that has just come, unless the person is looking for something else.
+pub fn Window.select(w: Window, id: str) needs { Sys } {
+    if w.find.from is .None && w.list.find(id) is .Some(row) {
+        w.list.select(row)
+        w.mark()
+    }
+}
+
+/// Fills the line under a recording to this share of the work, and on its page the time says how far that is.
+pub fn Window.fill(w: Window, id: str, share: f64, reached: str) needs { Sys } {
+    if w.list.find(id) is .Some(row) { w.list.fill(row, share) }
+    if w.reader.shown.id == id && w.reader.shown.pending is .Some(Pending { button: .Runs { .. }, .. }) { w.wait.run(share, reached) }
+}
+
+/// Says anew when a transcript that was asked for will begin.
+pub fn Window.reword(w: Window, id: str, quiet: str) needs { Sys } {
+    if w.reader.shown.id == id && w.reader.shown.pending is .Some(Pending { button: .Asked, .. }) { reword(w.wait.quiet, quiet, false) }
+}
+
+/// Lets the person type another title for a recording.
+pub fn Window.rename(mut w: Window, id: str) needs { Sys } {
+    if closed() { w.toggle() }
+    if w.list.find(id) is .Some(row) { w.list.rename(row) }
+}
+
+pub fn Window.read(mut w: Window, to: Page) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    // They have turned away from the line that says how fast this Mac is, and it never comes again.
+    let page = if !w.reader.shown.took.is_empty() && to.id != w.reader.shown.id && w.seen() { met_speed(); Page { took: "", ..to.clone() } } else { to.clone() }
+    let sounded = w.sounds()
+    let had_text = !w.reader.shown.text().is_empty()
+    let waited = w.reader.shown.pending.clone()
+    w.wait.show(waited, page.pending)
+    let other = page.id != w.reader.shown.id
+    let looks = w.find.from is .Some(_)
+    if other && !looks && !w.passing { w.remember_page() }
+    if other { w.passing = looks }
+    let spots = if w.find.phrase is .Some(phrase) { page.spots(phrase) } else { [] }
+    // Whoever only looks goes on hearing what plays.
+    if !looks || !w.player.plays { w.take_sound(page.id, page.sound) }
+    if other && !looks && !spots.is_empty() { w.stand(page.paragraphs[spots[0].paragraph]) }
+    let at: Option<u64> = .None
+    // A place that was asked for waits for its text and sound, unless the person goes elsewhere.
+    if other && w.wanted is .Some((id, _)) && id == w.reader.shown.id { w.wanted = .None }
+    if page.pending is .None && w.wanted is .Some((id, time)) && id == page.id { at = time; w.wanted = .None }
+    if at is .Some(seconds) { w.player.pause(); w.player.go(seconds.to_f64()) }
+    w.deck.tell(w.player, MOVE)
+    Reader.show(mut w.reader, if page.pending is .Some(_) { Page { id: page.id.clone(), pending: page.pending.clone() } } else { page }, spots, w.heard(page.id), if at is .Some(_) { .None } else { w.memory.of(page.id).reads })
+    if w.sounds() != sounded || page.text().is_empty() == had_text || page.pending is .Some(_) != (waited is .Some(_)) { w.arrange() }
+    w.reader.allow(page.sound is .Some(_) && w.foot.clock is .None)
+    if at is .Some(seconds) { w.reader.hear(.Some(seconds.to_f64()), true) }
+}
+
+/// Whether there is a sound that can be heard. While Vein records it cannot, so that nothing of it gets into the recording.
+fn Window.sounds(w: Window) -> bool { w.player.sound is .Some(_) && w.foot.clock is .None }
+
+/// Lets the page and its foot keep up with the sound. Returns after how many seconds they have to again, which is as long as the line
+/// takes for half a point.
+fn Window.keep_up(mut w: Window) -> f64 needs { Sys } {
+    let goes_on = w.player.follow()
+    let .Some(sound) = w.player.sound else { return HUGE }
+    w.deck.tell(w.player, AT_ONCE)
+    w.reader.hear(w.heard(w.reader.shown.id), false)
+    if goes_on { std.num.clamp(sound.seconds.to_f64() / (2.0 * w.player.pace() * Sys.frame(w.deck.line.room).size.w), 0.03, 0.25) } else { HUGE }
+}
+
+/// How far the person has heard a recording that can be heard now, where they have begun to.
+priv fn Window.heard(w: Window, id: str) -> Option<f64> { if w.sounds() && w.player.id == id && (w.player.plays || w.player.at > 0.0) { .Some(w.player.at) } else { .None } }
+
+/// Shows at once what the person has done with the sound. With `there` they have asked for this place, which can be the beginning.
+fn Window.answer(mut w: Window, there: bool) needs { Sys } {
+    w.deck.tell(w.player, MOVE)
+    let id = w.reader.shown.id.clone()
+    w.reader.hear(if there && w.sounds() && w.player.id == id { .Some(w.player.at) } else { w.heard(id) }, there)
+}
+
+/// Not while Vein records, also when the finger was on the button before.
+fn Window.play(mut w: Window) needs { Sys, std.sys.Fs } {
+    if w.player.plays { w.player.pause() } else if w.sounds() { w.player.play() }
+    w.answer(false)
+}
+
+fn Window.go(mut w: Window, to: f64) needs { Sys } {
+    w.deck.held = .None
+    w.player.go(to)
+    w.answer(true)
+}
+
+/// Plays from the paragraph on.
+fn Window.listen(mut w: Window, paragraph: u64) needs { Sys, std.sys.Fs } {
+    w.stay()
+    if w.sounds() && paragraph < w.reader.shown.paragraphs.len() && w.reader.shown.paragraphs[paragraph].at is .Some(at) {
+        w.player.go(at.to_f64())
+        w.player.play()
+        w.answer(false)
+    }
+}
+
+/// Plays from what is selected on.
+fn Window.play_here(mut w: Window) needs { Sys, std.sys.Fs } {
+    let from = w.reader.chosen()
+    w.stay()
+    if w.sounds() && from is .Some(at) {
+        w.player.go(at)
+        w.player.play()
+        w.answer(false)
+    }
+}
+
+/// The finger is on this place of the line. The sound goes there when the finger lets go.
+fn Window.hold(mut w: Window, at: f64) needs { Sys } {
+    let feel = if w.deck.held is .None { MOVE } else { AT_ONCE }
+    w.deck.held = .Some(at)
+    w.deck.tell(w.player, feel)
+}
+
+fn Window.faster(mut w: Window) needs { Sys } {
+    w.player.faster()
+    w.answer(false)
+}
+
+/// The keys that belong to no button and to nothing that is being typed: escape ends a search, and for the sound there are space, and left
+/// and right for ten seconds. In another window of Vein's they mean something else.
+fn Window.steer(mut w: Window, key: Obj) -> bool needs { Sys, std.sys.Fs } {
+    if Sys.window_of(key) is .Some(other) && other.raw != w.frame.raw { return false }
+    let on = Sys.focused(w.frame).raw
+    if on != w.list.table.raw && on != w.reader.text.raw && on != w.frame.raw || Sys.modifiers(key) & WITH_KEYS != 0 { return false }
+    if Sys.key(key) == ESCAPE && w.find.open { w.leave(); return true }
+    if !w.sounds() || !is_seen(w.reader.text) { return false }
+    match Sys.key(key) {
+        SPACE => w.play()
+        LEFT_KEY => w.go(w.player.at - LEAP)
+        RIGHT_KEY => w.go(w.player.at + LEAP)
+        _ => return false
+    }
+    true
+}
+priv const ESCAPE: u16 = 53
+priv const SPACE: u16 = 49
+priv const LEFT_KEY: u16 = 123
+priv const RIGHT_KEY: u16 = 124
+/// Shift, Control, Option and Command.
+priv const WITH_KEYS: u64 = 0x1e_0000
+priv const LEAP: f64 = 10.0
+
+/// Copies the text of a recording, if there is any, and the times too if they are wanted. Where one is reading it, the button shows that.
+pub fn Window.copy_text(w: Window, page: Page, times: bool) needs { Sys } {
+    let text = if times { page.timed() } else { page.text() }
+    if text.is_empty() { return }
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    copy(text)
+    if page.id == w.reader.shown.id { w.deck.copied() }
+}
+
+/// Copies the paragraphs that are selected, or what is selected of them, or else all.
+fn Window.copy_selected(w: Window, times: bool) needs { Sys } {
+    let parts = w.reader.selected()
+    // Only a space is chosen.
+    if parts.is_empty() && Sys.selection(w.reader.text).len > 0 { return }
+    w.copy_text(Page { paragraphs: if parts.is_empty() { w.reader.shown.paragraphs.clone() } else { parts }, ..w.reader.shown.clone() }, times)
+}
+
+/// Goes back to the paragraph that one hears.
+fn Window.come_back(mut w: Window) needs { Sys } {
+    // That is where the person was before they looked for something.
+    if w.player.id != w.reader.shown.id { w.leave() }
+    w.answer(true)
+}
+
+fn copy(text: str) needs { Sys } {
+    let board = Sys.pasteboard(Sys.pasteboard_class())
+    let _ = Sys.clear_pasteboard(board)
+    let _ = Sys.put_text(board, string(text), string("public.utf8-plain-text"))
+}

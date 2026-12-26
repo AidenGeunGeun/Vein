@@ -1,0 +1,365 @@
+/// What macOS calls: a click, a drop, a key, a change of the list. The callbacks post events; [[Window.next]] acts on them.
+namespace window
+
+priv const CHOOSE: std.ffi.CStr = c"veinChoose:"
+priv const ROOM_CHANGED: std.ffi.CStr = c"veinRoomChanged:"
+
+/// The objects that the callbacks work on. macOS hands them only the delegate, so the delegate keeps these.
+priv struct Parts {
+    table: Obj
+    text: Obj
+    /// Its tag is the command that a click means: record or stop.
+    record_button: Obj
+    /// It can be clicked while there is a speed to show.
+    speed_button: Obj
+    /// The menu of the microphones.
+    microphones: Obj
+    /// It is there while a newer Vein waits and this one can go.
+    update_button: Obj
+    /// What lies behind the selected row.
+    selection: Obj
+    voice: Obj
+    /// The field for what to look for in all recordings.
+    search: Obj
+    /// The path of the folder in which dropped files come in.
+    inbox: Obj
+}
+
+priv fn give(delegate: Obj, p: Parts) needs { Sys } {
+    keep(delegate, [p.table, p.text, p.record_button, p.selection, p.voice, p.search, p.inbox, p.speed_button, p.microphones, p.update_button])
+}
+
+priv fn parts(delegate: Obj) -> Parts needs { Sys } {
+    let all = kept(delegate)
+    Parts { table: all[0], text: all[1], record_button: all[2], selection: all[3], voice: all[4], search: all[5], inbox: all[6], speed_button: all[7], microphones: all[8], update_button: all[9] }
+}
+
+/// The object that AppKit calls: for the application, the window, the list and the menus.
+priv fn delegate() -> Obj needs { Sys } {
+    Sys.new(class_of(c"VeinDelegate", Sys.object_class(), [
+        (c"applicationShouldTerminate:", Sys.may_quit_code().raw(), c"Q@:@")
+        (c"applicationShouldHandleReopen:hasVisibleWindows:", Sys.reopened_code().raw(), c"B@:@B")
+        (c"windowDidBecomeKey:", Sys.selected_code().raw(), c"v@:@")
+        (c"windowWillClose:", Sys.closes_code().raw(), c"v@:@")
+        (c"window:willUseFullScreenPresentationOptions:", Sys.full_screen_code().raw(), c"Q@:@Q")
+        (c"draggingEntered:", Sys.drag_entered_code().raw(), c"Q@:@")
+        (c"draggingExited:", Sys.drag_left_code().raw(), c"v@:@")
+        (c"performDragOperation:", Sys.dropped_code().raw(), c"B@:@")
+        (c"numberOfRowsInTableView:", Sys.rows_code().raw(), c"q@:@")
+        (c"tableView:viewForTableColumn:row:", Sys.row_code().raw(), c"@@:@@q")
+        (c"tableView:heightOfRow:", Sys.height_code().raw(), c"d@:@q")
+        (c"tableViewSelectionIsChanging:", Sys.selecting_code().raw(), c"v@:@")
+        (c"tableViewSelectionDidChange:", Sys.selected_code().raw(), c"v@:@")
+        (c"controlTextDidEndEditing:", Sys.renamed_code().raw(), c"v@:@")
+        (c"controlTextDidChange:", Sys.typed_code().raw(), c"v@:@")
+        (TYPE, Sys.typed_code().raw(), c"v@:@")
+        (c"control:textView:doCommandBySelector:", Sys.typing_code().raw(), c"B@:@@:")
+        (c"textView:menu:forEvent:atIndex:", Sys.text_menu_code().raw(), c"@@:@@@Q")
+        (c"menuNeedsUpdate:", Sys.opens_code().raw(), c"v@:@")
+        (c"validateMenuItem:", Sys.can_code().raw(), c"B@:@")
+        (c"performTextFinderAction:", Sys.find_words_code().raw(), c"v@:@")
+        (CHOOSE, Sys.chosen_code().raw(), c"v@:@")
+        (CLICK_ROW, Sys.clicked_code().raw(), c"v@:@")
+        (RENAME_ROW, Sys.clicked_twice_code().raw(), c"v@:@")
+        (FIND_ON, Sys.find_on_code().raw(), c"v@:@")
+        (COPY_WORDS, Sys.copy_words_code().raw(), c"v@:@")
+        (COPIED, Sys.copied_code().raw(), c"v@:@")
+        (LISTEN, Sys.listen_code().raw(), c"v@:@")
+        (SEEK, Sys.seek_code().raw(), c"v@:@")
+        (DISPLAYED, Sys.displayed_code().raw(), c"v@:@")
+        (PUT_BACK, Sys.put_back_code().raw(), c"v@:@")
+        (DELETE_AGAIN, Sys.delete_again_code().raw(), c"v@:@")
+        (RETITLE, Sys.retitle_code().raw(), c"v@:@")
+        (HUSH, Sys.hush_code().raw(), c"v@:@")
+        (REFILL, Sys.refill_code().raw(), c"v@:@")
+        (CHANGES, Sys.changed_code().raw(), c"v@:@")
+        (PICK, Sys.pick_code().raw(), c"v@:@")
+        (ROOM_CHANGED, Sys.room_changed_code().raw(), c"v@:@")
+        (SETTLED, Sys.settled_code().raw(), c"v@:@")
+    ]))
+}
+
+@c_fn("vein_reopened")
+fn reopened(_this: Obj, _method: Selector, _app: Obj, _visible: bool) -> bool {
+    provide { Sys } { post(REOPENED) }
+    false
+}
+
+/// The Dock, other apps and the end of a session ask this way. Vein then ends as it does by its own menu, never here. Nothing that the
+/// person does to Vein as a whole ends a recording. The window shows that one runs.
+@c_fn("vein_may_quit")
+fn may_quit(this: Obj, _method: Selector, app: Obj) -> u64 {
+    provide { Sys } {
+        // [[hush]] holds for as long as Vein records. The button is behind the times while the person chooses files.
+        if Sys.is_muted(parts(this).voice) { post(REOPENED); return CANCEL }
+        // Without this macOS would tell them that Vein refuses, and the session would go on. Now they hear nothing until Vein is gone.
+        let _ = Sys.leave_open(Sys.requests(Sys.requests_class()))
+        // While the person chooses files or reads what Sparkle has found, the loop hears of nothing.
+        if Sys.panel(app) is .Some(panel) { if Sys.is_a(panel, Sys.open_panel_class()) { Sys.close_panel(panel, .None) } else { Sys.end_panel(app) } }
+        post(CHOSEN, Command.Quit.number())
+        CANCEL
+    }
+}
+priv const CANCEL: u64 = 0
+
+@c_fn("vein_selected")
+fn selected(this: Obj, _method: Selector, notification: Obj) { provide { Sys } { post(if Sys.subject(notification).raw == parts(this).table.raw { SELECTED } else { CHANGED }) } }
+
+/// The mouse is still down.
+@c_fn("vein_selecting")
+fn selecting(this: Obj, _method: Selector, notification: Obj) { provide { Sys } { follow(Sys.subject(notification), parts(this).selection, ANSWER) } }
+
+/// In full screen the toolbar, which is empty, would lie over the buttons. It hides together with the menu bar.
+@c_fn("vein_full_screen")
+fn full_screen(_this: Obj, _method: Selector, _window: Obj, usual: u64) -> u64 { usual | HIDE_TOOLBAR }
+priv const HIDE_TOOLBAR: u64 = 2048
+
+priv const REFUSE: u64 = 0
+priv const COPY: u64 = 1
+
+/// While recordings are over the window, it is dark where it was light, and light where it was dark.
+@c_fn("vein_drag_entered")
+fn drag_entered(_this: Obj, _method: Selector, drag: Obj) -> u64 {
+    provide { Sys } {
+        if !carries_files(drag) { return REFUSE }
+        wear(Sys.drag_window(drag), .Some(appearance(!is_light(app()))))
+        COPY
+    }
+}
+
+priv fn wear(window: Obj, appearance: Option<Obj>) needs { Sys } {
+    Sys.set_appearance(window, appearance)
+    dissolve(Sys.content(window))
+}
+
+@c_fn("vein_turned")
+fn turned(_this: Obj, _method: Selector) { provide { Sys } { post(TURNED) } }
+
+@c_fn("vein_drag_left")
+fn drag_left(_this: Obj, _method: Selector, drag: Obj) { provide { Sys } { wear(Sys.drag_window(drag), .None) } }
+
+@c_fn("vein_dropped")
+fn dropped(this: Obj, _method: Selector, drag: Obj) -> bool {
+    provide { Sys, std.sys.Host } {
+        wear(Sys.drag_window(drag), .None)
+        take_files(drag, Sys.utf8(parts(this).inbox) ?? "")
+    }
+}
+
+@c_fn("vein_rows")
+fn rows(_this: Obj, _method: Selector, table: Obj) -> i64 { provide { Sys } { kept(table).len().to_i64() } }
+
+@c_fn("vein_row")
+fn row(_this: Obj, _method: Selector, table: Obj, _column: Obj, row: i64) -> Obj { provide { Sys } { kept(table)[row.to_u64()] } }
+
+priv fn row_at(table: Obj, i: i64) -> Option<Obj> needs { Sys } { if i >= 0 { .Some(kept(table)[i.to_u64()]) } else { .None } }
+
+/// The row that a command means: the one whose menu is open, or else the one that is selected.
+priv fn meant(table: Obj) -> Option<Obj> needs { Sys } {
+    let clicked = Sys.clicked_row(table)
+    row_at(table, if clicked >= 0 { clicked } else { Sys.selected_row(table) })
+}
+
+@c_fn("vein_chosen")
+fn chosen(this: Obj, _method: Selector, sender: Obj) { provide { Sys } { post_about(CHOSEN, Sys.tag(sender), meant(parts(this).table)) } }
+
+/// Whether an item of a menu can be chosen now.
+@c_fn("vein_can")
+fn can(this: Obj, _method: Selector, item: Obj) -> bool { provide { Sys } { can_choose(this, item) } }
+
+/// The menu of a row hides what cannot be done with its recording now.
+@c_fn("vein_opens")
+fn opens(this: Obj, _method: Selector, menu: Obj) {
+    provide { Sys } {
+        let row = Sys.clicked_row(parts(this).table) >= 0
+        for item in items(Sys.items_of(menu)) { Sys.set_hidden(item, !row || !can_choose(this, item)) }
+    }
+}
+
+/// The menu of the text: macOS offers to look up and translate what is selected, and most of the rest is for writing.
+@c_fn("vein_text_menu")
+fn text_menu(_this: Obj, _method: Selector, text: Obj, menu: Obj, _event: Obj, _letter: u64) -> Obj {
+    provide { Sys } {
+        // As with a click, what one does next is about the text.
+        let _ = Sys.focus(Sys.window(text), text)
+        let chosen = Sys.selection(text)
+        let given = items(Sys.items_of(menu))
+        for item in given { Sys.remove_item(menu, item) }
+        if chosen.len > 0 {
+            if can_play(text, chosen.at) {
+                let _ = add(menu, Item { title: WORDS.play_here, call: CHOOSE, tag: WORD_COMMAND })
+                Sys.add_item(menu, Sys.separator(Sys.menu_item_class()))
+            }
+            // Between two paragraphs there is no word, and the menu of macOS begins with Cut.
+            let about_word = given.get_cloned(0) is .Some(first) && !(Sys.action(first) is .Some(call) && call.raw == Sys.selector(c"cut:").raw)
+            if about_word {
+                for item in given { if Sys.separates(item) { break }; Sys.add_item(menu, item) }
+                Sys.add_item(menu, Sys.separator(Sys.menu_item_class()))
+            }
+        }
+        let _ = add(menu, Item { title: WORDS.copy, call: COPY_WORDS, tag: Command.Copy.number() })
+        let _ = add(menu, Item { title: WORDS.copy_times, call: CHOOSE, tag: TIMES_COMMAND })
+        menu
+    }
+}
+
+/// Whether the time beside this letter can be clicked.
+priv fn can_play(text: Obj, letter: u64) -> bool needs { Sys } {
+    let can = false
+    for time in kept(text)[FIRST_TIME..] {
+        if Sys.tag(time).to_u64() > letter { break }
+        can = !Sys.is_hidden(time) && Sys.action(time) is .Some(_)
+    }
+    can
+}
+
+priv fn can_choose(this: Obj, item: Obj) -> bool needs { Sys } {
+    let wanted = std.num.min(Sys.tag(item), AGAIN)
+    if [Command.Open.number(), Command.Quit.number(), Command.Settings.number()].any({ n => n == wanted }) || Sys.tag(item) >= SPEAK { return true }
+    // The button is the one or the other.
+    if wanted == Command.Record.number() || wanted == Command.Stop.number() { return wanted == Sys.tag(parts(this).record_button) }
+    // Nobody reads about a newer Vein while this one works, or while it fetches that one.
+    if wanted == Command.Update.number() {
+        if newer() is .Ready { .. } | .Asks { .. } { return is_seen(parts(this).update_button) }
+        return Sys.tag(parts(this).record_button) == Command.Record.number() && sparkle() is .Some(s) && Sys.can_look(Sys.updater(s[0]))
+    }
+    let table = parts(this).table
+    let from_row = Sys.clicked_row(table) >= 0
+    // From the settings nobody does anything in the window behind them.
+    if !from_row && Sys.key_window(app()) is .Some(key) && key.raw != Sys.window(table).raw { return false }
+    let any = !kept(table).is_empty() || !typed_in(this).is_empty()
+    if wanted == LOOK_COMMAND { return any }
+    if wanted == SIDEBAR_COMMAND {
+        Sys.set_state(item, if closed() { 0 } else { 1 })
+        return any || Sys.tag(parts(this).record_button) == Command.Stop.number()
+    }
+    if wanted == Command.Speed.number() { return Sys.is_enabled(parts(this).speed_button) }
+    // All that is left is about a recording. Nobody does anything with one that a stage or the page of the permissions hides.
+    if !is_seen(parts(this).text) { return false }
+    if [TIMES_COMMAND, WORD_COMMAND, NEXT_COMMAND, PREVIOUS_COMMAND].any({ n => n == wanted }) { return Sys.length(Sys.string_in(parts(this).text)) > 0 }
+    if !from_row {
+        let typing = Sys.focused(Sys.window(table))
+        if wanted == Command.Copy.number() && words_chosen(typing) { return true }
+        // In a field ⌘⌫ deletes what was typed, not the recording.
+        if Sys.is_a(typing, Sys.text_view_class()) && Sys.is_editable(typing) { return false }
+    }
+    let .Some(row) = meant(table) else { return wanted == Command.Copy.number() && Sys.length(Sys.string_in(parts(this).text)) > 0 }
+    Sys.is_visible(Sys.window(table)) && kept(row)[1..].any({ c => Sys.integer(c) == wanted })
+}
+
+priv fn words_chosen(view: Obj) -> bool needs { Sys } { Sys.is_a(view, Sys.text_view_class()) && Sys.selection(view).len > 0 }
+
+/// Copies the words that are selected, or else the whole text.
+@c_fn("vein_copy_words")
+fn copy_words(this: Obj, _method: Selector, item: Obj) {
+    provide { Sys } {
+        let table = parts(this).table
+        let typing = Sys.focused(Sys.window(table))
+        if words_chosen(typing) {
+            post(ON_STAGE, LEAVE_COMMAND)
+            if typing.raw == parts(this).text.raw { post(CHOSEN, WORDS_COMMAND) } else { Sys.perform(typing, Sys.selector(c"copy:"), item, 0.0) }
+        } else { post_about(CHOSEN, Command.Copy.number(), row_at(table, Sys.selected_row(table))) }
+    }
+}
+priv const COPY_WORDS: std.ffi.CStr = c"veinCopyWords:"
+
+/// A time beside the text was clicked.
+@c_fn("vein_listen")
+fn listen(this: Obj, _method: Selector, time: Obj) {
+    provide { Sys } {
+        let beside = kept(parts(this).text)
+        for i in FIRST_TIME..beside.len() { if beside[i].raw == time.raw { post(LISTEN_TO, (i - FIRST_TIME).to_i64()) } }
+    }
+}
+priv const LISTEN: std.ffi.CStr = c"veinListen:"
+
+/// A search that starts in the list goes to the text.
+@c_fn("vein_find_words")
+fn find_words(this: Obj, _method: Selector, sender: Obj) { provide { Sys } { Sys.find(parts(this).text, sender) } }
+
+/// What the person looks for in all recordings.
+priv fn typed_in(delegate: Obj) -> str needs { Sys } { Sys.utf8(Sys.string_of(parts(delegate).search)) ?? "" }
+
+/// To the next place, or the one before: of what the find bar looks for while it is open, and else of what is looked for in all recordings.
+@c_fn("vein_find_on")
+fn find_on(this: Obj, _method: Selector, item: Obj) {
+    provide { Sys } {
+        if !typed_in(this).is_empty() && !Sys.has_find_bar(Sys.scroll_of(parts(this).text)) { return post(CHOSEN, Sys.tag(item)) }
+        let way = add(menu("", []), Item { title: "", call: FIND_ON, tag: if Sys.tag(item) == NEXT_COMMAND { FIND_NEXT } else { FIND_PREVIOUS } })
+        post(ON_STAGE, LEAVE_COMMAND)
+        Sys.find(parts(this).text, way)
+    }
+}
+priv const FIND_ON: std.ffi.CStr = c"veinFindOn:"
+
+/// Something changed in the field in which one looks for words, or in what types into it for as long as one does.
+@c_fn("vein_typed")
+fn typed(this: Obj, _method: Selector, notification: Obj) {
+    provide { Sys } {
+        let (field, what) = (parts(this).search, Sys.subject(notification))
+        if what.raw == field.raw || Sys.editor(field) is .Some(editor) && editor.raw == what.raw { post(TYPED) }
+    }
+}
+priv const TYPE: std.ffi.CStr = c"veinType:"
+
+/// The keys that lead out of the field in which one looks for words. An input method has taken those it needs itself.
+@c_fn("vein_typing")
+fn typing(this: Obj, _method: Selector, field: Obj, _editor: Obj, call: Selector) -> bool {
+    provide { Sys } {
+        if field.raw != parts(this).search.raw {
+            // A new title: Return keeps it, and Escape brings the old one back.
+            let gives_up = call.raw == Sys.selector(c"cancelOperation:").raw
+            if !gives_up && call.raw != Sys.selector(c"insertNewline:").raw { return false }
+            if gives_up {
+                let _ = Sys.abort_editing(field)
+                Sys.set_editable(field, false)
+                // Nothing typed is no title, and the row shows the one that its recording has.
+                post_about(RENAMED, Sys.retain(string("")).raw.to_i64(), Sys.superview(field))
+            }
+            let _ = Sys.focus(Sys.window(field), parts(this).table)
+            return true
+        }
+        for (key, command) in [(c"insertNewline:", ENTER_COMMAND), (c"moveDown:", ENTER_COMMAND), (c"cancelOperation:", LEAVE_COMMAND)] {
+            if Sys.selector(key).raw == call.raw { post(CHOSEN, command); return true }
+        }
+        false
+    }
+}
+
+/// Also when the row was selected before.
+@c_fn("vein_clicked")
+fn clicked(_this: Obj, _method: Selector, table: Obj) { provide { Sys } { if Sys.clicked_row(table) >= 0 { post(CHOSEN, ENTER_COMMAND) } } }
+priv const CLICK_ROW: std.ffi.CStr = c"veinClickRow:"
+
+@c_fn("vein_clicked_twice")
+fn clicked_twice(_this: Obj, _method: Selector, table: Obj) {
+    provide { Sys } {
+        let row = Sys.clicked_row(table)
+        if row < 0 { return }
+        let view = kept(table)[row.to_u64()]
+        let rename = Command.Rename.number()
+        if kept(view)[1..].any({ c => Sys.integer(c) == rename }) { post_about(CHOSEN, rename, .Some(view)) }
+    }
+}
+priv const RENAME_ROW: std.ffi.CStr = c"veinRenameRow:"
+
+@c_fn("vein_renamed")
+fn renamed(this: Obj, _method: Selector, notification: Obj) {
+    provide { Sys } {
+        let field = Sys.subject(notification)
+        // A field that was left empty is not needed any more. Whoever goes from what they typed to the page wants to be there.
+        if field.raw == parts(this).search.raw { return post(CHOSEN, if typed_in(this).is_empty() { LEAVE_COMMAND } else { STAY_COMMAND }) }
+        Sys.set_editable(field, false)
+        post_about(RENAMED, Sys.retain(Sys.string_of(field)).raw.to_i64(), Sys.superview(field))
+    }
+}
+
+@c_fn("vein_room_changed")
+fn room_changed(_this: Obj, _method: Selector, notification: Obj) {
+    provide { Sys } {
+        let text = Sys.subject(notification)
+        let (width, left) = column(text)
+        // Arranging the text changes its height, which is announced here too.
+        if !kept(text).is_empty() && (Sys.margin(text).w != left || Sys.container_size(Sys.container(text)).w != width) { rearrange(text) }
+    }
+}

@@ -1,0 +1,149 @@
+namespace align
+
+/// Labels that the head knows. The last one is the blank, which a frame has where no label is said.
+priv const LABELS: u64 = 14965
+priv const BLANK: u32 = 14964
+
+/// Samples in a frame of the encoder.
+priv const FRAME: u64 = audio.HOP * encoder.SUBSAMPLING
+
+/// The head: a row of weights for each label, then the biases, in bf16.
+pub linear struct Aligner { priv head: std.ReadMap, priv labels: Labels }
+
+/// Reads `alignment.json` of a model folder and maps `alignment.bin`.
+pub fn Aligner.open(folder: str) -> Aligner needs { std.sys.Fs } fails { model.Error } {
+    let labels = Labels.open(folder)?
+    let path = std.path.OsPath.from_str(std.path.join(folder, "alignment.bin"))
+    let head = std.sys.Fs.mmap_ro_os(path) catch { std.sys.IoError { .. } => fail model.Error { what: "no alignment.bin in $folder" } }
+    let right = head.len() == LABELS * (encoder.WIDTH + 1) * 2
+    let a = Aligner { head, labels }
+    if !right {
+        a.close()
+        fail model.Error { what: "alignment.bin in $folder has another size" }
+    }
+    a
+}
+
+pub fn Aligner.close(move a: Aligner) {
+    let Aligner { head, .. } = a
+    // Nobody could do anything about a mapping that stays.
+    head.close() ?? ()
+}
+
+/// The text of the `tokens` that were heard in `part`, and when its letters are said. `stream` is the encoder's residual stream after
+/// layer [[encoder.TIMED]], `[WIDTH][frames]`.
+pub fn Aligner.time(a: Aligner, vocabulary: decoder.Vocabulary, tokens: [u32], part: audio.Part, stream: [f32]) -> decoder.Timed
+    needs { audio.Sys }
+{
+    let text = vocabulary.text(tokens)
+    let written = a.labels.write(vocabulary, tokens)
+    let labels = [label.number for label in written]
+    let frames = encoder.frames_of(audio.frames(part.end - part.start))
+    // A label takes a frame at least. Who speaks faster than that has two labels in one.
+    for split in [1u64, 2] {
+        if room(labels) > frames * split || labels.is_empty() { continue }
+        let step = FRAME / split
+        let spans = best_way(a.scores(labels, stream, frames), labels, frames, split)
+        // The last frame reaches past the sound.
+        let marks = [
+            decoder.Mark { at: written[i].at, start: std.num.min(part.start + spans[i].0 * step, part.end), end: std.num.min(part.start + spans[i].1 * step, part.end) }
+            for i in 0..labels.len()
+        ]
+        return decoder.Timed { text, marks }
+    }
+    decoder.Timed { marks: estimated(text, part), text }
+}
+
+/// As if every letter of `text` took as long as any other.
+priv fn estimated(text: str, part: audio.Part) -> Vec<decoder.Mark> {
+    let marks: Vec<decoder.Mark> = []
+    let at: u64 = 0
+    let start = part.start
+    for w in decoder.words(text) {
+        let end = part.start + (part.end - part.start) * (at + w.len()) / text.len()
+        marks.push(decoder.Mark { at, start, end })
+        at += w.len()
+        start = end
+    }
+    marks
+}
+
+/// The fewest frames in which the labels can be said: one more between two equal ones, or they would be one.
+priv fn room(labels: [u32]) -> u64 {
+    let frames = labels.len()
+    for i in 1..labels.len() { if labels[i] == labels[i - 1] { frames += 1 } }
+    frames
+}
+
+/// The score of each label in each frame, above that of the blank: `[labels][frames]`. The softmax over all labels would add the same
+/// to every way through the frames.
+priv fn Aligner.scores(a: Aligner, labels: [u32], stream: [f32], frames: u64) -> Vec<f32> needs { audio.Sys } {
+    let head = a.head.view_of()
+    let biases = LABELS * encoder.WIDTH
+    let rows = Vec.filled(labels.len() * encoder.WIDTH, 0.0f32)
+    for i in 0..labels.len() {
+        for k in 0..encoder.WIDTH {
+            rows[i * encoder.WIDTH + k] = wide(head, labels[i].to_u64() * encoder.WIDTH + k) - wide(head, BLANK.to_u64() * encoder.WIDTH + k)
+        }
+    }
+    let scores = Vec.filled(labels.len() * frames, 0.0f32)
+    audio.multiply(rows, stream, mut scores, labels.len(), frames)
+    let sizes = tamed(stream, frames)
+    for i in 0..labels.len() {
+        let more = wide(head, biases + labels[i].to_u64()) - wide(head, biases + BLANK.to_u64())
+        for t in 0..frames { scores[i * frames + t] = scores[i * frames + t] * sizes[t] + more }
+    }
+    scores
+}
+
+/// What to multiply each frame of the stream with. Around silence single frames are up to a hundred times larger than the others. One of
+/// them would outweigh all words and pull the nearest one into the pause, so none counts for more than [[LARGEST]] ordinary ones.
+priv fn tamed(stream: [f32], frames: u64) -> Vec<f32> {
+    let sizes = Vec.filled(frames, 0.0f32)
+    for k in 0..encoder.WIDTH {
+        for t in 0..frames { sizes[t] += stream[k * frames + t] * stream[k * frames + t] }
+    }
+    // Numbers above zero are in the order of their bits.
+    let sorted = [size.to_bits() for size in sizes]
+    sorted.sort()
+    let most = LARGEST * std.f32.from_bits(sorted[frames / 2]).sqrt()
+    [std.f32.min(1.0, most / size.sqrt()) for size in sizes]
+}
+
+priv const LARGEST: f32 = 1.5
+
+/// Number `i` of the bf16 in `bytes`.
+priv fn wide(bytes: [u8], i: u64) -> f32 { std.f32.from_bits(std.bytes.load_u16_le(bytes, i * 2).to_u32() << 16) }
+
+/// From which frame to which each label is said on the best way, with every frame taken `split` times. A way goes from a label to the
+/// next one, over a blank or not, but always over one between two that are equal.
+priv fn best_way(scores: [f32], labels: [u32], frames: u64, split: u64) -> Vec<(u64, u64)> {
+    // State 2 i + 1 is label i, and the even ones are the blanks around them.
+    let states = 2 * labels.len() + 1
+    let before = Vec.filled(states, -f32.INFINITY)
+    before[0] = 0.0
+    before[1] = scores[0]
+    let now = before.clone()
+    let back = Vec.filled(frames * split * states, 0u8)
+    for t in 1..frames * split {
+        for s in 0..states {
+            let from: u64 = 0
+            if s > 0 && before[s - 1] > before[s] { from = 1 }
+            if s > 1 && s % 2 == 1 && labels[s / 2] != labels[s / 2 - 1] && before[s - 2] > before[s - from] { from = 2 }
+            back[t * states + s] = from.to_u8()
+            now[s] = before[s - from] + (if s % 2 == 1 { scores[s / 2 * frames + t / split] } else { 0.0 })
+        }
+        std.mem.swap(mut before, mut now)
+    }
+    let spans = Vec.filled(labels.len(), (0u64, 0u64))
+    let s = if before[states - 1] > before[states - 2] { states - 1 } else { states - 2 }
+    for passed in 0..frames * split {
+        let t = frames * split - 1 - passed
+        if s % 2 == 1 {
+            if spans[s / 2].1 == 0 { spans[s / 2].1 = t + 1 }
+            spans[s / 2].0 = t
+        }
+        s -= back[t * states + s].to_u64()
+    }
+    spans
+}

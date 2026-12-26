@@ -1,0 +1,212 @@
+/// Gets the parts of the model from where they are hosted. What has come stays when Vein ends or the network breaks.
+namespace app
+
+/// Where the parts are hosted, and which state of them belongs to this Vein.
+priv const HUB: str = "https://huggingface.co"
+priv const REPOSITORY: str = "AidenGG/vein"
+priv const REVISION: str = "119f34306ed770bd95402cb10d7dd70036ac74bf"
+
+/// Folders of the model that come together, all in the folder `root` of the hub, and the bytes they take on the disk besides their files.
+pub struct Part { pub root: str, pub folders: Vec<str>, pub besides: u64 }
+
+/// The folders that are not in `into` yet. Each appears there whole.
+priv fn Part.missing(p: Part, into: str) -> Vec<str> needs { std.sys.Fs } {
+    [f.clone() for f in p.folders if !(std.sys.Fs.exists(std.path.join(into, f)) ?? false)]
+}
+
+fn Part.is_here(p: Part) -> bool needs { std.sys.Env, std.sys.Fs } { p.missing(support()).is_empty() }
+
+/// How many bytes have come of all that Vein fetches, and why no more come at the moment. `total` is 0 until it is known. The model comes
+/// first, and is so many of them.
+pub struct Missing { pub downloaded: u64 = 0, pub total: u64 = 0, pub model: u64 = 0, pub held: Option<Held> = .None, pub pace: Pace = Pace {} }
+
+fn Missing.share(m: Missing) -> f64 { if m.total == 0 { 0.0 } else { m.downloaded.to_f64() / m.total.to_f64() } }
+
+/// Seconds until so many bytes are there, where that can be said.
+fn Missing.until(m: Missing, bytes: u64) -> Option<u64> {
+    if m.total == 0 || m.held is .Some(_) { return .None }
+    let speed = m.pace.speed() ?? return .None
+    .Some(((bytes - std.num.min(m.downloaded, bytes)).to_f64() / speed).ceil().to_u64())
+}
+
+pub enum Held { Broken { what: str }, NoRoom { needed: u64 } }
+
+/// How much had come at some moments of the last minute.
+pub struct Pace { priv marks: Vec<(f64, u64)> = [] }
+
+priv const EVERY: f64 = 2.0
+priv const LATELY: f64 = 60.0
+/// The first seconds of a download say little.
+priv const ENOUGH: f64 = 8.0
+
+fn Pace.note(mut p: Pace, at: f64, bytes: u64) {
+    if !p.marks.is_empty() && at < p.marks[p.marks.len() - 1].0 + EVERY { return }
+    p.marks.push((at, bytes))
+    p.marks.retain { m => m.0 >= at - LATELY }
+}
+
+/// Bytes in a second, unless that jumps about: then both halves of the time differ.
+fn Pace.speed(p: Pace) -> Option<f64> {
+    if p.marks.is_empty() { return .None }
+    let (first, middle, last) = (p.marks[0], p.marks[p.marks.len() / 2], p.marks[p.marks.len() - 1])
+    if last.0 - first.0 < ENOUGH { return .None }
+    let (before, after) = (speed_between(first, middle), speed_between(middle, last))
+    if before == 0.0 || std.num.max(before, after) > STEADY * std.num.min(before, after) { return .None }
+    .Some(speed_between(first, last))
+}
+priv const STEADY: f64 = 1.5
+priv fn speed_between(a: (f64, u64), b: (f64, u64)) -> f64 { (b.1 - a.1).to_f64() / (b.0 - a.0) }
+
+/// Bytes as people say them, such as 2.2 for 2,240,000,000. `up` rounds up.
+fn gigabytes(bytes: u64, up: bool) -> str {
+    let tenths = (bytes + (if up { 99_999_999 } else { 0 })) / 100_000_000
+    "${tenths / 10}.${tenths % 10}"
+}
+
+/// For whoever can only read it in the answer of a command.
+fn Missing.text(m: Missing) -> str {
+    let so_far = if m.total == 0 { "Vein is still getting its model." } else { "Vein is still getting its model: ${gigabytes(m.downloaded, false)} of ${gigabytes(m.total, false)} GB have come." }
+    match m.held {
+        .None => so_far
+        .Some(.Broken { what }) => "$so_far The download broke off ($what). Vein goes on with it by itself."
+        .Some(.NoRoom { needed }) => "$so_far The rest needs ${gigabytes(needed, true)} GB of free disk. Vein goes on by itself when they are there."
+    }
+}
+
+/// Returns when all that is `needed` is here, however long that takes, and nothing more comes of the `rest`. `tell` hears how far it is.
+fn bring(needed: [Part], rest: [Part], tell: |Missing|) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let hub = Hub { list: "$HUB/api/models/$REPOSITORY/tree/$REVISION/ROOT?recursive=true", files: "$HUB/$REPOSITORY/resolve/$REVISION" }
+    let missing = Missing {}
+    let all = [p.clone() for p in needed]
+    for p in rest { all.push(p.clone()) }
+    while !all.all({ p => p.is_here() }) {
+        fetch(hub, all, support(), mut missing, tell) catch {
+            std.sys.IoError { kind, path } => missing.held = .Some(.Broken { what: "$path: ${kind.message()}" })
+            held => missing.held = .Some(held)
+        }
+        tell(missing)
+        if missing.held is .Some(_) {
+            if needed.all({ p => p.is_here() }) { return }
+            std.sys.Clock.sleep(std.time.seconds(5))
+        }
+    }
+}
+
+/// The addresses of what a folder of the hub holds, and of a file in it. ROOT stands for the folder.
+struct Hub { list: str, files: str }
+
+/// A file as the hub lists it.
+@derive(std.Json) priv struct Hosted { priv r#type: str, priv path: str, priv size: u64 }
+
+/// Downloads into the folder `into` what is not there yet of these parts, the first of which is the model, one after the other. A folder
+/// appears there only when every file in it is whole.
+fn fetch(hub: Hub, parts: [Part], into: str, mut missing: Missing, tell: |Missing|)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Held }
+{
+    let unfinished = std.path.join(into, ".unfinished")
+    let now = Missing {}
+    let lists: Vec<Vec<Hosted>> = []
+    for part in parts {
+        let hosted = part.listed(hub)?
+        for f in hosted {
+            now.total += f.size
+            if lists.is_empty() { now.model += f.size }
+        }
+        lists.push(hosted)
+    }
+    for i in 0..parts.len() { for f in lists[i] {
+        let is_here = !parts[i].missing(into).any({ d => f.path.starts_with("$d/") })
+        now.downloaded += if is_here { f.size } else { size_of(std.path.join(unfinished, f.path)) }
+    } }
+    missing = now
+    for i in 0..parts.len() {
+        let folders = parts[i].missing(into)
+        if folders.is_empty() { continue }
+        let left = 0u64
+        for f in lists[i] { if folders.any({ d => f.path.starts_with("$d/") }) { left += f.size - std.num.min(f.size, size_of(std.path.join(unfinished, f.path))) } }
+        if free(into)? < left + parts[i].besides { fail .NoRoom { needed: left + parts[i].besides } }
+        tell(missing)
+        for d in folders {
+            for f in lists[i] { if f.path.starts_with("$d/") { f.fetch(hub, unfinished, mut missing, tell)? } }
+            let path = std.path.join(into, d)
+            std.sys.Fs.make_dir_all(std.path.parent(path) ?? into)?
+            std.sys.Fs.rename(std.path.join(unfinished, d), path)?
+        }
+    }
+    std.sys.Fs.remove_tree(unfinished)?
+}
+
+/// The files of a part that the hub has.
+priv fn Part.listed(p: Part, hub: Hub) -> Vec<Hosted> needs { std.sys.Process } fails { std.sys.IoError, Held } {
+    let list = hub.list.replace("ROOT", p.root)
+    let listed = std.sys.Process.run(curl(list, 0)) catch { std.sys.Nonzero { output } => fail .Broken { what: output.stderr.trim() }, _ => ? }
+    let hosted: Vec<Hosted> = std.json.decode(listed.stdout) catch { std.json.Bad { .. } => fail .Broken { what: "$list names no files" } }
+    hosted.retain { f => f.r#type == "file" && p.folders.any({ d => f.path.starts_with("$d/") }) }
+    for d in p.folders { if !hosted.any({ f => f.path.starts_with("$d/") }) { fail .Broken { what: "$list names no files of $d" } } }
+    hosted
+}
+
+/// Brings what is missing of a file.
+priv fn Hosted.fetch(f: Hosted, hub: Hub, unfinished: str, mut missing: Missing, tell: |Missing|)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Held }
+{
+    let path = std.path.join(unfinished, f.path)
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? unfinished)?
+    let file = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move file)
+    let have = std.sys.Fs.size(file)?
+    if have < f.size { receive(curl("${hub.files}/${f.path}", have), file, mut missing, tell)? }
+    if std.sys.Fs.size(file)? != f.size {
+        // Of another state of the hub. The next try begins it anew.
+        std.sys.Fs.truncate(file, 0)?
+        fail .Broken { what: "${f.path} has another size" }
+    }
+}
+
+priv fn size_of(path: str) -> u64 needs { std.sys.Fs } { (std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return 0 }).len }
+
+/// Asks for `url` from byte `from` on. It gives up when nothing comes for half a minute, as after the Mac has slept.
+priv fn curl(url: str, from: u64) -> std.sys.Command {
+    let c = std.sys.command("/usr/bin/curl")
+    // Without the person's own settings for curl, of which one could put more than the file into the file.
+    for a in ["-q", "--fail", "--silent", "--show-error", "--location", "--proto-redir", "=https", "--connect-timeout", "15"] { c.args.push(a.clone()) }
+    for a in ["--speed-limit", "1000", "--speed-time", "30", "--continue-at", "$from", url.clone()] { c.args.push(a.clone()) }
+    c
+}
+
+/// Puts what `c` prints at the end of `file`. It comes through Vein, so that the download ends with Vein, however that ends.
+priv fn receive(c: std.sys.Command, file: std.os.Fd, mut missing: Missing, tell: |Missing|)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Held }
+{
+    let argv: Vec<std.bytes.Bytes> = [bytes(c.program)]
+    for a in c.args { argv.push(bytes(a)) }
+    let child = std.sys.spawn_stdout_raw(std.sys.RawCommand.new(move argv), std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Null, own_group: false, reset_sigpipe: true })?
+    let some = std.bytes.Bytes.with_capacity(1 << 20)
+    try {
+        while std.sys.ReadPipeChild.read_some(mut child, mut some)? > 0 {
+            std.sys.Fs.write_all(file, some)?
+            missing.downloaded += some.len()
+            missing.pace.note(std.sys.Clock.now().to_f64() / 1e9, missing.downloaded)
+            some.clear()
+            tell(missing)
+        }
+    } catch { why => { std.sys.ReadPipeChild.abort(move child); fail why } }
+    let exit = std.sys.ReadPipeChild.close(move child)?
+    match exit { .Code { code: 0 } => {}, .Code { code } => fail .Broken { what: "curl: ($code)" }, _ => fail .Broken { what: "curl ended" } }
+}
+
+priv fn bytes(text: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(text)
+    out
+}
+
+/// Bytes that may still be written beside `path`.
+priv fn free(path: str) -> u64 needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command("/bin/df")
+    for a in ["-k", path.clone()] { c.args.push(a.clone()) }
+    let said = std.sys.Process.run(c) catch { std.sys.Nonzero { .. } => return 0, _ => ? }
+    let lines: Vec<str> = [l.clone() for l in said.stdout.lines()]
+    let words: Vec<str> = [w.clone() for w in lines[lines.len() - 1].split(" ") if !w.is_empty()]
+    if words.len() > 3 { (std.num.parse_u64(words[3]) ?? 0) * 1024 } else { 0 }
+}

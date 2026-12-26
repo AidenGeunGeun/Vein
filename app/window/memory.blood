@@ -1,0 +1,76 @@
+/// Where the person was: in each recording, and in which of them. It is there again after Vein was quit.
+namespace window
+
+/// The place where a person reads a recording, none at its top, and how many seconds they have heard of it.
+@derive(Copy, Eq) struct Been { reads: Option<Place> = .None, heard: f64 = 0.0 }
+
+/// `told` is what macOS keeps already, since the time `since`: the recording that is open and the place there.
+struct Memory { all: Map<str, Been>, told: Option<(str, Been)> = .None, since: f64 = 0.0 }
+
+priv const PLACES: str = "Places"
+priv const LEFT_OPEN: str = "Open"
+
+fn Memory.open() -> Memory needs { Sys } {
+    let all: Map<str, Been> = Map.new()
+    let defaults = Sys.defaults(Sys.defaults_class())
+    if Sys.dictionary_in(defaults, string(PLACES)) is .Some(places) { for id in items(Sys.keys(places)) {
+        let of = items(Sys.value(places, id))
+        if of.len() != 3 { continue }
+        let at = Sys.integer(of[0])
+        all.insert(Sys.utf8(id) ?? "", Been { reads: if at < 0 { .None } else { .Some(Place { at: at.to_u64(), below: Sys.real(of[1]) }) }, heard: Sys.real(of[2]) })
+    } }
+    Memory { all }
+}
+
+/// The recording that was open when Vein ended.
+pub fn left_open() -> str needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    if Sys.text_in(Sys.defaults(Sys.defaults_class()), string(LEFT_OPEN)) is .Some(id) { Sys.utf8(id) ?? "" } else { "" }
+}
+
+fn Memory.of(m: Memory, id: str) -> Been { m.all.get_cloned(id) ?? Been {} }
+
+/// Remembers where the person reads the page that is there.
+fn Window.remember_page(mut w: Window) needs { Sys } {
+    let id = w.reader.shown.id.clone()
+    if !id.is_empty() { w.memory.all.insert(id.clone(), Been { reads: w.reader.place(), ..w.memory.of(id) }) }
+}
+
+/// Lets the player have the sound of the page that is there or comes, at the place where the person left it.
+fn Window.take_sound(mut w: Window, id: str, sound: Option<Sound>) needs { Sys } {
+    if w.player.id == id && w.player.sound == sound { return }
+    w.remember_sound()
+    w.player.take(id, sound, w.memory.of(id).heard)
+}
+
+priv fn Window.remember_sound(mut w: Window) {
+    let id = w.player.id.clone()
+    if w.player.sound is .Some(_) { w.memory.all.insert(id.clone(), Been { heard: w.player.at, ..w.memory.of(id) }) }
+}
+
+/// Lets macOS keep where the person is: at once in another recording, every few seconds while they go on in one, or `now`. Returns after how many seconds it has to again.
+pub fn Window.keep_place(mut w: Window, now: bool) -> f64 needs { Sys } {
+    // Whoever only looks at what a search has found is still where they were.
+    if w.reader.shown.id.is_empty() || w.find.from is .Some(_) || w.passing { return HUGE }
+    let here = Been { reads: w.reader.place(), heard: if w.player.id == w.reader.shown.id { w.player.at } else { 0.0 } }
+    if w.memory.told is .Some((id, been)) && id == w.reader.shown.id {
+        if been == here { return HUGE }
+        let rests = w.memory.since + SECONDS_APART - Sys.time()
+        if rests > 0.0 && !now { return rests }
+    }
+    w.memory.since = Sys.time()
+    w.memory.told = .Some((w.reader.shown.id.clone(), here))
+    w.remember_page()
+    w.remember_sound()
+    let places: Vec<(Obj, Obj)> = []
+    for r in w.rows { if w.memory.all.get_cloned(r.id) is .Some(been) && been != (Been {}) {
+        let (at, below): (f64, f64) = if been.reads is .Some(p) { (p.at.to_f64(), p.below) } else { (-1.0, 0.0) }
+        places.push((string(r.id), array([number(at), number(below), number(been.heard)])))
+    } }
+    let defaults = Sys.defaults(Sys.defaults_class())
+    Sys.keep_in(defaults, pairs(places), string(PLACES))
+    Sys.keep_in(defaults, string(w.reader.shown.id), string(LEFT_OPEN))
+    HUGE
+}
+priv const SECONDS_APART: f64 = 3.0

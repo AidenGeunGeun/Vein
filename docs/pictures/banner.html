@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- The top of the README. ./take.sh makes the pictures. -->
+<style>
+@font-face { font-family: Anton; src: url(https://cdn.jsdelivr.net/npm/@fontsource/anton@5.3.1/files/anton-latin-400-normal.woff2) }
+@font-face { font-family: OpenMono; src: url(https://cdn.jsdelivr.net/gh/anomalyco/openmono@v1.002/fonts/OpenMonoKinky/woff2/OpenMonoKinky-Regular.woff2) }
+@font-face { font-family: OpenMono; font-weight: 700; src: url(https://cdn.jsdelivr.net/gh/anomalyco/openmono@v1.002/fonts/OpenMono/woff2/OpenMono-Bold.woff2) }
+* { margin: 0 }
+body { width: 1200px; font: 27px/50px OpenMono; color: #f0f0f0; -webkit-font-smoothing: antialiased }
+body.light { color: #0a0a0a }
+svg { display: block }
+p { padding: 24px 0 0 2px }
+b { position: relative; z-index: 0; padding: 0 .5ch; color: #0a0a0a; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap }
+b::before { content: ""; position: absolute; inset: .05em 0; z-index: -1; background: #dc1f3a; border-radius: 2px; filter: url(#torn) }
+</style>
+<svg width="1200" height="200" viewBox="62 0 1200 200">
+  <filter id="torn" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+    <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="7" result="bumps"/>
+    <feDisplacementMap in="SourceGraphic" in2="bumps" scale="5" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+  <filter id="ink" x="-6%" y="-6%" width="112%" height="112%" color-interpolation-filters="sRGB">
+    <feTurbulence type="fractalNoise" baseFrequency="0.018 0.024" numOctaves="2" seed="3" result="bumps"/>
+    <feDisplacementMap in="SourceGraphic" in2="bumps" scale="5" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+  <g filter="url(#ink)" fill="none" stroke="#dc1f3a" stroke-width="19">
+    <text x="62" y="184" font-family="Anton" font-size="206" fill="#dc1f3a" stroke="none">VEIN</text>
+    <path d="M416 118h40c30 0 33-30 58-30c48 0 22 90 70 90c57 0 13-146 70-146c45 0 25 98 70 98c21 0 27-12 56-12H1300"/>
+  </g>
+</svg>
+<p>a <b>stupidly fast</b> transcriber for your Mac.<br>
+a 55-minute class in <b>11 seconds</b>. nothing leaves your Mac.<br>
+written in <b>Blood</b>.</p>
+<script>document.body.className = location.hash.slice(1)</script>

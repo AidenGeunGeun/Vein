@@ -1,0 +1,7 @@
+.blood/
+.DS_Store
+*.o
+/models/
+/build/
+__pycache__/
+/speech/

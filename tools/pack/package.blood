@@ -1,0 +1,7 @@
+/// Writes the model folder that Vein opens.
+Package {
+    name: "vein_pack"
+    entry: "vein_pack.main"
+    ffi: Ffi {}
+    deps: [Dep { name: "vein", allow_ffi: true }]
+}

@@ -1,0 +1,79 @@
+/// What the person sets for all of Vein, here or through their agent. macOS keeps it with everything else that Vein remembers of its window.
+/// Any thread may ask for it and change it, and every change reaches the window's loop as [[Event.Changed]].
+namespace window
+
+@derive(Copy, Eq) pub enum Appearance { System, Light, Dark }
+
+/// As the command names it.
+pub fn Appearance.name(a: Appearance) -> str { match a { .System => "system", .Light => "light", .Dark => "dark" } }
+
+pub fn Appearance.chosen() -> Appearance needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    match Sys.whole(Sys.defaults(Sys.defaults_class()), string(APPEARANCE)) { ALWAYS_LIGHT => .Light, ALWAYS_DARK => .Dark, _ => .System }
+}
+
+pub fn Appearance.choose(a: Appearance) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    Sys.set_whole(Sys.defaults(Sys.defaults_class()), match a { .System => AS_THE_MAC, .Light => ALWAYS_LIGHT, .Dark => ALWAYS_DARK }, string(APPEARANCE))
+    post(CHANGED)
+}
+priv const APPEARANCE: str = "Appearance"
+priv const AS_THE_MAC: i64 = 0
+priv const ALWAYS_LIGHT: i64 = 1
+priv const ALWAYS_DARK: i64 = 2
+
+/// The code of the language for every recording that nobody has named one for.
+pub fn language() -> str needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let kept = Sys.text_in(Sys.defaults(Sys.defaults_class()), string(LANGUAGE)) ?? return "auto"
+    Sys.utf8(kept) ?? "auto"
+}
+
+/// The codes of the languages that this Mac is set to, such as "ko" for "ko-KR", the preferred one first.
+pub fn languages() -> Vec<str> needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let all: Vec<str> = []
+    for l in items(Sys.preferred_languages(Sys.locale_class())) {
+        let code = (Sys.utf8(l) ?? "").split("-")[0].clone()
+        if !all.contains(code) { all.push(code) }
+    }
+    all
+}
+
+pub fn set_language(code: str) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    Sys.keep_in(Sys.defaults(Sys.defaults_class()), string(code), string(LANGUAGE))
+    post(CHANGED)
+}
+priv const LANGUAGE: str = "Language"
+
+/// The microphone that Vein shall hear, or none for the one that it takes by itself.
+pub fn microphone() -> Option<record.Chosen> needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let kept = texts(Sys.strings_in(Sys.defaults(Sys.defaults_class()), string(CHOSEN_MICROPHONE)) ?? return .None)
+    if kept.len() == 2 { .Some(record.Chosen { uid: kept[0].clone(), name: kept[1].clone() }) } else { .None }
+}
+
+pub fn set_microphone(chosen: Option<record.Chosen>) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let kept: Vec<str> = if chosen is .Some(c) { [c.uid.clone(), c.name.clone()] } else { [] }
+    Sys.keep_in(Sys.defaults(Sys.defaults_class()), strings(kept), string(CHOSEN_MICROPHONE))
+    post(CHANGED)
+}
+priv const CHOSEN_MICROPHONE: str = "Microphone"
+
+/// Makes the whole app look as it was chosen, unless it does already.
+fn Window.dress(w: Window) needs { Sys } {
+    let wanted: Option<bool> = match Appearance.chosen() { .System => .None, .Light => .Some(true), .Dark => .Some(false) }
+    let now: Option<bool> = if Sys.own_appearance(app()) is .Some(_) { .Some(is_light(app())) } else { .None }
+    if now == wanted { return }
+    Sys.set_appearance(app(), if wanted is .Some(light) { .Some(appearance(light)) } else { .None })
+    if !Sys.is_still(Sys.transaction_class()) { dissolve(Sys.content(w.frame)) }
+}

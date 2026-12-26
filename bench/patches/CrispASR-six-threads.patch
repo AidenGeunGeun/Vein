@@ -1,0 +1,13 @@
+diff --git a/src/cohere_v2.cpp b/src/cohere_v2.cpp
+index 596d26c..95dc626 100644
+--- a/src/cohere_v2.cpp
++++ b/src/cohere_v2.cpp
+@@ -3298,7 +3298,7 @@ extern "C" struct cohere_v2_result* cohere_v2_transcribe_with_timestamps(struct
+             break;
+         }
+     }
+-    const int mel_threads = workers > 1 ? threads : 0;
++    const int mel_threads = workers > 1 ? threads : 6;
+     auto run_batch = [&](cohere_v2_context* c, size_t g0, std::vector<decoded_piece>& result) {
+         auto encode = [&](chunk_state& st) {
+             const auto t0 = clk::now();

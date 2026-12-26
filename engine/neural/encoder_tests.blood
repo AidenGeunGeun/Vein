@@ -1,0 +1,18 @@
+namespace neural
+
+test "Vein uses the Neural Engine of the chips it knows" {
+    for chip in ["Apple M1", "Apple M4 Pro", "Apple M5 Max", "Apple A18 Pro"] { assert is_known(chip) }
+    for chip in ["Apple M6", "Apple M6 Pro", "Apple M10", "Apple A19 Pro", "Apple Paravirtual device", ""] { assert !is_known(chip) }
+}
+
+/// An encoder of `layers` layers that fails as soon as it runs: its models were never opened.
+pub fn pretended(gpu: metal.Gpu, layers: u64) -> Encoder needs { Sys, metal.Sys } fails { metal.Error } {
+    let sections = [
+        Section {
+            model: Model { obj: Sys.alloc(Sys.model_class()) }, first: i * SECTION
+            input: Layout.new(.F32, [1, 3500, 128]), output: Layout.new(.F16, [1, 1280, 1, 438])
+        }
+        for i in 0..layers / SECTION
+    ]
+    Encoder { refused: .None, sections, between: [], count: gpu.buffer(4, .Shared)? }
+}

@@ -1,0 +1,87 @@
+/// Lets two settings transcribe the same sound in alternating turns, so that whatever else the Mac does slows both.
+namespace vein
+
+/// How one of them did.
+@derive(std.Json) pub struct Raced {
+    pub settings: schedule.Settings
+    /// Seconds of sound that became text in a second, from start to end, turn by turn.
+    pub speeds: Vec<f64>
+    /// Share of the time in which each unit was busy. The one that waits could take over work.
+    pub gpu_busy: f64
+    pub neural_busy: f64
+    /// Whether no part's text was a wrong one, as a tuning judges it, also of a part by itself.
+    pub text_right: bool
+    /// Letters that were wrong, left out or too many, as a share of those that were said, in the worst turn.
+    pub wrong_letters: f64
+}
+
+pub fn Raced.fastest(r: Raced) -> f64 { r.speeds.fold(0.0, |best, s| std.num.max(best, s)) }
+
+/// Whether every turn was faster than every turn of the other.
+pub fn Raced.beats(r: Raced, other: Raced) -> bool {
+    let best = other.fastest()
+    r.speeds.all(|s| s > best)
+}
+
+/// Whether its text is right, with about as few wrong letters as the other's. Rounding differs with the settings, so a few always change.
+pub fn Raced.as_right(r: Raced, other: Raced) -> bool { r.text_right && r.wrong_letters <= other.wrong_letters + 0.01 }
+
+/// Another and a longer sound than the one that settings were tried with: the parts in the other order and twice over, then the short
+/// last one. The engine cuts it between the same sentences, because each part begins with silence (tools/convert/clip.py).
+pub fn Clip.turned(c: Clip) -> Clip needs { audio.Sys } {
+    let samples: Vec<f32> = []
+    let texts: Vec<str> = []
+    let last = c.parts.len() - 1
+    for i in 0..2 * last {
+        let part = last - 1 - i % last
+        for x in c.samples[c.parts[part].start..c.parts[part + 1].start] { samples.push(x) }
+        texts.push(c.texts[part].clone())
+    }
+    for x in c.samples[c.parts[last].start..] { samples.push(x) }
+    texts.push(c.texts[last].clone())
+    Clip { parts: audio.split(samples), samples, texts, prompt: c.prompt.clone() }
+}
+
+/// Lets `now` and `tried` take `turns` turns each. Like [[Tuning.find]] it loads engines of its own: one for each turn where the two differ in the
+/// kernel, which an engine is loaded with.
+pub fn race(
+    device: metal.Gpu, m: model.Model, folder: str, encoder: Option<neural.Encoder>, c: Clip, now: schedule.Settings, tried: schedule.Settings, turns: u64
+    progress: schedule.Progress
+) -> (Raced, Raced)
+    needs { neural.Sys, metal.Sys, audio.Sys, std.sys.Fs, std.Unsafe, std.tasks.Tasks }
+    fails { Stopped, metal.Error, neural.Error, model.Error, audio.Error }
+{
+    let said = letters(std.text.join(c.texts, " "))
+    let runners: Vec<Raced> = [Raced { settings: s, speeds: [], gpu_busy: 0.0, neural_busy: 0.0, text_right: true, wrong_letters: 0.0 } for s in [now, tried]]
+    let together = if now.multiply == tried.multiply { turns * 2 } else { 1 }
+    for engine in 0..turns * 2 / together {
+        let from = engine * together
+        let e = Engine.load(device, m, folder, runners[(from + 1) / 2 % 2].settings.multiply)?
+        defer Engine.close(move e)
+        for turn in from..from + together {
+            // The order turns around, for a Mac that gets slower or faster meanwhile.
+            let i = (turn + 1) / 2 % 2
+            // One part by itself, which other kernels of the decoder write. It also warms up what the turn would wait for.
+            let first = e.recite(runners[i].settings, encoder, c, 1, progress)?
+            let start = metal.now()
+            let heard = e.hear(runners[i].settings, encoder, c.samples, c.parts, c.prompt, progress)?
+            let seconds = metal.now() - start
+            runners[i].speeds.push(rounded(c.seconds() / seconds, 10.0))
+            runners[i].gpu_busy += heard.trace.busy(.Gpu) / seconds / turns.to_f64()
+            runners[i].neural_busy += heard.trace.busy(.Neural) / seconds / turns.to_f64()
+            let texts: Vec<str> = [s.text() for s in heard.said]
+            if first.seconds == f64.INFINITY || !are_right(c.texts, texts) { runners[i].text_right = false }
+            let wrong = distance(said, letters(std.text.join(texts, " "))).to_f64() / said.len().to_f64()
+            runners[i].wrong_letters = std.num.max(runners[i].wrong_letters, wrong)
+        }
+    }
+    for i in 0..2 {
+        runners[i].gpu_busy = rounded(runners[i].gpu_busy, 1000.0)
+        runners[i].neural_busy = rounded(runners[i].neural_busy, 1000.0)
+        runners[i].wrong_letters = rounded(runners[i].wrong_letters, 1000.0)
+    }
+    (runners[0].clone(), runners[1].clone())
+}
+
+/// To a tenth or a thousandth. Nobody can measure more here.
+priv fn rounded(x: f64, parts: f64) -> f64 { (x * parts).round() / parts }

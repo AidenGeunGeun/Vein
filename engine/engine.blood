@@ -1,0 +1,223 @@
+/// From sound in memory to text.
+namespace vein
+
+/// Everything loaded once. While requests come, [[keep_ready]] should run beside it on `memory`.
+pub linear struct Engine {
+    pub multiply: encoder.Multiply
+    priv owner: metal.Owner
+    pub memory: metal.Reach
+    priv gpu: schedule.Gpu
+    priv mel: audio.Mel
+    priv vocabulary: decoder.Vocabulary
+    priv aligner: align.Aligner
+    priv end: u32
+}
+
+/// A word as it stands in the text, with the space before it and the punctuation after it, and from when to when it is said, in samples
+/// of the sound that the engine was given. Chinese and Japanese have one for every letter.
+pub struct Word { pub text: str, pub start: u64, pub end: u64 }
+
+/// What was said in one part, up to where the next one starts if they share sound. `cut`: the decoder had no room for all of it. `sure`: how
+/// likely the model finds its own text, which tells of two texts of one part the better one ([[decoder.Text]]).
+pub struct Said { pub part: audio.Part, pub words: Vec<Word>, pub cut: bool = false, pub sure: f32 = 0.0 }
+
+pub fn Said.text(s: Said) -> str { std.text.join([w.text.clone() for w in s.words], "") }
+
+/// A recording's text, part by part, and how it came about.
+pub struct Heard { pub said: Vec<Said>, pub tokens: u64, pub trace: schedule.Trace }
+
+/// `m`, opened from `folder`, must stay open until the engine is closed.
+pub fn Engine.load(device: metal.Gpu, m: model.Model, folder: str, multiply: encoder.Multiply) -> Engine
+    needs { metal.Sys, audio.Sys, std.sys.Fs, std.Unsafe } fails { metal.Error, model.Error, audio.Error }
+{
+    let mel = audio.Mel.new(m.floats("mel.window", [400])?, m.floats("mel.filters", [audio.BINS, 257])?)?
+    let vocabulary = decoder.Vocabulary.open(folder)?
+    let aligner = align.Aligner.open(folder)?
+    errdefer align.Aligner.close(move aligner)
+    let owner = metal.Owner.new()
+    errdefer metal.Owner.release(move owner)
+    let gpu = schedule.Gpu.load(device, owner, m, multiply)?
+    let memory = device.owned_by(owner).reach(gpu.memory())?
+    Engine { multiply, owner, memory, gpu, mel, vocabulary, aligner, end: m.end() }
+}
+
+/// Frees its memory. No [[keep_ready]] may still run on it.
+pub fn Engine.close(move e: Engine) needs { metal.Sys } {
+    let Engine { owner, aligner, .. } = e
+    aligner.close()
+    owner.release()
+}
+
+/// Seconds for which the memory stays in the GPU's reach after a request.
+priv const LINGER: f64 = 300.0
+
+/// Spares requests that come after a pause the time to bring `memory` back into the GPU's reach: holds it from every word on
+/// `used` for five minutes, then lets macOS have it for others. Takes no time of the GPU. Returns when `used` closes.
+pub fn keep_ready(memory: metal.Reach, used: std.sync.Channel<()>) needs { metal.Sys } {
+    loop {
+        used.recv() catch { std.sync.ChannelClosed { .. } => return }
+        let until = metal.now() + LINGER
+        while metal.now() < until {
+            memory.hold()
+            match used.recv_timeout(500_000_000) {
+                .Ok(_) => until = metal.now() + LINGER
+                .Err(.Timeout) => {}
+                .Err(.Closed) => break
+            }
+        }
+        memory.let_go()
+    }
+}
+
+/// Somebody set `stop` in the recording's [[schedule.Progress]].
+@derive(Copy) pub struct Stopped {}
+
+/// What is said in each of the `parts`, which are in order. Two that share sound are joined there, so that every word is in one of them only.
+/// The GPU works alone without the encoder for the Neural Engine, and one that has fewer layers than the settings ask for runs those. A new
+/// `progress` tells others how far it is and lets them stop it. The engine is the one loaded with the settings' kernel.
+pub fn Engine.hear(
+    mut e: Engine, settings: schedule.Settings, encoder: Option<neural.Encoder>, samples: [f32], parts: [audio.Part], prompt: [u32], progress: schedule.Progress
+) -> Heard
+    needs { neural.Sys, metal.Sys, audio.Sys, std.Unsafe, std.tasks.Tasks } fails { metal.Error, neural.Error, Stopped }
+    requires settings.multiply == e.multiply
+{
+    let (texts, heard) = listen(mut e.gpu, e.vocabulary, e.aligner, e.mel, e.end, settings, encoder, samples, parts, prompt, progress)?
+    if progress.stop.load(.Relaxed) { fail Stopped {} }
+    for i in 1..parts.len() {
+        if parts[i].start >= parts[i - 1].end { continue }
+        heard.said[i - 1].part.end = parts[i].start
+        // A text that was cut has no words at its end to find again.
+        if heard.said[i - 1].cut { continue }
+        let (before, after) = decoder.meet(texts[i - 1], texts[i])
+        texts[i - 1] = before
+        texts[i] = after
+    }
+    for i in 0..parts.len() { heard.said[i].words = words(texts[i], parts[i]) }
+    in_order(mut heard.said)
+    // Where only the room is left, the model sometimes makes up a sentence, because of what it heard before. Heard again with less around it,
+    // the same sound gives it no word or another one each time, and a real remark never none (docs/evidence.md).
+    let doubtful = [r for r in lone_sentences(heard.said) if audio.is_quiet(samples, r) && r.end - r.start + 2 * PAUSE <= audio.LONGEST]
+    if doubtful.is_empty() { return heard }
+    let near: Vec<audio.Part> = []
+    for d in doubtful {
+        for more in AROUND { near.push(audio.Part { start: d.start.saturating_sub(more), end: std.num.min(d.end + more, samples.len()) }) }
+    }
+    let (again, _) = listen(mut e.gpu, e.vocabulary, e.aligner, e.mel, e.end, settings, .None, samples, near, prompt, progress)?
+    if progress.stop.load(.Relaxed) { fail Stopped {} }
+    leave_out(mut heard.said, [doubtful[i / AROUND.len()] for i in 0..near.len() if is_wordless(again[i].text)])
+    heard
+}
+
+/// With how much of the sound before and after it a sentence is heard again.
+priv const AROUND: [u64; 3] = [audio.RATE / 2, audio.RATE * 3 / 4, audio.RATE]
+
+/// From where to where whole sentences are said with a [[PAUSE]] before and after them. A piece of a sentence is none: its words may be said
+/// where the rest is, and have their time from a mistake.
+priv fn lone_sentences(said: [Said]) -> Vec<audio.Part> {
+    let words: Vec<Word> = []
+    for s in said { for w in s.words { words.push(w.clone()) } }
+    let all: Vec<audio.Part> = []
+    let first: u64 = 0
+    for i in 0..words.len() {
+        let next = i + 1
+        if next < words.len() && words[next].start < words[i].end + PAUSE { continue }
+        if (first == 0 || decoder.ends_sentence(words[first - 1].text, " ")) && decoder.ends_sentence(words[i].text, " ") {
+            all.push(audio.Part { start: words[first].start, end: words[i].end })
+        }
+        first = next
+    }
+    all
+}
+priv const PAUSE: u64 = audio.RATE
+
+priv fn is_wordless(text: str) -> bool {
+    for c in text.chars() { if std.text.is_alphanumeric(c) { return false } }
+    true
+}
+
+/// Takes out the words that are said in the `invented` stretches.
+priv fn leave_out(mut said: [Said], invented: [audio.Part]) {
+    for s in mut said {
+        let words = std.mem.take(mut s.words)
+        s.words = [w.clone() for w in words if !invented.any({ r => r.start <= w.start && w.end <= r.end })]
+        // A text has no space before its first word.
+        if !s.words.is_empty() { s.words[0].text = std.text.trim_start(s.words[0].text) }
+    }
+}
+
+/// What the parts say, before the texts of two that share sound have met: each text with its times, and [[Heard]] without words.
+priv fn listen(
+    mut gpu: schedule.Gpu, vocabulary: decoder.Vocabulary, aligner: align.Aligner, mel: audio.Mel, end: u32, settings: schedule.Settings
+    encoder: Option<neural.Encoder>, samples: [f32], parts: [audio.Part], prompt: [u32], progress: schedule.Progress
+) -> (Vec<decoder.Timed>, Heard)
+    needs { neural.Sys, metal.Sys, audio.Sys, std.Unsafe, std.tasks.Tasks } fails { metal.Error, neural.Error }
+{
+    let texts: Vec<decoder.Timed> = [decoder.Timed { text: "", marks: [] } for _ in parts]
+    let said: Vec<Said> = [Said { part, words: [], cut: false } for part in parts]
+    let tokens: u64 = 0
+    let trace = gpu.transcribe(settings, encoder, mel, samples, parts, prompt, end, progress, { ended, stream =>
+        texts[ended.clip] = aligner.time(vocabulary, ended.tokens, parts[ended.clip], stream)
+        said[ended.clip].cut = ended.cut
+        said[ended.clip].sure = ended.sure
+        tokens += ended.tokens.len()
+    })?
+    (texts, Heard { said, tokens, trace })
+}
+
+/// The words of a text of `part`. Some letters have no mark, because the head has no label for them: they are said right after the word
+/// before, or right before the next one if punctuation or nothing is before them.
+priv fn words(t: decoder.Timed, part: audio.Part) -> Vec<Word> {
+    let all: Vec<Word> = []
+    let last = part.start
+    let at: u64 = 0
+    let next: u64 = 0
+    // The words from here on wait for the next one.
+    let waiting: Option<u64> = .Some(0)
+    for w in decoder.words(t.text) {
+        at += w.len()
+        let first = next
+        while next < t.marks.len() && t.marks[next].at < at { next += 1 }
+        let start = last
+        if next > first {
+            start = t.marks[first].start
+            if waiting is .Some(from) {
+                for i in from..all.len() {
+                    all[i].start = std.num.clamp(start.saturating_sub((all.len() - i) * LETTER), last, start)
+                    all[i].end = all[i].start
+                }
+            }
+            last = t.marks[next - 1].end
+            waiting = .None
+        }
+        all.push(Word { text: w.clone(), start, end: last })
+        if waiting is .None && !std.text.is_alphanumeric(last_letter(w)) { waiting = .Some(all.len()) }
+    }
+    all
+}
+
+/// Samples that a Chinese or Japanese character takes about.
+priv const LETTER: u64 = 3200
+
+priv fn last_letter(text: str) -> std.text.Char {
+    let last: std.text.Char = ' '
+    for c in text.chars() { last = c }
+    last
+}
+
+/// Two texts can put the sound that they share at slightly different times. The earlier time holds, because who jumps to a word wants to
+/// hear its beginning.
+priv fn in_order(mut said: [Said]) {
+    let next = u64.MAX
+    for i in 0..said.len() {
+        let part = said.len() - 1 - i
+        for j in 0..said[part].words.len() {
+            let word = said[part].words.len() - 1 - j
+            let w = said[part].words[word]
+            let start = std.num.min(w.start, next)
+            let end = std.num.clamp(w.end, start, next)
+            said[part].words[word].start = start
+            said[part].words[word].end = end
+            next = start
+        }
+    }
+}

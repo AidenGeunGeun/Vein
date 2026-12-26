@@ -1,0 +1,48 @@
+namespace record
+
+priv shareable extern service Player {
+    priv fn play(to: u64, @ptr sound: [f32], bytes: u64) -> u64 = "memcpy"
+    priv fn list(to: u64, @ptr numbers: [u64], bytes: u64) -> u64 = "memcpy"
+}
+
+test "every block arrives whole and in order as the mean of all its channels, or is counted as lost" {
+    provide { Realtime, Memory, Player, std.tasks.PoolTasks } {
+        let frames: u64 = 96
+        let sent: u64 = 300000
+        let h = Handover.open(8, frames)?
+        defer Handover.close(move h)
+        let places = h.places
+        // Stands in for Core Audio's own memory. A stream of two channels, one that is switched off, and one of a single channel. In
+        // block n the channels hold n, 0 and 2n.
+        let theirs = Memory.map(0, 1 << 14, READ_AND_WRITE, PRIVATE_AND_EMPTY, -1, 0)
+        defer { let _ = Memory.unmap(theirs, 1 << 14) }
+        let pair = theirs + 1024
+        let single = theirs + 4096
+        let _ = Player.list(theirs, [3, 2 | 768 << 32, pair, 1, 0, 1 | 384 << 32, single], 56)
+        scope {
+            let playing = fork {
+                for n in 0..sent {
+                    let both: Vec<f32> = [if i % 2 == 0 { n.to_f32() } else { 0.0 } for i in 0..2 * frames]
+                    let _ = Player.play(pair, both, 768)
+                    let _ = Player.play(single, Vec.filled(frames, 2.0 * n.to_f32()), 384)
+                    let _ = sound_arrived(0, 0, theirs, Moment { sample: n.to_f64(), host: n }, 0, 0, places)
+                }
+            }
+            let sound = Vec.filled(frames, 0.0f32)
+            let next: u64 = 0
+            let taken: u64 = 0
+            while taken + h.lost() < sent {
+                let .Some(block) = h.take(mut sound) else { continue }
+                assert block.at.host >= next
+                assert block == Block { at: Moment { sample: block.at.host.to_f64(), host: block.at.host }, channels: 3, frames }
+                for x in sound { assert x == block.at.host.to_f32() }
+                next = block.at.host + 1
+                taken += 1
+            }
+            playing.join_ok()
+            assert taken + h.lost() == sent
+            // The first eight found every slot empty.
+            assert taken >= 8
+        }
+    }
+}

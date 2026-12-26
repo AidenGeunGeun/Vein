@@ -1,0 +1,517 @@
+/// The encoder on the GPU: normalized log-mel in, encoder frames out.
+///
+/// Clips of different lengths run together in one [[Stream]]. Its residual stream is fp32, in groups of 8 frames
+/// (`layout.h`), and passes through 48 layers of four [[Block]]s. Any run of blocks can be recorded, so that another unit
+/// can do those before it.
+///
+/// Record into a `.Concurrent` encoder: each call here ends with the barrier the next one needs.
+namespace encoder
+
+pub const LAYERS: u64 = 48
+pub const WIDTH: u64 = 1280
+/// The residual stream after this many layers tells when each word is said (engine/align).
+pub const TIMED: u64 = 9
+/// Frames of the residual stream that share a group. Clips start on one.
+pub const GROUP: u64 = 8
+/// Mel frames per encoder frame.
+pub const SUBSAMPLING: u64 = 8
+/// Encoder frames of the longest part of a recording: 438.
+pub const LONGEST: u64 = frames_of(audio.frames(audio.LONGEST))
+
+priv const FEED: u64 = 3840
+priv const HEADS: u64 = 8
+priv const HEAD: u64 = 160
+priv const ROPE_THETA: f64 = 10000.0
+priv const MAX_FRAMES: u64 = 512
+priv const SUB_CHANNELS: u64 = 256
+/// Bytes of a group's summed squares.
+priv const SQUARES: u64 = WIDTH / 8 * GROUP * 4
+
+/// The parts of a layer, in the order they run. Each adds its result to the residual stream.
+@derive(Copy) priv enum Kind { FirstFeedForward, Attention, Convolution, SecondFeedForward }
+@derive(Copy) priv struct Block { priv layer: u64, priv kind: Kind }
+
+/// Blocks in a layer, one of each kind.
+pub const KINDS: u64 = 4
+/// Blocks count from 0 across all layers, so a run of them may start and end inside a layer.
+pub const BLOCKS: u64 = LAYERS * KINDS
+
+priv fn Block.at(index: u64) -> Block {
+    let kind: Kind = match index % KINDS { 0 => .FirstFeedForward, 1 => .Attention, 2 => .Convolution, _ => .SecondFeedForward }
+    Block { layer: index / KINDS, kind }
+}
+
+/// What a multiply does with its result; the numbers are `multiply.metal`'s.
+@derive(Copy, Eq) priv enum Finish { Keep, Silu, Swiglu, Glu, Float, Add, Queries, Keys }
+
+priv fn Finish.code(f: Finish) -> i32 { match f { .Keep => 0, .Silu => 1, .Swiglu => 2, .Glu => 3, .Float => 4, .Add => 5, .Queries => 6, .Keys => 7 } }
+priv fn Finish.halves(f: Finish) -> u64 { match f { .Swiglu | .Glu | .Queries | .Keys => 2, _ => 1 } }
+
+/// What adds up the products of the layers' matrices (multiply.metal). `Simdgroups` is made for M1 to M4. `Tensor32` and `Tensor64`
+/// reach the matrix hardware of M5 and M6 and take so many frames at once; other chips compute the same with them, but slower.
+@derive(Copy, Eq, Show, cli.Value, std.Json) pub enum Multiply { Simdgroups, Tensor32, Tensor64 }
+
+/// The name of the variant.
+pub fn Multiply.name(m: Multiply) -> str { match m { .Simdgroups => "Simdgroups", .Tensor32 => "Tensor32", .Tensor64 => "Tensor64" } }
+
+/// The most groups of frames that a threadgroup of [[Pipelines]] takes.
+priv const MOST_GROUPS: u64 = 8
+
+/// A multiply for `groups` groups of frames at a time, and one for what is left of a clip.
+/// The tensor kernels have none for the rest: they read past the clip's end and leave those results out.
+@derive(Copy) priv struct Pipelines { whole: metal.Pipeline, rest: metal.Pipeline, groups: u64 }
+@derive(Copy) priv struct Kernel { int8: bool, finish: Finish, bias: bool, pipelines: Pipelines }
+
+/// A matrix in the order its kernel reads it (pack.metal).
+priv struct Weight {
+    outputs: u64
+    inputs: u64
+    /// Threadgroups that share the outputs.
+    across: u64
+    pipelines: Pipelines
+    at: u64
+    /// Of an int8 matrix, else it is fp16.
+    scales: Option<u64>
+    bias: u64
+}
+
+priv struct Layer {
+    norms: [u64; 4]
+    /// The first multiply of each block, for the attention that of its values.
+    expand: [Weight; 4]
+    project: [Weight; 4]
+    queries: Weight
+    keys: Weight
+    q_norm: u64
+    k_norm: u64
+    depthwise: u64
+    depthwise_bias: u64
+}
+
+pub struct Encoder {
+    priv weights: metal.Buffer
+    priv turn: metal.Buffer
+    priv layers: Vec<Layer>
+    priv out_norm: u64
+    priv sub: Subsampler
+    priv norm: metal.Pipeline
+    priv attention: metal.Pipeline
+    priv depthwise: metal.Pipeline
+    priv finish: metal.Pipeline
+    priv residual_in: metal.Pipeline
+    priv residual_out: metal.Pipeline
+}
+
+priv struct Subsampler {
+    mel: metal.Pipeline
+    down: metal.Pipeline
+    /// Weights of the three 3x3 convolutions, then their biases.
+    kernels: [u64; 3]
+    biases: [u64; 3]
+    points: [Weight; 2]
+    out: Weight
+}
+
+/// The encoder of model `m`, which must stay open as long as this is used.
+pub fn Encoder.load(gpu: metal.Gpu, m: model.Model, weights: Weights) -> Encoder
+    needs { metal.Sys, std.Unsafe } fails { metal.Error, model.Error }
+{
+    let loader = Loader { gpu, multiply: weights.multiply, kernels: [] }
+    let layers: Vec<Layer> = []
+    for i in 0..LAYERS { layers.push(loader.layer(m, i)?) }
+    // Its few fp16 products are not worth a second kernel.
+    let small = Loader { gpu, multiply: .Simdgroups, kernels: [] }
+    let sub = small.subsampler(m)?
+    let turn = gpu.buffer(MAX_FRAMES * HEAD / 2 * 8, .Shared)?
+    turn.write_floats(0, turns())
+    let plain: metal.Constant = .Bool { index: 0, value: weights.multiply != .Simdgroups }
+    Encoder {
+        weights: weights.buffer, turn, sub, layers
+        out_norm: m.vector("enc.out_norm", WIDTH)?
+        norm: gpu.pipeline("encoder_norm", [plain])?
+        attention: gpu.pipeline("encoder_attention", [plain])?
+        depthwise: gpu.pipeline("encoder_depthwise", [plain])?
+        finish: gpu.pipeline("encoder_finish", [])?
+        residual_in: gpu.pipeline("encoder_from_channels", [])?
+        residual_out: gpu.pipeline("encoder_to_channels", [])?
+    }
+}
+
+/// Cosines and sines of the rotary embedding, `[frames / 8][HEAD / 2][cos, sin][8 frames]`.
+priv fn turns() -> Vec<f32> {
+    let half = HEAD / 2
+    let out: Vec<f32> = [0.0 for _ in 0..MAX_FRAMES * half * 2]
+    for i in 0..half {
+        let rate = 1.0 / std.f64.pow(ROPE_THETA, (2 * i).to_f64() / HEAD.to_f64())
+        for t in 0..MAX_FRAMES {
+            let angle = t.to_f64() * rate
+            let at = (t / GROUP * half + i) * 2 * GROUP + t % GROUP
+            out[at] = angle.cos().to_f32()
+            out[at + GROUP] = angle.sin().to_f32()
+        }
+    }
+    out
+}
+
+/// Finds the matrices, and makes each kernel they need once.
+priv struct Loader { gpu: metal.Gpu, multiply: Multiply, kernels: Vec<Kernel> }
+
+priv fn Loader.layer(mut l: Loader, m: model.Model, i: u64) -> Layer
+    needs { metal.Sys } fails { metal.Error, model.Error }
+{
+    let p = "enc.$i."
+    Layer {
+        norms: [
+            m.vector("${p}norm_feed_forward1", WIDTH)?, m.vector("${p}norm_self_att", WIDTH)?
+            m.vector("${p}norm_conv", WIDTH)?, m.vector("${p}norm_feed_forward2", WIDTH)?
+        ]
+        expand: [
+            l.weight(m, "${p}ff1.gu", FEED, WIDTH, .Swiglu)?, l.place(m, "${p}attn.v", WIDTH, WIDTH, .Keep, .None)?
+            l.weight(m, "${p}conv.pw1", WIDTH, WIDTH, .Glu)?, l.weight(m, "${p}ff2.gu", FEED, WIDTH, .Swiglu)?
+        ]
+        project: [
+            l.weight(m, "${p}ff1.down", WIDTH, FEED, .Add)?, l.weight(m, "${p}attn.o", WIDTH, WIDTH, .Add)?
+            l.weight(m, "${p}conv.pw2", WIDTH, WIDTH, .Add)?, l.weight(m, "${p}ff2.down", WIDTH, FEED, .Add)?
+        ]
+        queries: l.place(m, "${p}attn.q", WIDTH / 2, WIDTH, .Queries, .None)?
+        keys: l.place(m, "${p}attn.k", WIDTH / 2, WIDTH, .Keys, .None)?
+        q_norm: m.vector("${p}attn.qn", HEAD)?
+        k_norm: m.vector("${p}attn.kn", HEAD)?
+        depthwise: m.place("${p}conv.dw.w", [WIDTH, 9], .F32)?
+        depthwise_bias: m.vector("${p}conv.dw.b", WIDTH)?
+    }
+}
+
+priv fn Loader.subsampler(mut l: Loader, m: model.Model) -> Subsampler
+    needs { metal.Sys } fails { metal.Error, model.Error }
+{
+    Subsampler {
+        mel: l.gpu.pipeline("encoder_subsample_mel", [])?
+        down: l.gpu.pipeline("encoder_subsample", [])?
+        kernels: [m.place("sub.conv0.w", [SUB_CHANNELS, 9], .F32)?, m.place("sub.dw1.w", [SUB_CHANNELS, 9], .F32)?, m.place("sub.dw2.w", [SUB_CHANNELS, 9], .F32)?]
+        biases: [m.vector("sub.conv0.b", SUB_CHANNELS)?, m.vector("sub.dw1.b", SUB_CHANNELS)?, m.vector("sub.dw2.b", SUB_CHANNELS)?]
+        points: [
+            l.weight(m, "sub.pw1", SUB_CHANNELS, SUB_CHANNELS, .Silu)?
+            l.weight(m, "sub.pw2", SUB_CHANNELS, SUB_CHANNELS, .Silu)?
+        ]
+        out: l.weight(m, "sub.out", WIDTH, 16 * SUB_CHANNELS, .Float)?
+    }
+}
+
+/// The matrix `name` with its bias.
+priv fn Loader.weight(mut l: Loader, m: model.Model, name: str, outputs: u64, inputs: u64, finish: Finish) -> Weight
+    needs { metal.Sys } fails { metal.Error, model.Error }
+{
+    let bias = m.vector("$name.b", outputs * finish.halves())?
+    l.place(m, name, outputs, inputs, finish, .Some(bias))?
+}
+
+priv fn Loader.place(mut l: Loader, m: model.Model, name: str, outputs: u64, inputs: u64, finish: Finish, bias: Option<u64>) -> Weight
+    needs { metal.Sys } fails { metal.Error, model.Error }
+{
+    let matrix = m.matrix("$name.packed.w", outputs * finish.halves(), inputs)?
+    let scales: Option<u64> = match matrix.storage {
+        .I8 { scales } => .Some(scales)
+        .F16 => .None
+        _ => fail model.Error { what: "the encoder reads $name as int8 or fp16 only" }
+    }
+    Weight {
+        outputs, inputs, across: outputs * finish.halves() / 64, pipelines: l.pipelines(scales is .Some(_), finish, bias is .Some(_))?
+        at: matrix.at, scales, bias: bias ?? 0
+    }
+}
+
+priv fn Loader.pipelines(mut l: Loader, int8: bool, finish: Finish, bias: bool) -> Pipelines
+    needs { metal.Sys } fails { metal.Error }
+{
+    for k in l.kernels {
+        if k.int8 == int8 && k.finish == finish && k.bias == bias { return k.pipelines }
+    }
+    let constants: [metal.Constant; 3] = [
+        .Bool { index: 0, value: int8 }, .Int { index: 1, value: finish.code() }, .Bool { index: 2, value: bias }
+    ]
+    let name = if finish.halves() == 2 { "encoder_multiply_paired" } else { "encoder_multiply" }
+    let (whole, rest, groups): (str, str, u64) = match l.multiply {
+        .Simdgroups => ("16", "8", 2)
+        .Tensor32 => ("tensor_32", "tensor_32", 4)
+        .Tensor64 => ("tensor_64", "tensor_64", MOST_GROUPS)
+    }
+    let pipelines = Pipelines {
+        whole: l.gpu.pipeline("${name}_$whole", constants)?, rest: l.gpu.pipeline("${name}_$rest", constants)?, groups
+    }
+    l.kernels.push(Kernel { int8, finish, bias, pipelines })
+    pipelines
+}
+
+/// A clip in a [[Stream]]: its first group and its encoder frames.
+@derive(Copy, Eq, Show) pub struct Clip { pub group: u64, pub frames: u64 }
+
+priv fn Clip.groups(c: Clip) -> u64 { groups_of(c.frames) }
+pub fn groups_of(frames: u64) -> u64 { (frames + GROUP - 1) / GROUP }
+
+/// Encoder frames of a clip of `mel` frames.
+pub fn frames_of(mel: u64) -> u64 { (mel + SUBSAMPLING - 1) / SUBSAMPLING }
+
+/// The residual stream of the clips being encoded, with the scratch memory their blocks need.
+pub struct Stream {
+    /// fp32, `[groups][WIDTH][8 frames]`.
+    pub residual: metal.Buffer
+    /// The next block's input and the squares it is normalized by, as `layout.h` describes. After them, half as many of the
+    /// queries and then of the keys: `[groups][WIDTH / 16][8 frames]`, each a sum over 16 values of a head.
+    priv input: metal.Buffer
+    priv squares: metal.Buffer
+    priv wide: metal.Buffer
+    priv narrow: metal.Buffer
+    priv capacity: u64
+    priv clips: Vec<Clip>
+    priv groups: u64
+}
+
+/// Room for `groups` groups of 8 encoder frames in all, a clip of 35 s taking 55.
+pub fn Stream.new(gpu: metal.Gpu, groups: u64) -> Stream needs { metal.Sys } fails { metal.Error } {
+    // The subsampler runs clip by clip: its maps take 32 bins of 16 frames for each group.
+    let map = std.num.min(groups, groups_of(MAX_FRAMES)) * 2 * 32 * SUB_CHANNELS * GROUP * 2
+    let read = groups + MOST_GROUPS - 1
+    Stream {
+        residual: gpu.buffer(groups * WIDTH * GROUP * 4, .Shared)?
+        input: gpu.buffer(read * WIDTH * GROUP * 2, .Private)?
+        squares: gpu.buffer(groups * SQUARES * 2, .Private)?
+        wide: gpu.buffer(std.num.max(read * FEED * GROUP * 2, map), .Private)?
+        narrow: gpu.buffer(std.num.max(read * WIDTH * GROUP * 2, map), .Private)?
+        capacity: groups, clips: [], groups: 0
+    }
+}
+
+pub fn Encoder.memory(e: Encoder) -> Vec<metal.Buffer> { [e.weights, e.turn] }
+pub fn Stream.memory(s: Stream) -> Vec<metal.Buffer> { [s.residual, s.input, s.squares, s.wide, s.narrow] }
+
+/// Lays out clips of these many encoder frames, up to 512 each, for what is recorded next.
+pub fn Stream.arrange(mut s: Stream, frames: [u64]) {
+    s.clips.clear()
+    let group: u64 = 0
+    for f in frames {
+        assert f > 0 && f <= MAX_FRAMES
+        s.clips.push(Clip { group, frames: f })
+        group += groups_of(f)
+    }
+    assert group <= s.capacity
+    s.groups = group
+}
+
+pub fn Stream.clips(s: Stream) -> [Clip] { s.clips.view_of() }
+
+/// Normalized log-mel, fp32 `[frames, 128]`, `at` bytes into `buffer`.
+@derive(Copy) pub struct Mel { pub buffer: metal.Buffer, pub at: u64, pub frames: u64 }
+
+/// Records the whole encoder: clip `i` of the stream from `mels[i]` to fp32 rows of 1280, `outs[i]` bytes into `out`.
+pub fn Encoder.encode(e: Encoder, enc: metal.Encoder, mut s: Stream, mels: [Mel], out: metal.Buffer, outs: [u64])
+    needs { metal.Sys }
+{
+    let frames: Vec<u64> = [frames_of(m.frames) for m in mels]
+    s.arrange(frames)
+    for i in 0..mels.len() { e.subsample(enc, s, s.clips[i], mels[i]) }
+    e.blocks(enc, s, 0, BLOCKS, [])
+    for i in 0..mels.len() { e.finish(enc, s, s.clips[i], out, outs[i]) }
+}
+
+/// Records one clip's convolutions into its part of the residual stream.
+pub fn Encoder.subsample(e: Encoder, enc: metal.Encoder, s: Stream, clip: Clip, mel: Mel) needs { metal.Sys } {
+    let frames2 = (mel.frames + 3) / 4
+    let groups2 = groups_of(frames2)
+    let groups = clip.groups()
+    // To the multiply a map is one long clip: 32 bins, then 16, of every 8 frames are a group each.
+    enc.set_pipeline(e.sub.mel)
+    enc.set_buffer(0, mel.buffer, mel.at)
+    enc.set_buffer(1, s.wide, 0)
+    for i in 0..2 {
+        enc.set_buffer(2 + 2 * i, e.weights, e.sub.kernels[i])
+        enc.set_buffer(3 + 2 * i, e.weights, e.sub.biases[i])
+    }
+    enc.set_words(6, [mel.frames.to_u32()])
+    enc.dispatch(metal.Size { w: 8, h: SUB_CHANNELS / 32, d: groups2 * GROUP }, metal.Size { w: 32 })
+    enc.barrier()
+    e.multiply(enc, e.sub.points[0], s.wide, s.narrow, 0, [Clip { group: 0, frames: groups2 * 32 * GROUP }], 1.0)
+    enc.barrier()
+    enc.set_pipeline(e.sub.down)
+    enc.set_buffer(0, s.narrow, 0)
+    enc.set_buffer(1, s.wide, 0)
+    enc.set_buffer(2, e.weights, e.sub.kernels[2])
+    enc.set_buffer(3, e.weights, e.sub.biases[2])
+    enc.set_words(4, [frames2.to_u32()])
+    enc.dispatch(metal.Size { w: 4, h: SUB_CHANNELS / 32, d: groups * GROUP }, metal.Size { w: 32 })
+    enc.barrier()
+    e.multiply(enc, e.sub.points[1], s.wide, s.narrow, 0, [Clip { group: 0, frames: groups * 16 * GROUP }], 1.0)
+    enc.barrier()
+    e.multiply(enc, e.sub.out, s.narrow, s.residual, clip.group * WIDTH * GROUP * 4, [Clip { group: 0, frames: groups * GROUP }], 1.0)
+    enc.barrier()
+}
+
+/// Records blocks `from` up to `to` of [[BLOCKS]]. If the last one of layer [[TIMED]] is among them, the stream of each clip after it
+/// goes into its place in `timed` too.
+pub fn Encoder.blocks(e: Encoder, enc: metal.Encoder, s: Stream, from: u64, to: u64, timed: [Channels]) needs { metal.Sys } {
+    if from == to { return }
+    e.normalize(enc, s, Block.at(from))
+    for i in from..to {
+        e.block(enc, s, Block.at(i))
+        if i + 1 == TIMED * KINDS { for k in 0..timed.len() { exchange(enc, e.residual_out, s.residual, residual_at(s.clips[k]), timed[k].buffer, timed[k].at, timed[k].stride, s.clips[k]) } }
+    }
+}
+
+/// Byte offset in the weights of the norm that follows a block.
+priv fn Encoder.next_norm(e: Encoder, b: Block) -> u64 {
+    let next = b.layer * KINDS + b.kind.index() + 1
+    if next == BLOCKS { e.out_norm } else { e.layers[next / KINDS].norms[next % KINDS] }
+}
+
+/// Records the input of block `b`. A block leaves it for the one after it, so only the first of a run needs this.
+priv fn Encoder.normalize(e: Encoder, enc: metal.Encoder, s: Stream, b: Block) needs { metal.Sys } {
+    enc.set_pipeline(e.norm)
+    enc.set_buffer(0, s.residual, 0)
+    enc.set_buffer(1, e.weights, e.layers[b.layer].norms[b.kind.index()])
+    enc.set_buffer(2, s.input, 0)
+    enc.set_buffer(3, s.squares, 0)
+    enc.dispatch(metal.Size { w: s.groups, h: WIDTH / 32 }, metal.Size { w: 32 })
+    enc.barrier()
+}
+
+priv fn Encoder.block(e: Encoder, enc: metal.Encoder, s: Stream, b: Block) needs { metal.Sys } {
+    e.hidden(enc, s, b)
+    let (input, scale): (metal.Buffer, f32) = match b.kind {
+        .FirstFeedForward | .SecondFeedForward => (s.wide, 0.5)
+        .Attention | .Convolution => (s.narrow, 1.0)
+    }
+    // Adds to the residual stream and leaves the next block's input.
+    enc.set_buffer(7, s.input, 0)
+    enc.set_buffer(8, e.weights, e.next_norm(b))
+    enc.set_buffer(9, s.squares, 0)
+    e.multiply(enc, e.layers[b.layer].project[b.kind.index()], input, s.residual, 0, s.clips(), scale)
+    enc.barrier()
+}
+
+/// Records a first multiply of a block, which finishes the norm of its input, into `at` bytes of the wide buffer.
+priv fn Encoder.expand(e: Encoder, enc: metal.Encoder, s: Stream, w: Weight, at: u64) needs { metal.Sys } {
+    enc.set_buffer(6, s.squares, 0)
+    e.multiply(enc, w, s.input, s.wide, at, s.clips(), 1.0)
+}
+
+/// What the last multiply of a block reads: the activated channels of a feed-forward, or the results of heads or
+/// convolutions.
+priv fn Encoder.hidden(e: Encoder, enc: metal.Encoder, s: Stream, b: Block) needs { metal.Sys } {
+    let layer = e.layers[b.layer]
+    let first = layer.expand[b.kind.index()]
+    match b.kind {
+        .FirstFeedForward | .SecondFeedForward => e.expand(enc, s, first, 0)
+        .Attention => {
+            let third = s.groups * WIDTH * GROUP * 2
+            let (query_squares, key_squares) = (s.groups * SQUARES, s.groups * SQUARES * 3 / 2)
+            enc.set_buffer(10, e.turn, 0)
+            enc.set_buffer(8, e.weights, layer.q_norm)
+            enc.set_buffer(9, s.squares, query_squares)
+            e.expand(enc, s, layer.queries, 0)
+            enc.set_buffer(8, e.weights, layer.k_norm)
+            enc.set_buffer(9, s.squares, key_squares)
+            e.expand(enc, s, layer.keys, third)
+            e.expand(enc, s, first, 2 * third)
+            enc.barrier()
+            enc.set_pipeline(e.attention)
+            for clip in s.clips {
+                let at = clip.group * WIDTH * GROUP * 2
+                for i in 0..3 { enc.set_buffer(i, s.wide, i * third + at) }
+                enc.set_buffer(3, s.squares, query_squares + clip.group * SQUARES / 2)
+                enc.set_buffer(4, s.squares, key_squares + clip.group * SQUARES / 2)
+                enc.set_buffer(5, s.narrow, at)
+                enc.set_words(6, [clip.frames.to_u32()])
+                enc.dispatch(metal.Size { w: clip.groups(), h: HEADS }, metal.Size { w: 32 })
+            }
+        }
+        .Convolution => {
+            e.expand(enc, s, first, 0)
+            enc.barrier()
+            enc.set_pipeline(e.depthwise)
+            enc.set_buffer(2, e.weights, layer.depthwise)
+            enc.set_buffer(3, e.weights, layer.depthwise_bias)
+            for clip in s.clips {
+                enc.set_buffer(0, s.wide, clip.group * WIDTH * GROUP * 2)
+                enc.set_buffer(1, s.narrow, clip.group * WIDTH * GROUP * 2)
+                enc.set_words(4, [clip.frames.to_u32()])
+                enc.dispatch(metal.Size { w: clip.groups(), h: WIDTH / 32 }, metal.Size { w: 32 })
+            }
+        }
+    }
+    enc.barrier()
+}
+
+/// Records the final norm of one clip, into fp32 rows of 1280 at byte `at` of `out`.
+pub fn Encoder.finish(e: Encoder, enc: metal.Encoder, s: Stream, clip: Clip, out: metal.Buffer, at: u64)
+    needs { metal.Sys }
+{
+    enc.set_pipeline(e.finish)
+    enc.set_buffer(0, s.residual, clip.group * WIDTH * GROUP * 4)
+    enc.set_buffer(1, e.weights, e.out_norm)
+    enc.set_buffer(2, out, at)
+    enc.dispatch(metal.Size { w: clip.frames }, metal.Size { w: 32 })
+    enc.barrier()
+}
+
+/// fp16 in Core ML's order, `[WIDTH][stride]` with a clip's frames along the stride, `at` bytes into a shared buffer.
+@derive(Copy) pub struct Channels { pub buffer: metal.Buffer, pub at: u64, pub stride: u64 }
+
+/// The first `frames` frames, channel after channel.
+pub fn Channels.read(c: Channels, frames: u64) -> Vec<f32> needs { metal.Sys, std.Unsafe } {
+    let halves = c.buffer.bytes(c.at, WIDTH * c.stride * 2)
+    let all = Vec.filled(WIDTH * frames, 0.0f32)
+    for k in 0..WIDTH {
+        for t in 0..frames { all[k * frames + t] = std.f16.from_bits(std.bytes.load_u16_le(halves, (k * c.stride + t) * 2)).to_f32() }
+    }
+    all
+}
+
+/// Replaces the residual stream of a clip by what another unit left, with the frames past the clip's end that fill its last
+/// group: the multiply pairs frames, and next to a frame of zeros, which a norm turns into huge numbers, its rounding errors
+/// would overflow.
+pub fn Encoder.residual_from_channels(e: Encoder, enc: metal.Encoder, s: Stream, clip: Clip, from: Channels)
+    needs { metal.Sys }
+{
+    exchange(enc, e.residual_in, from.buffer, from.at, s.residual, residual_at(clip), from.stride, clip)
+    enc.barrier()
+}
+
+/// Where the residual stream of a clip begins.
+priv fn residual_at(clip: Clip) -> u64 { clip.group * WIDTH * GROUP * 4 }
+
+/// Copies the stream of a clip with one of the two kernels in exchange.metal.
+priv fn exchange(
+    enc: metal.Encoder, way: metal.Pipeline, from: metal.Buffer, from_at: u64, to: metal.Buffer, to_at: u64, stride: u64, clip: Clip
+)
+    needs { metal.Sys }
+{
+    enc.set_pipeline(way)
+    enc.set_buffer(0, from, from_at)
+    enc.set_buffer(1, to, to_at)
+    enc.set_words(2, [stride.to_u32()])
+    enc.dispatch(metal.Size { w: clip.groups(), h: WIDTH / 32 }, metal.Size { w: 32 })
+}
+
+priv fn Kind.index(k: Kind) -> u64 { match k { .FirstFeedForward => 0, .Attention => 1, .Convolution => 2, .SecondFeedForward => 3 } }
+
+/// Records `x` times a matrix for some clips, `y` starting `at` bytes into its buffer. Products take several groups of frames at
+/// once (`multiply.metal`), never of two clips: the rounding of one would depend on what the other says.
+priv fn Encoder.multiply(e: Encoder, enc: metal.Encoder, w: Weight, x: metal.Buffer, y: metal.Buffer, at: u64, clips: [Clip], scale: f32)
+    needs { metal.Sys }
+{
+    enc.set_buffer(0, x, 0)
+    enc.set_buffer(1, e.weights, w.at)
+    if w.scales is .Some(scales) { enc.set_buffer(2, e.weights, scales) }
+    enc.set_buffer(3, e.weights, w.bias)
+    enc.set_buffer(4, y, at)
+    for clip in clips {
+        let (first, end, whole) = (clip.group, clip.group + clip.groups(), clip.groups() / w.pipelines.groups)
+        let rest = clip.groups() - whole * w.pipelines.groups
+        for (pipeline, from, count) in [(w.pipelines.whole, first, whole), (w.pipelines.rest, end - rest, std.num.min(rest, 1))] {
+            if count == 0 { continue }
+            enc.set_pipeline(pipeline)
+            enc.set_words(5, [w.outputs.to_u32(), w.inputs.to_u32(), from.to_u32(), first.to_u32(), end.to_u32(), scale.to_bits()])
+            enc.dispatch(metal.Size { w: count, h: w.across }, metal.Size { w: 64 })
+        }
+    }
+}

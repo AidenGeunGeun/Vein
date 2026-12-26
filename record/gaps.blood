@@ -1,0 +1,39 @@
+/// What is missing from a recording.
+namespace record
+
+/// A time during which a device was on, in seconds from the start.
+@derive(Copy, Eq, Show) priv struct Want { device: Device, from: f64, until: f64 }
+
+/// Where the sound of one device is missing.
+@derive(Copy, Eq, Show, std.Json) priv struct Hole { device: Device, from: f64, until: f64 }
+
+/// How many wants and holes of a device there are at a moment.
+@derive(Copy) priv struct Cover { wants: i32 = 0, holes: i32 = 0 }
+
+priv fn Cover.heard(c: Cover) -> bool { c.wants > 0 && c.holes == 0 }
+priv fn Cover.lost(c: Cover) -> bool { c.wants > 0 && c.holes > 0 }
+
+/// The gaps that these holes leave in a recording, in order. A side that is off has none, and nobody else is heard then.
+priv fn gaps(holes: [Hole], wants: [Want]) -> Vec<Gap> {
+    let edges: Vec<(f64, Device, Cover)> = []
+    for h in holes { edges.push((h.from, h.device, Cover { holes: 1 })); edges.push((h.until, h.device, Cover { holes: -1 })) }
+    for w in wants { edges.push((w.from, w.device, Cover { wants: 1 })); edges.push((w.until, w.device, Cover { wants: -1 })) }
+    edges.sort_by({ (a: (f64, Device, Cover), b: (f64, Device, Cover)) -> Ordering => a.0.cmp(b.0) })
+    let out: Vec<Gap> = []
+    let mac = Cover {}
+    let microphone = Cover {}
+    let from: f64 = 0.0
+    for (at, device, step) in edges {
+        // The log and the end of a file can tell the same gap, and differ by a rounding.
+        if at - from > 0.001 && (mac.lost() || microphone.lost()) {
+            let side: Option<Device> = if microphone.heard() { .Some(.Mac) } else if mac.heard() { .Some(.Microphone) } else { .None }
+            out.push(Gap { at: from, seconds: at - from, side })
+        }
+        match device {
+            .Mac => mac = Cover { wants: mac.wants + step.wants, holes: mac.holes + step.holes }
+            .Microphone => microphone = Cover { wants: microphone.wants + step.wants, holes: microphone.holes + step.holes }
+        }
+        from = at
+    }
+    out
+}

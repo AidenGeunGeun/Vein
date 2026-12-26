@@ -1,0 +1,8 @@
+/// Shows when the CPU and the GPU work between sound in memory and text.
+Package {
+    name: "vein_measure"
+    src: "."
+    ffi: Ffi {}
+    entry: "vein_measure.main"
+    deps: [Dep { name: "vein", allow_ffi: true }]
+}

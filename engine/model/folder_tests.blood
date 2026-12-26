@@ -1,0 +1,41 @@
+namespace model
+
+/// A model folder in the making: the bytes of `weights.bin` and what `index.json` says of them. Tensors may share bytes, which
+/// keeps a model of the right shapes small.
+pub struct Folder { pub weights: Vec<u8>, priv tensors: Vec<str>, priv packed: Map<str, u64> }
+
+pub fn Folder.new() -> Folder { Folder { weights: [], tensors: [], packed: Map.new() } }
+
+pub fn Folder.tensor(mut f: Folder, name: str, kind: Kind, at: u64, shape: [u64]) {
+    f.tensors.push("\"$name\": {\"dtype\": \"${kind.name()}\", \"offset\": $at, \"shape\": ${shape.to_vec()}}")
+}
+
+/// A quantized matrix and its scales, `at` and `scales` bytes into the weights.
+pub fn Folder.matrix(mut f: Folder, name: str, kind: Kind, rows: u64, cols: u64, at: u64, scales: u64) {
+    f.tensor(name, kind, at, [rows, cols])
+    match kind {
+        .Q4 => f.tensor("$name.s", .F16, scales, [rows, cols / 32, 2])
+        .I8 => f.tensor("$name.s", .F32, scales, [rows])
+        .F16 | .F32 => {}
+    }
+}
+
+/// Adds what a `pack` gives. All layers must have the same numbers, so they share those of the first.
+pub fn Folder.add_packed(mut f: Folder, p: Packed) {
+    let parts = p.name.split(".")
+    let in_layer = try { let _ = std.num.parse_u64(parts[1])?; true } catch { std.Malformed { .. } | std.Overflow { .. } => false }
+    let kind = if in_layer { p.name[parts[0].len() + parts[1].len() + 2..p.name.len()] } else { p.name }
+    if !f.packed.contains(kind) {
+        f.packed.insert(kind.clone(), f.weights.len())
+        f.weights.append_copy(p.codes)
+        f.weights.append_copy(p.scales)
+    }
+    let at = f.packed.get(kind) ?? 0
+    f.matrix(p.name, p.kind, p.rows, p.cols, at, at + p.codes.len())
+}
+
+pub fn Folder.write(f: Folder, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(path)?
+    std.sys.Fs.write(std.path.join(path, "weights.bin"), f.weights)?
+    std.sys.write_text(std.path.join(path, "index.json"), "{\"config\": {\"eos\": 3, \"prompts\": {}}, \"tensors\": {${std.text.join(f.tensors, ", ")}}}")?
+}

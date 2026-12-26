@@ -1,0 +1,155 @@
+/// The window with Vein's settings: a few rows, their names to the left of one line, and to the right of it what one can do.
+namespace window
+
+/// What stands in it. `speed` is the number and what it means for an hour of speech. There is none until Vein is ready.
+/// `language` counts among those with which the window was opened, `prompt` is what a person gives to their agent, and
+/// `updates` whether Vein keeps itself up to date, where it can.
+@derive(Eq) pub struct Settings { pub speed: Option<(str, str)> = .None, pub language: u64 = 0, pub prompt: str = "", pub updates: Option<bool> = .None }
+
+struct Panel { frame: Obj, speed: Obj, number: Obj, hour: Obj, tune: Pill, language: Pill, copy: Pill, daily: Option<Obj> }
+
+priv const PANEL_WIDE: f64 = 660.0
+/// Below the last row.
+priv const REST_BELOW: f64 = 60.0
+/// Title bar and close, and the content up to the top edge.
+priv const PANEL_STYLE: u64 = 3 + 32768
+/// Where the names end and the rest begins, and where the rows stand below the top of the window at its full height.
+priv const NAMES: f64 = 142.0
+priv const THERE: f64 = 170.0
+priv const SPEED_ROW: f64 = 111.0
+/// How much lower the window is without a number, so that all rows are as far apart as the last two.
+priv const LOWER: f64 = LANGUAGE_ROW - SPEED_ROW - (AGENTS_ROW - LANGUAGE_ROW)
+priv const LANGUAGE_ROW: f64 = 204.0
+priv const AGENTS_ROW: f64 = 270.0
+priv const UPDATES_ROW: f64 = 336.0
+priv const NUMBER: f64 = 36.0
+priv const PILL_HIGH: f64 = 33.0
+priv const LONG_PILL: f64 = 192.0
+priv const SHORT_PILL: f64 = 125.0
+
+/// Opens the window with the settings, or brings it to the front.
+pub fn Window.open_settings(mut w: Window, s: Settings) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    if w.panel is .None {
+        w.panel = .Some(Panel.open(Sys.delegate(app())))
+        if w.panel is .Some(p) { Sys.center(p.frame) }
+    }
+    if w.panel is .Some(p) {
+        // What was copied some time ago does not say so any more.
+        if !Sys.is_visible(p.frame) { p.copy.rest(WORDS.copy_for_agents) }
+        Sys.show(p.frame, .None)
+    }
+    w.set(s)
+}
+
+/// Closes them if this key was Escape and meant for them.
+fn Window.close_settings(w: Window, key: Obj) -> bool needs { Sys } {
+    let .Some(p) = w.panel else { return false }
+    let own = Sys.window_of(key) ?? return false
+    if own.raw != p.frame.raw || Sys.key(key) != ESCAPE { return false }
+    Sys.close(p.frame)
+    true
+}
+
+/// Whether the settings are open.
+pub fn Window.sets(w: Window) -> bool needs { Sys } { if w.panel is .Some(p) { Sys.is_visible(p.frame) } else { false } }
+
+pub fn Window.set(mut w: Window, s: Settings) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let .Some(p) = w.panel else { return }
+    if w.settings == s { return }
+    w.settings = s.clone()
+    let spoken = if s.language == 0 { WORDS.detect.clone() } else { w.languages[s.language].clone() }
+    p.language.say(spoken)
+    // VoiceOver stands on the button alone, where the name of the row is not said.
+    Sys.set_name(Sys.cell(p.language.button.view), string("${WORDS.language}: ${spoken}"))
+    if p.daily is .Some(switch) { Sys.set_state(switch, if s.updates == .Some(true) { 1 } else { 0 }) }
+    w.say_speed()
+}
+
+/// The speed, or what the foot says until there is one.
+fn Window.say_speed(w: Window) needs { Sys } {
+    let .Some(p) = w.panel else { return }
+    let known = w.settings.speed is .Some(_)
+    let words = if w.foot.coming is .Some(c) { c.text.clone() } else { "" }
+    let (number, below) = w.settings.speed ?? ("", if words.is_empty() { WORDS.getting_ready.clone() } else { words })
+    Sys.set_content_size(p.frame, Size { w: PANEL_WIDE, h: tall() - if known { 0.0 } else { LOWER } })
+    write(p.speed, WORDS.speed, NAMES - size(p.speed).w, SPEED_ROW)
+    write(p.number, number, THERE, SPEED_ROW)
+    write(p.hour, below, THERE, SPEED_ROW + if known { 30.0 } else { 0.0 })
+    Sys.set_hidden(p.tune.button.view, !known)
+}
+
+/// Lets the person choose a language, below the one that is chosen.
+fn Window.choose_language(w: Window) needs { Sys } {
+    let .Some(p) = w.panel else { return }
+    let choices: Vec<Item> = [
+        Item { title: if i == 0 { WORDS.detect.clone() } else { w.languages[i].clone() }, call: CHOOSE, tag: SPEAK + i.to_i64() } for i in 0..w.languages.len()
+    ]
+    let m = menu("", choices)
+    let all = items(Sys.items_of(m))
+    Sys.set_state(all[w.settings.language], 1)
+    let _ = Sys.pop_up(m, .Some(all[w.settings.language]), Point { x: 20.0, y: PILL_HIGH - 6.0 }, p.language.button.view)
+}
+
+fn Window.copy_introduction(w: Window) needs { Sys } {
+    let .Some(p) = w.panel else { return }
+    copy(w.settings.prompt)
+    p.copy.copied(SHORT_PILL)
+}
+
+priv fn Panel.open(delegate: Obj) -> Panel needs { Sys } {
+    let w = WORDS
+    let whole = Rect { at: Point {}, size: Size { w: PANEL_WIDE, h: tall() } }
+    let frame = Sys.init_window(Sys.alloc(Sys.window_class()), whole, PANEL_STYLE, BUFFERED, true)
+    Sys.set_released_when_closed(frame, false)
+    Sys.set_title(frame, string(w.vein_settings))
+    Sys.set_clear_title_bar(frame, true)
+    let room = plate(PAPER, whole, 0)
+    Sys.set_content(frame, room)
+    let speed = label("Regular", QUIET)
+    let names: Vec<(Obj, str, f64)> = [(speed, w.speed.clone(), SPEED_ROW), (label("Regular", QUIET), w.language.clone(), LANGUAGE_ROW), (label("Regular", QUIET), w.for_agents.clone(), AGENTS_ROW)]
+    let daily: Option<Obj> = .None
+    if updates() {
+        names.push((label("Regular", QUIET), w.updates.clone(), UPDATES_ROW))
+        let switch = Sys.autorelease(Sys.new(Sys.switch_class()))
+        Sys.set_target(switch, delegate)
+        Sys.set_action(switch, .Some(Sys.selector(CHOOSE)))
+        Sys.set_tag(switch, DAILY_COMMAND)
+        Sys.set_name(switch, string(w.updates))
+        let room_for = size(switch)
+        Sys.set_frame(switch, Rect { at: Point { x: THERE, y: whole.size.h - UPDATES_ROW - room_for.h / 2.0 }, size: room_for })
+        Sys.add(room, switch)
+        daily = .Some(switch)
+    }
+    for (l, name, row) in names {
+        Sys.add(room, l)
+        Sys.set_string(l, string(name))
+        write(l, name, NAMES - size(l).w, row)
+    }
+    let (number, hour, others) = (label("ExtraBold", INK), label("Regular", QUIET), label("Regular", QUIET))
+    Sys.set_font(number, font("ExtraBold", NUMBER))
+    for l in [number, hour, others] { Sys.add(room, l) }
+    write(others, w.others, THERE + SHORT_PILL + 15.0, AGENTS_ROW)
+    let tune = Pill.open(delegate, Command.TuneAgain.number(), w.tune_again, SMALL, Size { w: SHORT_PILL, h: PILL_HIGH })
+    let language = Pill.open(delegate, LANGUAGE_COMMAND, w.detect, SMALL, Size { w: LONG_PILL, h: PILL_HIGH })
+    let copy = Pill.open(delegate, INTRODUCE_COMMAND, w.copy_for_agents, SMALL, Size { w: SHORT_PILL, h: PILL_HIGH })
+    for (pill, x, row) in [(tune, PANEL_WIDE - EDGE - SHORT_PILL - 20.0, SPEED_ROW), (language, THERE, LANGUAGE_ROW), (copy, THERE, AGENTS_ROW)] {
+        Sys.set_frame(pill.button.view, Rect { at: Point { x, y: whole.size.h - row - PILL_HIGH / 2.0 }, size: Sys.frame(pill.button.view).size })
+        Sys.add(room, pill.button.view)
+    }
+    Panel { frame, speed, number, hour, tune, language, copy, daily }
+}
+
+/// How high the window is with a number.
+priv fn tall() -> f64 needs { Sys } { REST_BELOW + if updates() { UPDATES_ROW } else { AGENTS_ROW } }
+
+/// Writes a line that begins at `x`, with its middle so far below the top.
+priv fn write(l: Obj, words: str, x: f64, row: f64) needs { Sys } {
+    Sys.set_string(l, string(words))
+    let size = size(l)
+    let all = Sys.frame(Sys.superview(l) ?? l).size
+    Sys.set_frame(l, Rect { at: Point { x: x - PADDING, y: (all.h - row - size.h / 2.0).round() }, size })
+}

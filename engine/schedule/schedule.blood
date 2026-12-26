@@ -1,0 +1,374 @@
+/// Takes a recording through the encoder and the decoder: on the GPU alone, or with the Neural Engine running the first
+/// layers of the encoder while the GPU runs the layers that are left and decodes.
+namespace schedule
+
+/// The most parts of a recording that the GPU's encoder takes together.
+pub const BATCH: u64 = 8
+
+priv const MEL_BYTES: u64 = audio.frames(audio.LONGEST) * audio.BINS * 4
+priv const FRAME_BYTES: u64 = encoder.LONGEST * encoder.WIDTH * 4
+
+/// How far a recording is: its parts, and those that are encoded, which is nearly all of the work. Setting `stop` ends the
+/// work after the decoder's next round, or while a batch is encoded, after about the time of one part. Any thread may use it.
+pub struct Progress {
+    pub parts: std.sync.Atomic<u64>
+    pub encoded: std.sync.Atomic<u64>
+    pub stop: std.sync.Atomic<bool>
+}
+
+pub fn Progress.new() -> Progress {
+    Progress { parts: std.sync.Atomic.new(0u64), encoded: std.sync.Atomic.new(0u64), stop: std.sync.Atomic.new(false) }
+}
+
+/// What the GPU works with. `mels` holds the features of two batches, one on the GPU while the CPU fills the other;
+/// `frames` the encoder's output of one.
+pub struct Gpu {
+    priv device: metal.Gpu, priv encoder: encoder.Encoder, priv stream: encoder.Stream, priv decoder: decoder.Decoder
+    priv mels: metal.Buffer, priv frames: metal.Buffer
+}
+
+/// `m` must stay open until `owner` has released what this makes.
+pub fn Gpu.load(device: metal.Gpu, owner: metal.Owner, m: model.Model, multiply: encoder.Multiply) -> Gpu
+    needs { metal.Sys, std.Unsafe } fails { metal.Error, model.Error }
+{
+    let own = device.owned_by(owner)
+    let weights = encoder.Weights.open(own, m, multiply)?
+    Gpu {
+        device
+        encoder: encoder.Encoder.load(own, m, weights)?
+        stream: encoder.Stream.new(own, BATCH * encoder.groups_of(encoder.LONGEST))?
+        decoder: decoder.Decoder.load(own, m, weights.buffer)?
+        mels: own.buffer(2 * BATCH * MEL_BYTES, .Shared)?
+        frames: own.buffer(BATCH * FRAME_BYTES, .Private)?
+    }
+}
+
+/// The large buffers that [[Gpu.alone]] uses.
+pub fn Gpu.memory(g: Gpu) -> Vec<metal.Buffer> {
+    let out = [g.mels, g.frames]
+    for part in [g.encoder.memory(), g.stream.memory(), g.decoder.memory()] { for b in part { out.push(b) } }
+    out
+}
+
+/// The parts of one batch: the number of the first, and how many.
+@derive(Copy) priv struct Batch { priv first: u64, priv count: u64 }
+
+priv fn Batch.at(number: u64, size: u64, parts: [audio.Part]) -> Batch {
+    let first = number * size
+    Batch { first, count: std.num.min(size, parts.len() - first) }
+}
+
+/// Where the features of part `i` lie.
+priv fn mel_at(i: u64) -> u64 { i % (2 * BATCH) * MEL_BYTES }
+
+priv fn frames(p: audio.Part) -> u64 { audio.frames(p.end - p.start) }
+
+priv fn Gpu.prepare(g: Gpu, mel: audio.Mel, samples: [f32], parts: [audio.Part], batch: Batch, mut trace: Trace)
+    needs { metal.Sys, audio.Sys, std.Unsafe }
+{
+    let start = metal.now()
+    for i in batch.first..batch.first + batch.count {
+        g.mels.write_floats(mel_at(i), mel.features(samples[parts[i].start..parts[i].end]))
+    }
+    let span = metal.Span { start, end: metal.now() }
+    trace.work.push(Work { unit: .Cpu, job: .Features, first: batch.first, parts: batch.count, span })
+}
+
+/// Room for the residual stream after layer [[encoder.TIMED]] of as many parts as can lie between the encoder and their text. Texts end in
+/// another order than their parts came, so a part takes any place that is free, and its text gives it back.
+@derive(Copy) priv struct Room { priv buffer: metal.Buffer, priv size: u64, priv stride: u64, priv places: u64 }
+
+priv fn Room.new(gpu: metal.Gpu, places: u64) -> Room needs { metal.Sys } fails { metal.Error } {
+    let one = neural.Layout.new(.F16, [1, encoder.WIDTH, 1, encoder.LONGEST])
+    Room { buffer: gpu.buffer(places * one.bytes(), .Shared)?, size: one.bytes(), stride: one.stride(), places }
+}
+
+/// Its places, all of them free.
+priv fn Room.free(r: Room) -> std.sync.Channel<encoder.Channels> {
+    let free = std.sync.Channel.new<encoder.Channels>(r.places)
+    for i in 0..r.places { let _ = free.try_send(encoder.Channels { buffer: r.buffer, at: i * r.size, stride: r.stride }) }
+    free
+}
+
+/// Encodes prepared parts and offers what will come out to the decoder. The GPU cannot be stopped at what it was sent, so it gets
+/// a piece for each part, and the next when that is done. Gives the last piece, still running, or none if `progress` stopped it.
+/// `timed` has a place for each part of the batch.
+priv fn Gpu.encode(mut g: Gpu, parts: [audio.Part], batch: Batch, timed: [encoder.Channels], mut decoding: decoder.Decoding, progress: Progress, mut trace: Trace) -> Option<metal.Running>
+    needs { metal.Sys } fails { metal.Error }
+{
+    let rows: Vec<u64> = [encoder.frames_of(frames(parts[batch.first + i])) for i in 0..batch.count]
+    g.stream.arrange(rows)
+    for i in 0..batch.count { decoding.offer(batch.first + i, decoder.Clip { frames: g.frames, at: i * FRAME_BYTES, rows: rows[i] }) }
+    let running = g.encode_piece(parts, batch, timed, 0, mut trace)
+    for piece in 1..batch.count {
+        trace.encoded(.Gpu, batch, running.wait()?)
+        if progress.stop.load(.Relaxed) { return .None }
+        running = g.encode_piece(parts, batch, timed, piece, mut trace)
+    }
+    .Some(running)
+}
+
+/// Sends the GPU one of the pieces, as many as the batch has parts, into which its encoder is divided. Each has as many layers.
+priv fn Gpu.encode_piece(g: Gpu, parts: [audio.Part], batch: Batch, timed: [encoder.Channels], piece: u64, mut trace: Trace) -> metal.Running
+    needs { metal.Sys }
+{
+    let start = metal.now()
+    let commands = g.device.commands()
+    let recording = commands.encoder(.Concurrent)
+    let clips = g.stream.clips()
+    if piece == 0 {
+        for i in 0..batch.count {
+            let part = batch.first + i
+            g.encoder.subsample(recording, g.stream, clips[i], encoder.Mel { buffer: g.mels, at: mel_at(part), frames: frames(parts[part]) })
+        }
+    }
+    g.encoder.blocks(recording, g.stream, piece * encoder.BLOCKS / batch.count, (piece + 1) * encoder.BLOCKS / batch.count, timed)
+    if piece + 1 == batch.count {
+        for i in 0..batch.count { g.encoder.finish(recording, g.stream, clips[i], g.frames, i * FRAME_BYTES) }
+    }
+    recording.end()
+    let running = commands.commit()
+    trace.work.push(Work { unit: .Cpu, job: .Record, first: batch.first, parts: batch.count, span: metal.Span { start, end: metal.now() } })
+    running
+}
+
+/// Transcribes `parts` of a recording, each after the same `prompt` and up to `end`. The GPU works alone if there is no `encoder` or the
+/// settings leave it out, and one that has fewer layers than they ask for runs those. `tell` hears each text as soon as it is there, with
+/// the residual stream of its part after layer [[encoder.TIMED]], `[WIDTH][frames]`. If `progress` stops it, some texts are missing.
+pub fn Gpu.transcribe(
+    mut g: Gpu, s: Settings, encoder: Option<neural.Encoder>, mel: audio.Mel, samples: [f32], parts: [audio.Part], prompt: [u32], end: u32
+    progress: Progress, tell: |decoder.Text, [f32]|
+) -> Trace
+    needs { neural.Sys, metal.Sys, audio.Sys, std.Unsafe, std.tasks.Tasks } fails { neural.Error, metal.Error }
+{
+    // The two units would wait for each other's parts.
+    if parts.is_empty() { return Trace { work: [], rounds: [] } }
+    if encoder is .Some(shared) && s.layers > 0 {
+        g.beside(Settings { layers: std.num.min(s.layers, shared.layers()), ..s }, shared, mel, samples, parts, prompt, end, progress, tell)?
+    } else { g.alone(s, mel, samples, parts, prompt, end, progress, tell)? }
+}
+
+/// [[Gpu.transcribe]] without the Neural Engine.
+///
+/// The next batch is encoded when every part of the one before has a slot in the decoder. So the slots stay full, and its
+/// output can take the place of theirs: the GPU has read that by then, because it works in the order of the queue.
+priv fn Gpu.alone(
+    mut g: Gpu, s: Settings, mel: audio.Mel, samples: [f32], parts: [audio.Part], prompt: [u32], end: u32, progress: Progress
+    tell: |decoder.Text, [f32]|
+) -> Trace
+    needs { metal.Sys, audio.Sys, std.Unsafe } fails { metal.Error }
+{
+    let trace = Trace { work: [], rounds: [] }
+    g.decoder.simdgroups = s.simdgroups
+    let decoding = decoder.Decoding.new(prompt, end, s.slots)
+    defer decoder.Decoding.close(move decoding)
+    // A batch is sent when all parts before it have a slot.
+    let room = Room.new(g.device, std.num.min(s.slots + s.batch, parts.len()))?
+    defer room.buffer.release()
+    let free = room.free()
+    defer std.sync.Channel.release(move free)
+    let timed: Vec<encoder.Channels> = []
+    let encoding: Vec<metal.Running> = []
+    defer metal.drain(move encoding)
+    let batches = (parts.len() + s.batch - 1) / s.batch
+    let sent: u64 = 0
+    let encoded: u64 = 0
+    if batches > 0 { g.prepare(mel, samples, parts, Batch.at(0, s.batch, parts), mut trace) }
+    loop {
+        if sent < batches && decoding.waiting() == 0 {
+            let batch = Batch.at(sent, s.batch, parts)
+            for _ in 0..batch.count { timed.push(free.recv() ?? break) }
+            let .Some(last) = g.encode(parts, batch, timed[batch.first..], mut decoding, progress, mut trace)? else { break }
+            encoding.push(last)
+            sent += 1
+            // The features of the batch after take the place of those before this one.
+            if encoding.len() == 2 && encoding.try_remove(0) is .Some(oldest) {
+                trace.encoded(.Gpu, Batch.at(encoded, s.batch, parts), oldest.wait()?)
+                encoded += 1
+            }
+            if sent < batches { g.prepare(mel, samples, parts, Batch.at(sent, s.batch, parts), mut trace) }
+        }
+        let .Some(round) = g.decoder.advance(mut decoding)? else { break }
+        if !trace.decoded(round, parts, progress, timed, free, tell) { break }
+    }
+    if encoding.try_remove(0) is .Some(last) { trace.encoded(.Gpu, Batch.at(encoded, s.batch, parts), last.wait()?) }
+    trace
+}
+
+priv fn Trace.encoded(mut t: Trace, unit: Unit, batch: Batch, span: metal.Span) {
+    t.work.push(Work { unit, job: .Encode, first: batch.first, parts: batch.count, span })
+}
+
+/// Notes a round of the decoder, tells the texts that ended in it, and says whether to go on. `timed` has the places of the parts.
+priv fn Trace.decoded(
+    mut t: Trace, move round: decoder.Round, parts: [audio.Part], progress: Progress, timed: [encoder.Channels], free: std.sync.Channel<encoder.Channels>
+    tell: |decoder.Text, [f32]|
+) -> bool needs { metal.Sys, std.Unsafe } {
+    let _ = progress.encoded.fetch_add(round.entered.len(), .Relaxed)
+    for text in round.ended {
+        let start = metal.now()
+        tell(text, timed[text.clip].read(encoder.frames_of(frames(parts[text.clip]))))
+        let _ = free.try_send(timed[text.clip])
+        t.work.push(Work { unit: .Cpu, job: .Text, first: text.clip, parts: 1, span: metal.Span { start, end: metal.now() } })
+    }
+    t.rounds.push(round)
+    !progress.stop.load(.Relaxed)
+}
+
+/// Parts that wait between two threads, at most.
+priv const AHEAD: u64 = 2
+
+/// Places in a buffer that the parts take in turn. Parts stay in order, so as many places are enough as there can be parts
+/// between the thread that fills a place and the one that reads it.
+@derive(Copy) priv struct Ring { priv buffer: metal.Buffer, priv size: u64, priv places: u64 }
+
+priv fn Ring.new(gpu: metal.Gpu, places: u64, size: u64) -> Ring needs { metal.Sys } fails { metal.Error } {
+    Ring { buffer: gpu.buffer(places * size, .Shared)?, size, places }
+}
+
+priv fn Ring.at(r: Ring, part: u64) -> u64 { part % r.places * r.size }
+
+/// The CPU's side: makes the features of every part.
+priv fn prepare(mel: audio.Mel, samples: [f32], parts: [audio.Part], features: Ring, prepared: std.sync.Channel<u64>) -> Vec<Work>
+    needs { metal.Sys, audio.Sys, std.Unsafe }
+{
+    defer std.sync.Channel.close(prepared)
+    let work: Vec<Work> = []
+    for i in 0..parts.len() {
+        let start = metal.now()
+        features.buffer.write_floats(features.at(i), mel.features(samples[parts[i].start..parts[i].end]))
+        work.push(Work { unit: .Cpu, job: .Features, first: i, parts: 1, span: metal.Span { start, end: metal.now() } })
+        if prepared.send(i) is .Err(_) { break }
+    }
+    work
+}
+
+/// A part on its way to the GPU, and its place in the [[Room]].
+@derive(Copy) priv struct Passed { priv part: u64, priv timed: encoder.Channels }
+
+/// The Neural Engine's side: takes prepared parts until there are no more. Its failure stops the work, or the GPU would first
+/// decode what it has.
+priv fn encode(
+    s: Settings, encoder: neural.Encoder, parts: [audio.Part], features: Ring, prepared: std.sync.Channel<u64>, encoded: Ring
+    free: std.sync.Channel<encoder.Channels>, passed: std.sync.Channel<Passed>, progress: Progress
+) -> Vec<Work>
+    needs { neural.Sys, metal.Sys, std.Unsafe } fails { neural.Error }
+{
+    defer std.sync.Channel.close(passed)
+    errdefer progress.stop.store(true, .Relaxed)
+    let work: Vec<Work> = []
+    loop {
+        let i = prepared.recv() catch { std.sync.ChannelClosed { .. } => return work }
+        let timed = free.recv() catch { std.sync.ChannelClosed { .. } => return work }
+        let layers = s.layers_of(i, parts)
+        if layers > 0 {
+            let start = metal.now()
+            encoder.encode(layers, features.buffer, features.at(i), frames(parts[i]), timed.buffer, timed.at, encoded.buffer, encoded.at(i))?
+            work.push(Work { unit: .Neural, job: .Encode, first: i, parts: 1, span: metal.Span { start, end: metal.now() } })
+        }
+        if passed.send(Passed { part: i, timed }) is .Err(_) { return work }
+    }
+}
+
+/// [[Gpu.transcribe]] with the encoder's first layers on the Neural Engine.
+priv fn Gpu.beside(
+    mut g: Gpu, s: Settings, encoder: neural.Encoder, mel: audio.Mel, samples: [f32], parts: [audio.Part], prompt: [u32], end: u32
+    progress: Progress, tell: |decoder.Text, [f32]|
+) -> Trace
+    needs { neural.Sys, metal.Sys, audio.Sys, std.Unsafe, std.tasks.Tasks } fails { neural.Error, metal.Error }
+    requires s.layers >= neural.SECTION && s.layers <= encoder.layers() && encoder.window() >= audio.frames(audio.LONGEST)
+{
+    let features = Ring.new(g.device, AHEAD + 2, encoder.window() * audio.BINS * 4)?
+    defer features.buffer.release()
+    let encoded = Ring.new(g.device, HELD + AHEAD + 1, encoder.output().bytes())?
+    defer encoded.buffer.release()
+    let prepared = std.sync.Channel.new<u64>(AHEAD)
+    defer std.sync.Channel.release(move prepared)
+    // As many as the Neural Engine has, wait for the GPU, wait for the decoder and are in it.
+    let room = Room.new(g.device, std.num.min(1 + AHEAD + HELD + s.slots, parts.len()))?
+    defer room.buffer.release()
+    let free = room.free()
+    defer std.sync.Channel.release(move free)
+    let passed = std.sync.Channel.new<Passed>(AHEAD)
+    defer std.sync.Channel.release(move passed)
+    let trace = Trace { work: [], rounds: [] }
+    let failure: Option<str> = .None
+    scope {
+        let preparing = fork { prepare(mel, samples, parts, features, prepared) }
+        let encoding = fork { encode(s, encoder, parts, features, prepared, encoded, free, passed, progress)? }
+        g.finish(s, parts, features, encoded, free, passed, prompt, end, progress, tell, mut trace) catch { metal.Error { what } => failure = .Some(what) }
+        // Lets the others go if the GPU has failed or the work was stopped.
+        std.sync.Channel.close(prepared)
+        std.sync.Channel.close(passed)
+        std.sync.Channel.close(free)
+        for w in std.tasks.Task.join_ok(move preparing) { trace.work.push(w) }
+        for w in std.tasks.Task.join(move encoding)? { trace.work.push(w) }
+    }
+    if failure is .Some(what) { fail metal.Error { what } }
+    trace
+}
+
+/// Parts the GPU's side has taken and not yet read, at most.
+priv const HELD: u64 = 8
+
+/// The GPU's side: finishes encoding what the Neural Engine passes on, and decodes.
+priv fn Gpu.finish(
+    mut g: Gpu, s: Settings, parts: [audio.Part], features: Ring, encoded: Ring, free: std.sync.Channel<encoder.Channels>
+    passed: std.sync.Channel<Passed>, prompt: [u32], end: u32, progress: Progress, tell: |decoder.Text, [f32]|, mut trace: Trace
+)
+    needs { metal.Sys, std.Unsafe } fails { metal.Error }
+{
+    let out = Ring.new(g.device, HELD, FRAME_BYTES)?
+    defer out.buffer.release()
+    g.decoder.simdgroups = s.simdgroups
+    let decoding = decoder.Decoding.new(prompt, end, s.slots)
+    defer decoder.Decoding.close(move decoding)
+    let finishing: Vec<metal.Running> = []
+    defer metal.drain(move finishing)
+    let timed: Vec<encoder.Channels> = []
+    let held: u64 = 0
+    loop {
+        // Takes what is there, and waits for a part only when there is nothing to decode.
+        let next: Option<Passed> = if held == HELD { .None } else { match passed.try_recv() { .Ok(part) => .Some(part), .Err(_) => .None } }
+        let Passed { part: i, timed: place } = if next is .Some(ready) { ready } else {
+            if g.decoder.advance(mut decoding)? is .Some(round) {
+                held -= round.entered.len()
+                for entered in round.entered {
+                    if finishing.try_remove(0) is .Some(ran) { trace.encoded(.Gpu, Batch { first: entered, count: 1 }, ran.wait()?) }
+                }
+                if !trace.decoded(round, parts, progress, timed, free, tell) { return }
+                continue
+            }
+            passed.recv() catch { std.sync.ChannelClosed { .. } => return }
+        }
+        let clip = decoder.Clip { frames: out.buffer, at: out.at(i), rows: encoder.frames_of(frames(parts[i])) }
+        timed.push(place)
+        finishing.push(g.finish_encoding(s, i, parts, features, encoded, place, clip))
+        decoding.offer(i, clip)
+        held += 1
+    }
+}
+
+/// Runs the layers of part `i` that the Neural Engine left, on what it left, or all of them on the part's features. Those
+/// are still there, because that happens to the last part only: no other takes its place.
+priv fn Gpu.finish_encoding(
+    mut g: Gpu, s: Settings, i: u64, parts: [audio.Part], features: Ring, encoded: Ring, timed: encoder.Channels, out: decoder.Clip
+) -> metal.Running
+    needs { metal.Sys }
+{
+    g.stream.arrange([out.rows])
+    let clip = g.stream.clips()[0]
+    let c = g.device.commands()
+    let enc = c.encoder(.Concurrent)
+    let layers = s.layers_of(i, parts)
+    if layers == 0 {
+        g.encoder.subsample(enc, g.stream, clip, encoder.Mel { buffer: features.buffer, at: features.at(i), frames: frames(parts[i]) })
+    } else {
+        let residual = if layers == neural.SECTION { timed } else { encoder.Channels { buffer: encoded.buffer, at: encoded.at(i), stride: timed.stride } }
+        g.encoder.residual_from_channels(enc, g.stream, clip, residual)
+    }
+    g.encoder.blocks(enc, g.stream, layers * encoder.KINDS, encoder.BLOCKS, [timed])
+    g.encoder.finish(enc, g.stream, clip, out.frames, out.at)
+    enc.end()
+    c.commit()
+}

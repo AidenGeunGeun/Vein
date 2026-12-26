@@ -1,0 +1,30 @@
+[project]
+name = "vein-tools"
+version = "0"
+description = "Reference transcripts, fixtures, scoring and weight conversion for Vein"
+requires-python = ">=3.13"
+dependencies = [
+  "transformers==5.27.1",
+  "torch==2.15.0",
+  "numpy",
+  "safetensors",
+  "scipy",
+  "soundfile",
+  "soxr",
+  "jiwer>=4.0.0",
+  "regex>=2026.12.19",
+  "pyarrow>=27.0.0",
+]
+
+[dependency-groups]
+dev = ["ruff", "basedpyright"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 120
+
+[tool.basedpyright]
+typeCheckingMode = "standard"
+exclude = ["**/.*", "coreml"]  # coreml has an environment of its own

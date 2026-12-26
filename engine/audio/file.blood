@@ -130,11 +130,16 @@ pub fn look(path: str) -> (Option<std.time.Timestamp>, f64) needs { Sys, std.sys
     defer Pool.close(move pool)
     let file = File.open(path)?
     if file.tracks.find_index({ t => !read_track(file.asset, t, 1).is_empty() }) is .None { fail file.empty() }
-    let length = 0.0
-    for t in file.tracks { length = std.num.max(length, end_of(t)) }
+    let length = file.seconds()
     let entry = Sys.creation_date(file.asset) ?? return (.None, length)
     let seconds = Sys.since_1970(Sys.date(entry) ?? return (.None, length))
     (if seconds > 0.0 && seconds < 4e9 { .Some(std.time.Timestamp { ns: (seconds * 1e9).to_i64() }) } else { .None }, length)
+}
+
+priv fn File.seconds(f: File) -> f64 needs { Sys } {
+    let length = 0.0
+    for t in f.tracks { length = std.num.max(length, end_of(t)) }
+    length
 }
 
 /// Reads any file that macOS plays. AVFoundation reads it, as in a player, so that a time in the text is that time in the player
@@ -145,6 +150,10 @@ pub fn Sound.read(path: str, name: Option<str> = .None) -> Sound needs { Sys, st
     defer Pool.close(move pool)
     let file = File.open(path)?
     if name is .Some(n) { file.tracks = file.named(n) }
+    file.read()?
+}
+
+priv fn File.read(file: File) -> Sound needs { Sys, std.sys.Fs } fails { Unreadable, std.sys.IoError } {
     let sound = Sound { samples: [], missing: .None, breaks_off: false }
     for t in file.tracks {
         let heard = read_track(file.asset, t, ALL)
@@ -182,7 +191,18 @@ priv fn end_of(t: Ref) -> f64 needs { Sys } { Sys.seconds(Sys.end(Sys.range(t)))
 
 /// Reads a file that has to be whole.
 pub fn read(path: str) -> Vec<f32> needs { Sys, std.sys.Fs } fails { Error } {
-    let sound = Sound.read(path) catch {
+    read_reporting(path, { _ => {} })?
+}
+
+/// Tells how long the file claims to be before decoding it.
+pub fn read_reporting(path: str, tell: |f64|) -> Vec<f32> needs { Sys, std.sys.Fs } fails { Error } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let sound = try {
+        let file = File.open(path)?
+        tell(file.seconds())
+        file.read()?
+    } catch {
         std.sys.IoError { kind, .. } => fail Error { what: "$path: ${kind.message()}" }
         why => fail Error { what: "cannot read $path: $why" }
     }

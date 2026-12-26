@@ -111,8 +111,7 @@ priv fn Section.run(s: Section, count: metal.Buffer, from: metal.Buffer, from_at
 /// the while adds 25.
 priv const WORK: f64 = 40.0
 
-/// Runs the section on silence and tells whether the CPU did the work, or a good part of it. The first run sets the model up and
-/// does not count. Of the others one with little work is enough: other threads of the program may be busy during the rest.
+/// A run on silence with little CPU work rules out fallback. Try again if setup or another thread could have done the work.
 priv fn Section.on_cpu(s: Section, gpu: metal.Gpu, count: metal.Buffer) -> bool
     needs { Sys, metal.Sys, std.Unsafe } fails { Error, metal.Error }
 {
@@ -120,8 +119,7 @@ priv fn Section.on_cpu(s: Section, gpu: metal.Gpu, count: metal.Buffer) -> bool
     defer from.release()
     let to = gpu.buffer(s.output.bytes(), .Shared)?
     defer to.release()
-    s.run(count, from, 0, 1, to, 0)?
-    for _ in 0..5 {
+    for _ in 0..6 {
         let before = cpu_ms()
         s.run(count, from, 0, 1, to, 0)?
         if cpu_ms() - before <= WORK { return false }

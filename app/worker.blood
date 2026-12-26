@@ -103,9 +103,9 @@ priv fn transcribe_all(progress: schedule.Progress, device: metal.Gpu, m: model.
         defer std.sync.Channel.close(used)
         while work is .Recording { job } {
             if roomy { let _ = used.try_send(()) }
-            let encoder: Option<neural.Encoder> = if settings.layers > 0 { neural_encoder() } else { .None }
+            if settings.layers > 0 && job.length is .Some(length) && length.seconds >= settings.neural_seconds { Readiness.need_encoder() }
             let named = Job { language: .Some(job.language.clone() ?? chosen_language()), ..job.clone() }
-            end_job(job, transcribe(progress, mut engine, m, settings, encoder, named)?)
+            end_job(job, transcribe(progress, mut engine, m, settings, named)?)
             if roomy { let _ = used.try_send(()) } else { memory.let_go() }
             activity.end()
             work = next_work(progress)
@@ -119,12 +119,16 @@ priv const ROOMY: u64 = 16 << 30
 
 /// The encoder for the Neural Engine, if it is soon there. With it an hour takes a third of the time, so it is worth the half second in
 /// which it opens. Where macOS has to compile it first, the GPU soon begins alone.
-priv fn neural_encoder() -> Option<neural.Encoder> needs { Readiness, std.sys.Clock } {
-    Readiness.need_encoder()
-    for _ in 0..20 {
+priv fn neural_encoder(settings: schedule.Settings, audible: Audible) -> Option<neural.Encoder> needs { Readiness, std.sys.Clock } {
+    if settings.layers == 0 || audible.parts.is_empty() || settings.layers_of(0, audible.parts) == 0 { return .None }
+    for i in 0..100 {
         match Readiness.neural() {
             .Open { encoder } => return .Some(encoder)
-            .Closed | .Opening { .. } => std.sys.Clock.sleep(std.time.millis(100))
+            .Closed | .Opening { .. } => {
+                if i == 0 { Readiness.need_encoder() }
+                if audible.samples.len() < vein.COLD_SECONDS * audio.RATE { return .None }
+                std.sys.Clock.sleep(std.time.millis(20))
+            }
             .Missing { .. } | .Unused => return .None
         }
     }
@@ -171,8 +175,8 @@ priv fn note_news(news: vein.News, progress: schedule.Progress) needs { Readines
 }
 
 /// Transcribes one recording into the library, and says how it ended otherwise.
-priv fn transcribe(progress: schedule.Progress, mut engine: vein.Engine, m: model.Model, settings: schedule.Settings, encoder: Option<neural.Encoder>, job: Job) -> Option<Stage>
-    needs { Desk, record.Recorder, window.Sys, neural.Sys, metal.Sys, audio.Sys, Machine, std.Unsafe, std.tasks.Tasks }
+priv fn transcribe(progress: schedule.Progress, mut engine: vein.Engine, m: model.Model, settings: schedule.Settings, job: Job) -> Option<Stage>
+    needs { Desk, Readiness, record.Recorder, window.Sys, neural.Sys, metal.Sys, audio.Sys, Machine, std.Unsafe, std.tasks.Tasks }
     fails { neural.Error, metal.Error, model.Error }
 {
     let again = "vein transcribe ${job.id}"
@@ -182,7 +186,7 @@ priv fn transcribe(progress: schedule.Progress, mut engine: vein.Engine, m: mode
             // The sound for the library is made beside the text.
             let encoding = fork { encode(job)? }
             errdefer std.tasks.Task.cancel(move encoding)
-            let text = write_out(progress, mut engine, m, settings, encoder, job)?
+            let text = write_out(progress, mut engine, m, settings, job)?
             (text, std.tasks.Task.join(move encoding))
         }
         // The engine does not look when there is only silence, nor while the sound takes longer than the text.
@@ -208,8 +212,8 @@ priv fn encode(job: Job) needs { record.Recorder, std.sys.Env } fails { Problem 
 struct Text { take: Take, length: Time, said: Vec<Paragraph> = [], heard: Heard, sides: Sides = .One }
 
 /// Writes down what is said in a recording.
-priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model.Model, settings: schedule.Settings, encoder: Option<neural.Encoder>, job: Job) -> Text
-    needs { window.Sys, record.Recorder, neural.Sys, metal.Sys, audio.Sys, Machine, std.Unsafe, std.tasks.Tasks }
+priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model.Model, settings: schedule.Settings, job: Job) -> Text
+    needs { Readiness, window.Sys, record.Recorder, neural.Sys, metal.Sys, audio.Sys, Machine, std.Unsafe, std.tasks.Tasks }
     fails { neural.Error, metal.Error, model.Error, vein.Stopped, std.sys.IoError, Problem }
 {
     let pool = metal.Pool.open()
@@ -219,6 +223,7 @@ priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model
     let sides: Sides = if take.both { .Apart } else { .One }
     let devices: Vec<Option<record.Device>> = if take.both { [.Some(.Mac), .Some(.Microphone)] } else { [.None] }
     let audible = take.audible(job, devices)?
+    let encoder = neural_encoder(settings, audible)
     if take.both {
         // It is over in a second, and has nothing to do with how far the recording is.
         let aside = schedule.Progress.new()

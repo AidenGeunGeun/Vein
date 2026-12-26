@@ -15,7 +15,7 @@ priv enum Command {
         mode: model.Mode
         @cli.Command(value_name: "FOLDER", help: "Model to use instead of the installed one")
         model: Option<str>
-        @cli.Command(default: "0", help: "Layers of the encoder that the Neural Engine runs on average, 9 to 45 of 48, or 0 for the GPU alone")
+        @cli.Command(default: "0", help: "Neural Engine layers, 9 to 45 of 48, or 0 for GPU alone. A single short file skips opening the installed encoder")
         layers: u64
         @cli.Command(default: "simdgroups", help: "Kernel for the encoder on the GPU: simdgroups for M1 to M4, tensor32 or tensor64 for M5 and later")
         multiply: encoder.Multiply
@@ -93,7 +93,23 @@ priv fn Request.parse(line: str) -> Request fails { BadLine } {
 
 priv struct BadLine { line: str }
 
-priv fn transcribe(files: [str], language: Option<str>, mode: model.Mode, folder: str, layers: u64, multiply: encoder.Multiply, neural: str, timing: bool)
+/// Below this, a single file finishes on the GPU before opening the Neural Engine can pay for itself.
+pub const COLD_SECONDS: u64 = 60
+
+/// A named encoder, a list of files or a stream can use the Neural Engine even if the first file is short.
+priv fn for_files(gpu: metal.Gpu, path: str, layers: u64, single: bool, duration: std.sync.Channel<f64>) -> Option<neural.Encoder>
+    needs { neural.Sys, metal.Sys, std.sys.Fs, std.sys.Stdio, std.Unsafe } fails { neural.Error }
+{
+    if layers == 0 { return .None }
+    if single && layers >= neural.SECTION && layers <= neural.LAYERS && (duration.recv() ?? 0.0) < COLD_SECONDS.to_f64() { return .None }
+    let pool = metal.Pool.open()
+    defer metal.Pool.close(move pool)
+    let opened = open_encoder(gpu, path, layers) catch { metal.Error { what } => fail neural.Error { what }, _ => ? }
+    if opened.layers() < layers { fail neural.Error { what: "only ${opened.layers()} layers of $path run on the Neural Engine, not $layers" } }
+    .Some(opened)
+}
+
+priv fn transcribe(files: [str], language: Option<str>, mode: model.Mode, folder: str, layers: u64, multiply: encoder.Multiply, custom: Option<str>, timing: bool)
     needs { neural.Sys, metal.Sys, audio.Sys, std.sys.Host, std.os.Libc, std.Unsafe, std.tasks.Tasks }
     fails { neural.Error, metal.Error, model.Error, audio.Error, std.os.Errno, std.sys.IoError, BadLine, std.Malformed, std.io.TooLong }
 {
@@ -101,21 +117,24 @@ priv fn transcribe(files: [str], language: Option<str>, mode: model.Mode, folder
     defer metal.Pool.close(move pool)
     let m = model.Model.open(folder)?
     defer model.Model.close(move m)?
-    let (gpu, engine, first) = scope {
-        let reading = fork { provide { std.sys.SystemFs } { if files.is_empty() { [] } else { audio.read(files[0])? } } }
+    let path = custom ?? installed_encoder()
+    let duration = std.sync.Channel.new<f64>(1)
+    defer std.sync.Channel.release(move duration)
+    let gpu = metal.Gpu.open(metallib()?)?
+    let (engine, first, opened) = scope {
+        let reading = fork { provide { std.sys.SystemFs } {
+            defer std.sync.Channel.close(duration)
+            if files.is_empty() { [] } else { audio.read_reporting(files[0], { seconds => let _ = duration.try_send(seconds) })? }
+        } }
         errdefer std.tasks.Task.cancel(move reading)
-        let gpu = metal.Gpu.open(metallib()?)?
+        let opening = fork { provide { std.sys.SystemFs, std.sys.SystemStdio } { for_files(gpu, path, layers, files.len() == 1 && custom is .None, duration)? } }
+        errdefer std.tasks.Task.cancel(move opening)
         let engine = Engine.load(gpu, m, folder, multiply)?
-        (gpu, engine, std.tasks.Task.join(move reading))
+        (engine, std.tasks.Task.join(move reading), std.tasks.Task.join(move opening))
     }
     defer Engine.close(move engine)
-    let settings = schedule.Settings { layers, multiply, ..chips.Chip.this().start() }
-    let encoder: Option<neural.Encoder> = .None
-    if layers > 0 {
-        let opened = open_encoder(gpu, neural, layers)?
-        if opened.layers() < layers { fail neural.Error { what: "only ${opened.layers()} layers of $neural run on the Neural Engine, not $layers" } }
-        encoder = .Some(opened)
-    }
+    let encoder = opened?
+    let settings = schedule.Settings { layers: if encoder is .None { 0 } else { layers }, multiply, ..chips.Chip.this().start() }
     if !files.is_empty() {
         let spoken = language ?? "auto"
         answer(mut engine, m, Request { file: files[0].clone(), language: spoken.clone(), mode }, first?, settings, encoder, timing)?
@@ -202,7 +221,7 @@ pub fn main() -> u8 {
         try {
             match cli.parse<Command>(std.os.args())? {
                 .Transcribe { files, language, mode, model, layers, multiply, neural, timing } => {
-                    transcribe(files, language, mode, model ?? installed("model"), layers, multiply, neural ?? installed_encoder(), timing)?
+                    transcribe(files, language, mode, model ?? installed("model"), layers, multiply, neural, timing)?
                 }
                 .Tune { model, neural } => tune(model ?? installed("model"), neural ?? installed_encoder())?
             }

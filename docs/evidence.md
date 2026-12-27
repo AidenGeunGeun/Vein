@@ -36,8 +36,6 @@ the GPU for 9 to 18% of the time, and 7 to 10 of the 12 CPU cores.
 - Error rates, Korean CER and English WER: Vein 12.99 and 5.87 on the GPU, 12.88 and 5.84 with both units; transcribe2kr.cpp 12.69 and 5.89,
   cohere-metal 12.80 and 5.90.
 - Encoder and decoder at 35 s: Vein 162 and 125 ms with both units, 290 and 125 on the GPU; transcribe2kr.cpp 192 and 242; cohere-metal 367 and 125.
-  Only Vein's decoder time includes the keys and values for the encoder's output. On the class cohere-metal's decoder takes 10.8 s, because it does
-  not batch the parts, and Vein's on the GPU at most 6.4, partly beside the encoder.
 - Memory is what the process itself held at most, without the mapped weights, 2.2 GB for Vein, and what Core ML keeps outside it.
 - **Both units also need a third of the energy:** for the class 205 J on the GPU and 60 on the Neural Engine, against 764 on the GPU alone.
 - **Six others are slower still.** One run each on the class, in the night before: cohere-transcribe-mlx 44.7 s (8 / 8), MLX Turbo 58.2 (4 / 8),
@@ -45,6 +43,8 @@ the GPU for 9 to 18% of the time, and 7 to 10 of the 12 CPU cores.
 - **So are two that came out later.** In turns with Vein on 2026-12-26, through their own libraries, each with its fastest settings on this Mac:
   [utawaku-asr-cohere-fast](https://github.com/gcnwm/utawaku-asr-cohere-fast) 797ee42 (bf16 / 8, 8 parts at once, no word times) 41.4 and 41.7 s,
   [tsplash](https://github.com/pycxxx/tsplash) 6ee66a7 (8 / 8, 32 parts at once, no draft model) 44.5 and 44.3, Vein 10.4 twice. Both state speeds only for an M5 Pro.
+- **Whole commands against Blood Hex** 4.0.0-beta.5 with this model at 8-bit, Vein 0.1.3, each in a new process, in turns on 2026-12-27, medians: 5 s
+  0.20 against 0.29 s, 12 s 0.28 / 0.46, 35 s 0.60 / 1.01, 180 s 1.29 / 4.10, class 10.8 / 67.0, call 10.6 / 60.5. Straight after another Vein, clips take 0.3 s more.
 
 ### When a word is said, 2026-12-26
 

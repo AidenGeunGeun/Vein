@@ -6,10 +6,10 @@ namespace app
 struct Speed { chip: str, gpu: f64, both: Option<f64>, by_hand: bool, low_power: bool, before: Option<f64> = .None }
 
 /// None until Vein has tuned itself, and where the text was wrong.
-fn speed() -> Option<Speed> needs { Readiness, std.sys.Process } {
+fn speed() -> Option<Speed> needs { Readiness } {
     let .Found { tuning, by_hand, before, low_power, .. } = Readiness.tuned() else { return .None }
     let .Some(gpu) = tuning.gpu else { return .None }
-    let chip = chips.Chip.this()
+    let chip = Readiness.mac().chip
     .Some(Speed {
         chip: chip.name.replace("Apple ", ""), gpu, both: if tuning.settings.layers > 0 { tuning.both } else { .None }
         by_hand: by_hand || chip.is_measured(), low_power, before

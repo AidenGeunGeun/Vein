@@ -10,7 +10,7 @@ fn ready(w: window.Window, asked: bool, progress: schedule.Progress) -> Option<w
     let trial = Readiness.trial()
     let slow = if window.low_power() { " ${words.low_power}" } else { "" }
     let ready = window.Ready {
-        title: "${words.ready_for} ${chips.Chip.this().name.replace("Apple ", "")}", doing: .Tunes, words: words.tunes.clone()
+        title: "${words.ready_for} ${Readiness.mac().chip.name.replace("Apple ", "")}", doing: .Tunes, words: words.tunes.clone()
         best: if trial.best() is .Some((speed, both)) { .Some((speed, "${if both { words.both } else { words.gpu }}$slow")) } else { .None }
         pours: if Desk.tunes() { trial.pours(progress) } else { .None }
     }

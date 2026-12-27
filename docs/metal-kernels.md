@@ -212,8 +212,7 @@ It is reached only through Core ML and computes in fp16. `tools/coreml` builds i
 - **No more than five sections:** in layer 46 one channel grows from about 7,000 towards 32,768, near the limit of fp16.
 - The 35 s model costs as much for a shorter clip, so the GPU runs a last part under 15 s alone. Opening 36 layers pays later:
   in fresh processes the GPU still won at 65 s (1.00 vs 1.03 s), both units at 95 s (1.07 vs 1.23, Korean m4a, M4 Pro, 2026-12-27).
-- A second length cut warm times at 12 and 15 s from 124 to 93 ms and 153 to 104 ms on an M4 Pro, but cost 1.57 GB more
-  in the macOS cache for 36 layers. We kept one length. For the experiment, look for `Measure a 15 s encoder` in Git.
+- A second length of 15 s cut warm 12 s clips from 124 to 93 ms for 1.57 GB more of cache: `Measure a 15 s encoder` in Git.
 - **macOS keeps a hidden copy of every model, compiled and with its weights**, for every path of a program that loads it: 1.6 GB for our
   36 layers. To get rid of a program's copies, delete `~/Library/Caches/<program>/com.apple.e5rt.e5bundlecache`: once a day, while nobody
   uses the Mac, macOS deletes those whose source is gone. An app that keeps the display on held that up for three days of experiments, and

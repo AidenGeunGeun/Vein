@@ -189,30 +189,30 @@ pub layer Readiness.Live: Readiness needs { std.sys.Process, std.sys.Clock } {
 
 priv fn kept() -> str needs { std.sys.Env } { std.path.join(support(), "tuning.json") }
 
-/// Writes what is known. What `may_end` Vein leaves one more try behind, for the next start to find.
-priv fn write(may_end: bool) needs { Readiness, std.sys.Env, std.sys.Fs, std.sys.Process } {
+/// Read the try count only with the pen in hand. Another try may have started while this writer waited.
+priv fn write(count: bool = true) needs { Readiness, std.sys.Env, std.sys.Fs, std.sys.Process } {
     Readiness.take_pen()
     defer Readiness.give_pen()
     let known = Readiness.tuned()
-    let tuned: Tuned = if may_end && known is .Not { tries, why, by_hand } { .Not { tries: tries + 1, why: why.clone(), by_hand } } else { known.clone() }
+    let tuned: Tuned = if count && Readiness.dares() && known is .Not { tries, why, by_hand } { .Not { tries: tries + 1, why: why.clone(), by_hand } } else { known.clone() }
     std.sys.write_text(kept(), std.json.encode(Kept { vein: version(), macos: Readiness.mac().macos, last: Readiness.last(), tuned })) ?? ()
 }
 
 fn keep(t: Tuned) needs { Readiness, std.sys.Env, std.sys.Fs, std.sys.Process } {
     Readiness.set_tuned(t)
-    write(Readiness.dares())
+    write()
 }
 
 /// Before what may take Vein down.
 fn count_try() needs { Readiness, std.sys.Env, std.sys.Fs, std.sys.Process } {
     Readiness.dare(true)
-    write(true)
+    write()
 }
 
 /// That is over and Vein is still there, so the try does not count.
 fn take_back_try() needs { Readiness, std.sys.Env, std.sys.Fs, std.sys.Process } {
     Readiness.dare(false)
-    write(Readiness.dares())
+    write()
 }
 
 /// Vein ends because somebody asked for it.

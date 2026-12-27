@@ -4,12 +4,16 @@ namespace audio
 
 @repr(C) priv struct Mapping { priv source: Range, priv target: Range }
 @derive(Copy) @repr(C) priv struct Table { priv frames: i64 = 0, priv priming: i32 = 0, priv tail: i32 = 0 }
-/// An AudioBufferList with one mono buffer.
+/// An AudioBufferList with one interleaved buffer.
 @derive(Copy) @repr(C) priv struct List { priv count: u32 = 1, priv pad: u32 = 0, priv channels: u32 = 1, priv bytes: u32, priv data: u64 }
-@derive(Copy) @repr(C) priv struct Source { priv file: u64, priv packet: i64, priv limit: i64, priv room: u64 }
+@derive(Copy) @repr(C) priv struct Source { priv file: u64, priv packet: i64, priv limit: i64, priv room: u64, priv channels: u32 }
 
 priv const FRAMES: u64 = 1024
 priv const CHUNK: u64 = 30 * RATE
+priv const READERS: u64 = 12
+priv const BLOCK: u64 = 65536
+/// A block, what the filter carries over (up to TAPS + 45), and padding at the end.
+priv const MONO: u64 = BLOCK + 2 * TAPS
 priv const PACKET_COUNT: u32 = 128
 priv const PACKET_BYTES: u32 = 128 * 1024
 priv const DESCRIPTIONS: u64 = 16 * PACKET_COUNT.to_u64()
@@ -25,7 +29,7 @@ fn packets(_converter: u64, mut count: u32, mut data: List, mut descriptions: u6
         let to = s.room + DESCRIPTIONS
         let status = Sys.read_packets(s.file, false, mut bytes, s.room, s.packet, mut count, to)
         if status != 0 && status != -39 { return status }
-        data = List { bytes, data: to }
+        data = List { channels: s.channels, bytes, data: to }
         descriptions = s.room
         s.packet += count.to_i64()
         0
@@ -35,12 +39,13 @@ fn packets(_converter: u64, mut count: u32, mut data: List, mut descriptions: u6
 priv struct Aac { priv url: Ref, priv format: Format, priv cookie: u64, priv size: u32, priv first: u64, priv end: u64 }
 
 fn File.parallel(f: File, t: Ref) -> Option<Vec<f32>> needs { Sys, std.tasks.Tasks } {
+    // AudioFileOpenURL cannot choose a track.
     if f.kind != "video/quicktime" || !(end_of(t) >= 120.0) || Sys.count(Sys.tracks(f.asset, string("soun"))) != 1 { return .None }
     let descriptions = items(Sys.formats(t))
     if descriptions.len() != 1 { return .None }
     let format = stream_format(descriptions)
-    // No rate conversion, channel mixing or HE-AAC. Variable packet sizes require the descriptions supplied by packets().
-    if format.id != 0x61616320 || format.rate != 48000.0 || format.channels != 1 ||
+    // No rate conversion or HE-AAC. Variable packet sizes require the descriptions supplied by packets().
+    if format.id != 0x61616320 || format.rate != 48000.0 || !(format.channels is 1 | 2) ||
         format.packet_frames != FRAMES.to_u32() || format.packet_bytes != 0 { return .None }
     let segments = items(Sys.segments(t))
     if segments.len() != 1 { return .None }
@@ -66,13 +71,15 @@ fn File.parallel(f: File, t: Ref) -> Option<Vec<f32>> needs { Sys, std.tasks.Tas
     let filter = low_pass()
     let output = Vec.filled((end - first + 2) / 3, 0.0f32)
     let failed = std.sync.Atomic.new(false)
-    std.tasks.par_for_chunks_mut(mut output, CHUNK, { i, mut part => {
-        if !failed.load(.Relaxed) && !aac.read(i * CHUNK, filter, mut part) { failed.store(true, .Relaxed) }
+    let chunks = (output.len() + CHUNK - 1) / CHUNK
+    let run = (chunks + READERS - 1) / READERS * CHUNK
+    std.tasks.par_for_chunks_mut(mut output, run, { i, mut part => {
+        if !failed.load(.Relaxed) && !aac.read(i * run, filter, mut part) { failed.store(true, .Relaxed) }
     } })
     if failed.load(.Relaxed) { .None } else { .Some(output) }
 }
 
-/// Start eight packets early for the decoder, and give the filter its half window on either side. Only the file ends see zeros.
+/// Share the file and scratch space, but start a fresh decoder every 30 s: even a reset changes the samples.
 priv fn Aac.read(a: Aac, at: u64, filter: [f32], mut out: [f32]) -> bool needs { Sys } {
     let pool = Sys.pool_push()
     defer Pool.close(move pool)
@@ -80,7 +87,23 @@ priv fn Aac.read(a: Aac, at: u64, filter: [f32], mut out: [f32]) -> bool needs {
     if Sys.open_stream(a.url, 1, 0, mut opened) != 0 { return false }
     let file = opened ?? return false
     defer Sys.close_stream(file)
-    let pcm = Format { rate: a.format.rate, id: 0x6c70636d, flags: 9, packet_bytes: 4, packet_frames: 1, frame_bytes: 4, channels: 1, bits: 32 }
+    let stereo = if a.format.channels == 2 { BLOCK * 8 } else { 0 }
+    let room = Sys.allocate(1, DESCRIPTIONS + PACKET_BYTES.to_u64() + MONO * 4 + stereo)
+    if room == 0 { return false }
+    defer Sys.free(room)
+    let i = 0u64
+    while i < out.len() {
+        let end = std.num.min(i + CHUNK, out.len())
+        if !a.part(at + i, filter, mut out[i..end], file, room) { return false }
+        i = end
+    }
+    true
+}
+
+/// Start eight packets early for the decoder, and give the filter its half window on either side. Only the file ends see zeros.
+priv fn Aac.part(a: Aac, at: u64, filter: [f32], mut out: [f32], file: Ref, room: u64) -> bool needs { Sys } {
+    let channels = a.format.channels
+    let pcm = Format { rate: a.format.rate, id: 0x6c70636d, flags: 9, packet_bytes: 4 * channels, packet_frames: 1, frame_bytes: 4 * channels, channels, bits: 32 }
     let made: Option<Ref> = .None
     if Sys.converter(a.format, pcm, mut made) != 0 { return false }
     let converter = made ?? return false
@@ -90,21 +113,49 @@ priv fn Aac.read(a: Aac, at: u64, filter: [f32], mut out: [f32]) -> bool needs {
     let packet = (from / FRAMES).saturating_sub(8)
     let base = packet * FRAMES
     let frames = std.num.min(from + out.len() * 3 + TAPS / 2, a.end) - base
-    let room = Sys.allocate(1, DESCRIPTIONS + PACKET_BYTES.to_u64() + (frames + TAPS) * 4)
-    if room == 0 { return false }
-    defer Sys.free(room)
     let samples = room + DESCRIPTIONS + PACKET_BYTES.to_u64()
     let limit = (base + frames + FRAMES - 1) / FRAMES
-    let source = Source { file: file.raw, packet: packet.to_i64(), limit: limit.to_i64(), room }
-    let pos = 0u64
+    let source = Source { file: file.raw, packet: packet.to_i64(), limit: limit.to_i64(), room, channels }
+    let (pos, kept, skip, written) = (0u64, TAPS / 2, from - base, 0u64)
     while pos < frames {
-        let got = std.num.min(65536u64, frames - pos).to_u32()
-        let data = List { bytes: got * 4, data: samples + (TAPS / 2 + pos) * 4 }
-        if Sys.convert(converter, Sys.packets(), mut source, mut got, mut data, 0) != 0 || got == 0 { return false }
-        pos += got.to_u64()
+        let end = std.num.min(pos + BLOCK, frames)
+        while pos < end {
+            let got = (end - pos).to_u32()
+            let to = samples + kept * 4
+            let data = List { channels, bytes: got * pcm.frame_bytes, data: if channels == 1 { to } else { samples + MONO * 4 } }
+            if Sys.convert(converter, Sys.packets(), mut source, mut got, mut data, 0) != 0 || got == 0 { return false }
+            if channels == 2 && !mix(data.data, to, got.to_u64(), base + pos, a.first) { return false }
+            pos += got.to_u64()
+            kept += got.to_u64()
+        }
+        let window = samples + skip * 4
+        if at == 0 && written == 0 { Sys.zero(window, TAPS / 2 * 4) }
+        // Leave vDSP's scalar tail for the very end: it rounds differently.
+        let n = if pos == frames {
+            Sys.zero(samples + kept * 4, TAPS / 2 * 4)
+            out.len() - written
+        } else { ((kept - skip - TAPS) / 3 + 1) / 16 * 16 }
+        if n > 0 { Sys.thin(window, 3, filter, mut out[written..written + n], n, TAPS) }
+        written += n
+        if pos == frames { break }
+        kept -= skip + n * 3
+        let _ = Sys.carry(samples, window + n * 3 * 4, kept * 4)
+        skip = 0
     }
-    let window = samples + (from - base) * 4
-    if at == 0 { Sys.zero(window, TAPS / 2 * 4) }
-    Sys.thin(window, 3, filter, mut out, out.len(), TAPS)
+    true
+}
+
+/// Where channels cancel, let AVFoundation choose the louder one on its own 8192-frame boundaries.
+priv fn mix(stereo: u64, mono: u64, frames: u64, at: u64, first: u64) -> bool needs { Sys } {
+    Sys.mix(stereo, 1, [0.5, 0.5], 1, mono, 1, frames, 1, 2)
+    let i = first.saturating_sub(at)
+    while i < frames {
+        let n = std.num.min(frames - i, 8192 - (at + i - first) % 8192)
+        let (both, left) = (0.0f32, 0.0f32)
+        Sys.power(stereo + i * 8, 1, mut both, n * 2)
+        Sys.power(mono + i * 4, 1, mut left, n)
+        if left * 2.0 * CANCELLED < both { return false }
+        i += n
+    }
     true
 }

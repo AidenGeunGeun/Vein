@@ -134,6 +134,36 @@ test "every channel of a file is heard" {
     }
 }
 
+test "parallel AAC hears a right channel alone and leaves cancelling channels to the ordinary reader" {
+    provide { std.sys.Host, Sys, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("vein-stereo")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        for inverted in [false, true] {
+            let wav = dir.join("$inverted.wav")?
+            let samples = Vec.filled(2 * 121 * RATE, 0u16)
+            for i in 0..RATE {
+                let at = 2 * (60 * RATE + i)
+                let value = (12000.0 * (i.to_f64() * 0.4).sin()).to_i16()
+                samples[at + 1] = value.to_u16()
+                if inverted { samples[at] = (-value).to_u16() }
+            }
+            write_wave(wav, 16000, 2, samples, 0)?
+            let path = dir.join("$inverted.m4a")?
+            let c = std.sys.command("/usr/bin/afconvert")
+            c.args = ["-f", "m4af", "-d", "aac@48000", wav, path.clone()]
+            let _ = std.sys.Process.run(c)?
+            let file = File.open(path)?
+            defer file.close()
+            let decoded = file.parallel(file.tracks[0])
+            if inverted { assert decoded is .None; continue }
+            let .Some(got) = decoded else { assert false; return }
+            let ordinary = read_track(file.asset, file.tracks[0], ALL)
+            assert got.len() == ordinary.len()
+            for i in 60 * RATE..61 * RATE { assert (got[i] - ordinary[i]).abs() < 0.001 }
+        }
+    }
+}
+
 test "sound of another rate keeps its times" {
     provide { std.sys.Host, Sys, std.tasks.PoolTasks } {
         for rate in [8000u32, 44100, 48000] {

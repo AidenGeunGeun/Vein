@@ -88,6 +88,9 @@ pub shareable extern service Sys {
     priv fn table(file: Ref, key: u32, mut size: u32, mut info: Table) -> i32 = "AudioFileGetProperty"
     priv fn converter(input: Format, output: Format, mut made: Option<Ref>) -> i32 = "AudioConverterNew"
     priv fn dispose(c: Ref) -> i32 = "AudioConverterDispose"
+    priv fn carry(to: u64, from: u64, bytes: u64) -> u64 = "memcpy"
+    priv fn mix(stereo: u64, step: i64, @ptr weights: [f32], stride: i64, mono: u64, out_step: i64, frames: u64, cols: u64, inner: u64) = "vDSP_mmul"
+    priv fn power(at: u64, step: i64, mut out: f32, n: u64) = "vDSP_measqv"
     priv fn configure(c: Ref, property: u32, size: u32, data: u64) -> i32 = "AudioConverterSetProperty"
     priv fn convert(c: Ref, input: std.ffi.CFn<u64>, mut source: Source, mut frames: u32, mut out: List, descriptions: u64) -> i32 = "AudioConverterFillComplexBuffer"
     @c_symbol("vein_aac_packets") priv fn packets() -> std.ffi.CFn<u64>

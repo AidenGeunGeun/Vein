@@ -6,7 +6,7 @@ namespace audio
 @derive(Copy) @repr(C) priv struct Table { priv frames: i64 = 0, priv priming: i32 = 0, priv tail: i32 = 0 }
 /// An AudioBufferList with one mono buffer.
 @derive(Copy) @repr(C) priv struct List { priv count: u32 = 1, priv pad: u32 = 0, priv channels: u32 = 1, priv bytes: u32, priv data: u64 }
-@derive(Copy) @repr(C) priv struct Source { priv file: u64, priv packet: i64, priv room: u64 }
+@derive(Copy) @repr(C) priv struct Source { priv file: u64, priv packet: i64, priv limit: i64, priv room: u64 }
 
 priv const FRAMES: u64 = 1024
 priv const CHUNK: u64 = 30 * RATE
@@ -18,7 +18,9 @@ priv const DESCRIPTIONS: u64 = 16 * PACKET_COUNT.to_u64()
 @c_fn("vein_aac_packets")
 fn packets(_converter: u64, mut count: u32, mut data: List, mut descriptions: u64, mut s: Source) -> i32 {
     provide { Sys } {
-        count = std.num.min(count, PACKET_COUNT)
+        // AudioConverter can silently skip a damaged packet. Never let it fill the gap from the next chunk.
+        count = std.num.min(std.num.min(count, PACKET_COUNT), (s.limit - s.packet).to_u32())
+        if count == 0 { return 0 }
         let bytes = PACKET_BYTES
         let to = s.room + DESCRIPTIONS
         let status = Sys.read_packets(s.file, false, mut bytes, s.room, s.packet, mut count, to)
@@ -92,7 +94,8 @@ priv fn Aac.read(a: Aac, at: u64, filter: [f32], mut out: [f32]) -> bool needs {
     if room == 0 { return false }
     defer Sys.free(room)
     let samples = room + DESCRIPTIONS + PACKET_BYTES.to_u64()
-    let source = Source { file: file.raw, packet: packet.to_i64(), room }
+    let limit = (base + frames + FRAMES - 1) / FRAMES
+    let source = Source { file: file.raw, packet: packet.to_i64(), limit: limit.to_i64(), room }
     let pos = 0u64
     while pos < frames {
         let got = std.num.min(65536u64, frames - pos).to_u32()

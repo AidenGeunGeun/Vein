@@ -29,6 +29,7 @@ pub shareable extern service Sys {
 
     @objc_class("MLModelConfiguration") priv fn configuration_class() -> Class
     @objc("setComputeUnits:") priv fn set_units(config: Obj, units: i64)
+    @objc("setFunctionName:") priv fn set_function(config: Obj, name: Obj)
     @objc_class("MLModel") priv fn model_class() -> Class
     @objc("modelWithContentsOfURL:configuration:error:") priv fn load(c: Class, url: Obj, config: Obj, mut err: Option<Obj>) -> Option<Obj>
     @objc_class("MLPredictionOptions") priv fn options_class() -> Class
@@ -145,6 +146,8 @@ pub fn Model.open(path: str) -> Model needs { Sys, metal.Sys } fails { Error } {
     defer metal.Pool.close(move pool)
     let config = Sys.autorelease(Sys.new(Sys.configuration_class()))
     Sys.set_units(config, CPU_AND_NEURAL_ENGINE)
+    // Benchmark one function at a time, without loading the other one.
+    if path.contains("/short/model") { Sys.set_function(config, string("r192")?) }
     let err: Option<Obj> = .None
     let .Some(obj) = Sys.load(Sys.model_class(), Sys.file_url(Sys.url_class(), string(path)?), config, mut err) else { fail refused(path, err) }
     Model { obj: Sys.retain(obj) }

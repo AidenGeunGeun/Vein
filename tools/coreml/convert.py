@@ -1,5 +1,6 @@
 """Builds and compiles the encoder's first layers for the Neural Engine, as Core ML models of 9 layers each with 8-bit
-weights: DIR/model0 and on. Takes 30 s and 4 GB of memory.
+weights: DIR/model0 and on. Each has two functions sharing the same weights. For the timing experiment, name
+DIR `short` and use `vein transcribe --neural DIR --layers 36` to run the 15 s function instead of the 35 s one.
 
     convert.py CHECKPOINT DIR [--fp16-inputs]
 
@@ -18,22 +19,22 @@ from pathlib import Path
 import coremltools as ct
 import numpy as np
 from coremltools.converters.mil.mil import Function, Program, types
+from coremltools.converters.mil.mil.passes.pass_registry import PASS_REGISTRY
 
 from checkpoint import Checkpoint
 from graph import MEL_BINS, SUBSAMPLING, WIDTH, Graph, mb
 
 SECTIONS, SECTION = 5, 9
-# Mel frames a model is built for: a part of a recording has up to 3,500, and the GPU takes over whole groups of 8 encoder
-# frames, in which it must find real numbers.
-WINDOW = 3520
+# 35 s and 15 s of mel, rounded up so the GPU takes over whole groups of 8 encoder frames.
+WINDOWS = {"main": 3520, "r192": 1536}
 
 
-def section(graph: Graph, index: int) -> Program:
+def section(graph: Graph, index: int) -> Function:
     """The first section starts from mel. What goes in and out otherwise is the residual stream, in ports named for the
     layer it enters."""
     first, last = index * SECTION, (index + 1) * SECTION
     if first == 0:
-        given = {"mel": mb.TensorSpec(shape=(1, WINDOW, MEL_BINS), dtype=types.fp32)}
+        given = {"mel": mb.TensorSpec(shape=(1, graph.rows * SUBSAMPLING, MEL_BINS), dtype=types.fp32)}
     else:
         given = {f"stage_{first}": mb.TensorSpec(shape=(1, WIDTH, 1, graph.rows), dtype=types.fp16)}
     given["valid_m"] = mb.TensorSpec(shape=(1,), dtype=types.int32)
@@ -42,9 +43,7 @@ def section(graph: Graph, index: int) -> Program:
         end = graph.end(valid_m)
         x = graph.layers(graph.stem(x, end) if first == 0 else x, first, last, graph.heard(end))
         function.set_outputs([mb.identity(x=x, name=f"stage_{last}")])
-    program = Program()
-    program.add_function("main", function)
-    return program
+    return function
 
 
 def compiled(program: Program, out: Path) -> Path:
@@ -72,10 +71,17 @@ def main():
     args = parser.parse_args()
 
     peaks = np.load(Path(__file__).with_name("peaks.npz"))
-    graph = Graph(Checkpoint(args.checkpoint), peaks, WINDOW // SUBSAMPLING, int8_inputs=not args.fp16_inputs)
+    checkpoint = Checkpoint(args.checkpoint)
     args.out.mkdir(parents=True, exist_ok=True)
     for index in range(SECTIONS):
-        print(compiled(section(graph, index), args.out / f"model{index}"))
+        program = Program()
+        program.export_as_multifunction = True
+        for name, window in WINDOWS.items():
+            graph = Graph(checkpoint, peaks, window // SUBSAMPLING, int8_inputs=not args.fp16_inputs)
+            program.add_function(name, section(graph, index))
+        # Without this pass Core ML stores a complete second set of weights.
+        PASS_REGISTRY["common::const_deduplication"]._deduplicate_const_across_functions(program)
+        print(compiled(program, args.out / f"model{index}"))
 
 
 if __name__ == "__main__":

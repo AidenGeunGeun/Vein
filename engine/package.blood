@@ -21,7 +21,7 @@ Package {
             "GPUStartTime", "GPUEndTime", "MTLResidencySetDescriptor", "newResidencySetWithDescriptor:error:",
             "addAllocation:", "requestResidency", "endResidency",
             "retain", "release", "autorelease", "NSNumber", "numberWithUnsignedLongLong:", "numberWithBool:", "NSArray", "arrayWithObjects:count:",
-            "NSDictionary", "dictionaryWithObjects:forKeys:", "MLModelConfiguration", "setComputeUnits:",
+            "NSDictionary", "dictionaryWithObjects:forKeys:", "MLModelConfiguration", "setComputeUnits:", "setFunctionName:",
             "MLModel", "modelWithContentsOfURL:configuration:error:", "MLPredictionOptions", "setOutputBackings:",
             "MLDictionaryFeatureProvider", "initWithDictionary:error:", "predictionFromFeatures:options:error:",
             "featureValueForName:", "multiArrayValue", "MLMultiArray", "modelDescription", "inputDescriptionsByName",

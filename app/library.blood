@@ -122,7 +122,10 @@ priv fn is_one_file(a: str, b: str) -> bool needs { std.sys.Fs } {
 fn same_name(a: str, b: str) -> bool needs { window.Sys } { std.text.lower(window.composed(a)) == std.text.lower(window.composed(b)) }
 
 /// Whether two files hold the same.
-fn same_content(a: str, b: str) -> bool needs { std.sys.Process } {
+fn same_content(a: str, b: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let first = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(a)) ?? return false
+    let second = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(b)) ?? return false
+    if first.len != second.len { return false }
     let c = std.sys.command("/usr/bin/cmp")
     c.args = ["-s", a.clone(), b.clone()]
     try { let _ = std.sys.Process.run(c)?; true } catch { std.sys.Nonzero { .. } | std.sys.IoError { .. } => false }

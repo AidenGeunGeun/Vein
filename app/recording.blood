@@ -149,7 +149,9 @@ fn take(job: Job) -> Take needs { record.Recorder, Machine } fails { std.sys.IoE
     }
     let take = Take { sound: job.source.clone() }
     // Transcribed again, a recording of our own still has its gaps.
-    for e in entries()? { if e.about.id == job.id && in_library(job.source, job.id, job.date) { take.gaps = e.about.gaps.clone(); take.ended = e.about.ended } }
+    if in_library(job.source, job.id, job.date) {
+        for e in entries()? { if e.about.id == job.id { take.gaps = e.about.gaps.clone(); take.ended = e.about.ended } }
+    }
     take
 }
 

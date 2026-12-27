@@ -290,7 +290,20 @@ fn carry_out(progress: schedule.Progress, request: Request) -> Answer needs { De
             .Transcribe { what, title, language, keep, force, .. } => {
                 .Recordings { items: [import(progress, w, title, language, keep, force) for w in what] }
             }
-            .Wait { ids, .. } if !ids.is_empty() => .Recordings { items: named(progress, ids) }
+            .Wait { ids, wait } if !ids.is_empty() => {
+                // Only the last answer is printed. Until then the desk knows if all are still busy.
+                if wait > 0 {
+                    let jobs = Desk.jobs()
+                    let busy: Vec<Recording> = []
+                    for id in ids {
+                        if jobs.find_index({ j => j.id == id && j.stage is .Waiting | .Running }) is .Some(i) { busy.push(of_job(progress, jobs[i])) }
+                        else if running() is .Some(r) && r.id == id { busy.push(r) }
+                        else { break }
+                    }
+                    if busy.len() == ids.len() { return .Recordings { items: busy } }
+                }
+                .Recordings { items: named(progress, ids) }
+            }
             .Wait { .. } => .Recordings { items: [r.clone() for r in recordings(progress)? if r.state is .Waiting | .Transcribing] }
             .Cancel { id: .None } => fail to_cancel(recordings(progress)?)
             .Cancel { id: .Some(id) } => {

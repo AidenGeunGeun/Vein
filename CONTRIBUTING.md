@@ -76,7 +76,8 @@ build/vein transcribe ~/Library/Application\ Support/Vein/model/clip.flac
 build/vein transcribe ~/Library/Application\ Support/Vein/model/clip.flac --timing
 ```
 
-`--timing` answers in JSON, with how long it took. `--layers 36` also encodes on the Neural Engine.
+`--timing` answers in JSON, with how long it took. `--layers 36` also encodes on the Neural Engine. For a single file under
+70 s it skips opening the installed encoder ([why](docs/metal-kernels.md#the-neural-engine)). Name its folder with `--neural` to open it anyway.
 
 Without a certificate, `make app` signs ad hoc, and macOS asks for recording permission again after every build
 ([details](docs/macos-audio.md#signing)).

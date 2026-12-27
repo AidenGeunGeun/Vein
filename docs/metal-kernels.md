@@ -162,8 +162,8 @@ which makes Vein refuse older folders instead of writing garbage, and makes the 
 
 - Packing while loading was as fast afterwards, but left a second copy of the weights in memory: 2,287 MB belonged to the
   process after a 35 s clip, now 321. The rest is the file, which macOS can drop without writing it anywhere.
-- The first clip after opening takes 0.25 s instead of 0.06, because the file is touched for the first time; 1.1 s when macOS
-  has to read it from the disk.
+- On an M4 Pro, `requestResidency` over the cached weights took 69–78 ms with `MAP_SHARED`, 214–216 with `MAP_PRIVATE`.
+  It runs beside setup. With no pages cached, a 5 s clip took 0.99 s to the first answer instead of 1.21 (three turns each, 2026-12-27).
 
 ## After a pause
 
@@ -210,7 +210,8 @@ It is reached only through Core ML and computes in fp16. `tools/coreml` builds i
 - Int8 inputs to `down_proj` (except the loudest 32 channels), `linear_out` and `pointwise_conv2` saved 4% on a 53 min class
   but raised lecture CER from 20.59% to 21.43%. Just `down_proj` after layer 9 with 25% headroom saved 2% but still gave 21.18%.
 - **No more than five sections:** in layer 46 one channel grows from about 7,000 towards 32,768, near the limit of fp16.
-- The 35 s model costs as much for a shorter clip, so the GPU runs parts under 15 s alone.
+- The 35 s model costs as much for a shorter clip, so the GPU runs a last part under 15 s alone. Opening 36 layers pays later:
+  in fresh processes the GPU still won at 65 s (1.00 vs 1.03 s), both units at 95 s (1.07 vs 1.23, Korean m4a, M4 Pro, 2026-12-27).
 - A second length cut warm times at 12 and 15 s from 124 to 93 ms and 153 to 104 ms on an M4 Pro, but cost 1.57 GB more
   in the macOS cache for 36 layers. We kept one length. For the experiment, look for `Measure a 15 s encoder` in Git.
 - **macOS keeps a hidden copy of every model, compiled and with its weights**, for every path of a program that loads it: 1.6 GB for our

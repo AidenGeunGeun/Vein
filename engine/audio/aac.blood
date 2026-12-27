@@ -105,7 +105,8 @@ priv fn Aac.part(a: Aac, at: u64, filter: [f32], mut out: [f32], file: Ref, room
     let channels = a.format.channels
     let pcm = Format { rate: a.format.rate, id: 0x6c70636d, flags: 9, packet_bytes: 4 * channels, packet_frames: 1, frame_bytes: 4 * channels, channels, bits: 32 }
     let made: Option<Ref> = .None
-    if Sys.converter(a.format, pcm, mut made) != 0 { return false }
+    // Letting Core Audio choose the decoder can change rounding even on the same Mac. Use Apple's software decoder.
+    if Sys.converter(a.format, pcm, 1, [0x61646563, a.format.id, 0x6170706c], mut made) != 0 { return false }
     let converter = made ?? return false
     defer Sys.dispose(converter)
     if Sys.configure(converter, 0x646d6763, a.size, a.cookie) != 0 { return false }

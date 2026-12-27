@@ -86,7 +86,7 @@ pub shareable extern service Sys {
     @objc("timeMapping") priv fn mapping(segment: Ref) -> Mapping
     priv fn cookie(description: Ref, mut size: u64) -> u64 = "CMAudioFormatDescriptionGetMagicCookie"
     priv fn table(file: Ref, key: u32, mut size: u32, mut info: Table) -> i32 = "AudioFileGetProperty"
-    priv fn converter(input: Format, output: Format, mut made: Option<Ref>) -> i32 = "AudioConverterNew"
+    priv fn converter(input: Format, output: Format, count: u32, @ptr codecs: [u32], mut made: Option<Ref>) -> i32 = "AudioConverterNewSpecific"
     priv fn dispose(c: Ref) -> i32 = "AudioConverterDispose"
     priv fn carry(to: u64, from: u64, bytes: u64) -> u64 = "memcpy"
     priv fn mix(stereo: u64, step: i64, @ptr weights: [f32], stride: i64, mono: u64, out_step: i64, frames: u64, cols: u64, inner: u64) = "vDSP_mmul"

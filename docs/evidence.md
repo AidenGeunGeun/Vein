@@ -164,7 +164,7 @@ Three minutes through the app, GPU alone. Changes are not errors: on the 55 min 
 - `ExtAudioFile` silently read just the first track, 40 of 120 s of an edited movie and 1 of 180 s of FLAC in Ogg. AVFoundation played it all
   (class m4a: 1.81 vs 1.39 s, five turns, no extra memory). It loses 3 dB at 6.4 kHz going to 16 kHz, so we filter from 48 kHz ourselves.
 - Parallel reads cut 53 min of mono 48 kHz AAC from 1.43 to 0.63 s. Sharing files and buffers among the 30 s pieces then cut
-  0.52 to 0.34 s without changing a sample (medians of five pairs, 2026-12-27). No shift at 106 joins; error 58 dB down, AAC itself 33.
+  0.51 to 0.24 s without changing a sample (medians of five pairs, 2026-12-27). No shift at 106 joins; error 58 dB down, AAC itself 33.
   On `lecture-test` as one m4a, Korean verbatim CER went from 16.44% to 16.30% (36 layers). In stereo on the GPU alone it stayed
   16.45%, with identical word times. AVFoundation already decodes beside the filter; `alwaysCopiesSampleData = NO` gained nothing.
 - **Without a mark** remain damage in the middle of an mp3 without a header (177.3 of 180 s read) or of an Ogg (173.6 of 180 s), which

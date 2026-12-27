@@ -33,7 +33,7 @@ Package {
             "tracksWithMediaType:", "statusOfValueForKey:error:", "code", "isEnabled", "associatedTracksOfType:", "formatDescriptions", "creationDate", "dateValue", "timeIntervalSince1970", "timeRange", "CMTimeRangeGetEnd",
             "CMTimeGetSeconds", "CMAudioFormatDescriptionGetStreamBasicDescription", "AVAssetReader", "initWithAsset:error:",
             "AVAssetReaderAudioMixOutput", "initWithAudioTracks:audioSettings:", "addOutput:", "startReading",
-            "segments", "timeMapping", "CMAudioFormatDescriptionGetMagicCookie", "AudioConverterNew", "AudioConverterDispose",
+            "segments", "timeMapping", "CMAudioFormatDescriptionGetMagicCookie", "AudioConverterNewSpecific", "AudioConverterDispose",
             "AudioConverterSetProperty", "AudioConverterFillComplexBuffer", "calloc", "bzero", "free", "vein_aac_packets",
             "copyNextSampleBuffer", "CMSampleBufferGetNumSamples", "CMSampleBufferGetDataBuffer", "CMBlockBufferGetDataLength",
             "CMBlockBufferCopyDataBytes", "AudioFileOpenURL", "AudioFileClose", "AudioFileGetProperty", "AudioFileReadPacketData",

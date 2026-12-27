@@ -9,8 +9,11 @@ namespace audio
 @derive(Copy) @repr(C) priv struct Moment { priv value: i64, priv scale: i32, priv flags: u32, priv epoch: i64 }
 @derive(Copy) @repr(C) priv struct Range { priv start: Moment, priv duration: Moment }
 
-/// The start of `AudioStreamBasicDescription`.
-@derive(Copy) @repr(C) priv struct Format { priv rate: f64 = 0.0, priv id: u32 = 0, priv flags: u32 = 0 }
+/// `AudioStreamBasicDescription`.
+@derive(Copy) @repr(C) priv struct Format {
+    priv rate: f64 = 0.0, priv id: u32 = 0, priv flags: u32 = 0, priv packet_bytes: u32 = 0, priv packet_frames: u32 = 0
+    priv frame_bytes: u32 = 0, priv channels: u32 = 0, priv bits: u32 = 0, priv reserved: u32 = 0
+}
 
 /// `AudioBytePacketTranslation`: where in a file a packet of sound begins.
 @derive(Copy) @repr(C) priv struct Place { priv byte: i64 = 0, priv packet: i64, priv offset: u32 = 0, priv flags: u32 = 0 }
@@ -79,6 +82,21 @@ pub shareable extern service Sys {
     priv fn place_of(file: Ref, key: u32, mut size: u32, mut place: Place) -> i32 = "AudioFileGetProperty"
     priv fn read_packet(file: Ref, cache: bool, mut bytes: u32, mut about: Packet, at: i64, mut packets: u32, @ptr mut to: [u8]) -> i32 = "AudioFileReadPacketData"
 
+    @objc("segments") priv fn segments(track: Ref) -> Ref
+    @objc("timeMapping") priv fn mapping(segment: Ref) -> Mapping
+    priv fn cookie(description: Ref, mut size: u64) -> u64 = "CMAudioFormatDescriptionGetMagicCookie"
+    priv fn table(file: Ref, key: u32, mut size: u32, mut info: Table) -> i32 = "AudioFileGetProperty"
+    priv fn converter(input: Format, output: Format, mut made: Option<Ref>) -> i32 = "AudioConverterNew"
+    priv fn dispose(c: Ref) -> i32 = "AudioConverterDispose"
+    priv fn configure(c: Ref, property: u32, size: u32, data: u64) -> i32 = "AudioConverterSetProperty"
+    priv fn convert(c: Ref, input: std.ffi.CFn<u64>, mut source: Source, mut frames: u32, mut out: List, descriptions: u64) -> i32 = "AudioConverterFillComplexBuffer"
+    @c_symbol("vein_aac_packets") priv fn packets() -> std.ffi.CFn<u64>
+    priv fn read_packets(file: u64, cache: bool, mut bytes: u32, about: u64, at: i64, mut packets: u32, to: u64) -> i32 = "AudioFileReadPacketData"
+    priv fn allocate(count: u64, bytes: u64) -> u64 = "calloc"
+    priv fn zero(at: u64, bytes: u64) = "bzero"
+    priv fn free(at: u64) = "free"
+    priv fn thin(x: u64, every: i64, @ptr filter: [f32], @ptr mut out: [f32], n: u64, taps: u64) = "vDSP_desamp"
+
     priv fn pick(@ptr x: [f32], every: i64, @ptr filter: [f32], @ptr mut out: [f32], n: u64, taps: u64) = "vDSP_desamp"
 
     priv fn mean_square(@ptr x: [f32], step: i64, mut out: f32, n: u64) = "vDSP_measqv"
@@ -142,14 +160,14 @@ priv fn File.seconds(f: File) -> f64 needs { Sys } {
     length
 }
 
-/// Reads any file that macOS plays. AVFoundation reads it, as in a player, so that a time in the text is that time in the player
+/// Reads any file that macOS plays. Follow AVFoundation's timeline so that a time in the text is that time in the player
 /// too: with cuts made without encoding again, and with all the tracks one hears together. `ExtAudioFile` reads the first track up to
 /// the first cut and says nothing about the rest. With a name it reads the track of that name, which nobody hears if it is switched off.
-pub fn File.read(file: File, name: Option<str> = .None) -> Sound needs { Sys, std.sys.Fs } fails { Unreadable, std.sys.IoError } {
+pub fn File.read(file: File, name: Option<str> = .None) -> Sound needs { Sys, std.sys.Fs, std.tasks.Tasks } fails { Unreadable, std.sys.IoError } {
     let tracks = if name is .Some(n) { file.named(n) } else { file.tracks.clone() }
     let sound = Sound { samples: [], missing: .None, breaks_off: false }
     for t in tracks {
-        let heard = read_track(file.asset, t, ALL)
+        let heard = file.parallel(t) ?? read_track(file.asset, t, ALL)
         if end_of(t) > 0.0 { sound.lack(heard.len(), (end_of(t) * RATE.to_f64()).to_u64()) }
         sound.add(move heard)
     }
@@ -178,12 +196,12 @@ priv fn empty(tracks: [Ref]) -> Unreadable needs { Sys } {
 priv fn end_of(t: Ref) -> f64 needs { Sys } { Sys.seconds(Sys.end(Sys.range(t))) }
 
 /// Reads a file that has to be whole.
-pub fn read(path: str) -> Vec<f32> needs { Sys, std.sys.Fs } fails { Error } {
+pub fn read(path: str) -> Vec<f32> needs { Sys, std.sys.Fs, std.tasks.Tasks } fails { Error } {
     read_reporting(path, { _ => {} })?
 }
 
 /// Tells how long the file claims to be before decoding it.
-pub fn read_reporting(path: str, tell: |f64|) -> Vec<f32> needs { Sys, std.sys.Fs } fails { Error } {
+pub fn read_reporting(path: str, tell: |f64|) -> Vec<f32> needs { Sys, std.sys.Fs, std.tasks.Tasks } fails { Error } {
     let sound = try {
         let file = File.open(path)?
         defer file.close()
@@ -348,11 +366,19 @@ priv fn audible(asset: Ref) -> Vec<Ref> needs { Sys } {
     if on.is_empty() { all } else { on }
 }
 
+fn stream_format(descriptions: [Ref]) -> Format needs { Sys } {
+    let format = Format {}
+    if !descriptions.is_empty() {
+        let address = Sys.format(descriptions[0])
+        if address != 0 { let _ = Sys.copy_format(mut format, address, 40) }
+    }
+    format
+}
+
 /// One track from the start of the file on, with silence where it has none. What cannot be read ends it, and so does having `enough`.
 priv fn read_track(asset: Ref, t: Ref, enough: u64) -> Vec<f32> needs { Sys } {
-    let format = Format {}
     let descriptions = items(Sys.formats(t))
-    if !descriptions.is_empty() { let _ = Sys.copy_format(mut format, Sys.format(descriptions[0]), 16) }
+    let format = stream_format(descriptions)
     // On its own way down to 16 kHz AVFoundation loses 3 dB at 6.4 kHz, inside the speech the model hears. On its way up to 48 kHz it
     // loses nothing, and from there it is every third sample behind a filter of ours.
     let thinned = format.rate != RATE.to_f64()
@@ -466,7 +492,7 @@ priv fn pairs(all: [(Ref, Ref)]) -> Ref needs { Sys } {
     let values: Vec<Ref> = [value for (_, value) in all]
     Sys.dictionary(Sys.dictionary_class(), Sys.array(Sys.array_class(), values, values.len()), Sys.array(Sys.array_class(), keys, keys.len()))
 }
-priv fn Pool.close(move p: Pool) needs { Sys } {
+fn Pool.close(move p: Pool) needs { Sys } {
     Sys.pool_pop(p)
     let Pool { .. } = p
 }

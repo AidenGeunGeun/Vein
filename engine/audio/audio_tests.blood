@@ -69,12 +69,8 @@ test "the last part is not a short one" {
 /// Within some hundredths of a second.
 priv fn near(a: u64, b: u64) -> bool { std.num.max(a, b) - std.num.min(a, b) < 500 }
 
-/// What Vein reads from a wave file with these samples, whose header promises `more` bytes that are not there.
-priv fn wave(rate: u32, channels: u16, samples: [u16], more: u32 = 0) -> Sound
-    needs { Sys, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, Unreadable }
-{
-    let dir = std.r#test.TempDir.with_prefix("vein-audio")?
-    defer std.r#test.TempDir.close_quiet(move dir)
+/// The header promises `more` bytes that are not there.
+priv fn write_wave(path: str, rate: u32, channels: u16, samples: [u16], more: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
     let bytes = samples.len().to_u32() * 2 + more
     let wav = std.bytes.Bytes.new()
     wav.push_str("RIFF"); wav.push_u32_le(36 + bytes); wav.push_str("WAVEfmt "); wav.push_u32_le(16)
@@ -83,16 +79,51 @@ priv fn wave(rate: u32, channels: u16, samples: [u16], more: u32 = 0) -> Sound
     for half in [channels * 2, 16] { wav.push_u16_le(half) }
     wav.push_str("data"); wav.push_u32_le(bytes)
     for s in samples { wav.push_u16_le(s) }
+    std.sys.Fs.write(path, wav.into_vec())?
+}
+
+priv fn wave(rate: u32, channels: u16, samples: [u16], more: u32 = 0) -> Sound
+    needs { Sys, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, Unreadable }
+{
+    let dir = std.r#test.TempDir.with_prefix("vein-audio")?
+    defer std.r#test.TempDir.close_quiet(move dir)
     // Its name says something else, as those of some messengers do.
     let path = dir.join("wave.m4a")?
-    std.sys.Fs.write(path, wav.into_vec())?
+    write_wave(path, rate, channels, samples, more)?
     let file = File.open(path)?
     defer file.close()
     file.read()?
 }
 
+test "parallel AAC keeps the samples before, on and after every join at their times" {
+    provide { std.sys.Host, Sys, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("vein-aac")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let wav = dir.join("clicks.wav")?
+        let samples = Vec.filled(121 * RATE, 0u16)
+        for i in 1..5 {
+            let at = i * 30 * RATE
+            for click in [at - 64 * i, at, at + 64 * i] { samples[click] = 26000 }
+        }
+        write_wave(wav, 16000, 1, samples, 0)?
+        for rate in [44100u32, 48000] {
+            let path = dir.join("$rate.m4a")?
+            let c = std.sys.command("/usr/bin/afconvert")
+            c.args = ["-f", "m4af", "-d", "aac@$rate", wav.clone(), path.clone()]
+            let _ = std.sys.Process.run(c)?
+            let file = File.open(path)?
+            defer file.close()
+            let decoded = file.parallel(file.tracks[0])
+            if rate == 44100 { assert decoded is .None; continue }
+            let .Some(got) = decoded else { assert false; return }
+            assert got.len() == samples.len()
+            for i in 0..samples.len() { assert (got[i] > 0.4) == (samples[i] != 0) }
+        }
+    }
+}
+
 test "every channel of a file is heard" {
-    provide { std.sys.Host, Sys } {
+    provide { std.sys.Host, Sys, std.tasks.PoolTasks } {
         let left_and_right: Vec<u16> = [if i % 2 == 0 { 0u16 } else { (i / 2 * 32).to_u16() } for i in 0..2000]
         let got = wave(16000, 2, left_and_right)?
         assert got.missing is .None
@@ -104,7 +135,7 @@ test "every channel of a file is heard" {
 }
 
 test "sound of another rate keeps its times" {
-    provide { std.sys.Host, Sys } {
+    provide { std.sys.Host, Sys, std.tasks.PoolTasks } {
         for rate in [8000u32, 44100, 48000] {
             // Two seconds, of which the last half is loud.
             let half: u64 = rate.to_u64() / 2
@@ -118,7 +149,7 @@ test "sound of another rate keeps its times" {
 }
 
 test "a file whose end is missing says how much" {
-    provide { std.sys.Host, Sys } {
+    provide { std.sys.Host, Sys, std.tasks.PoolTasks } {
         let got = wave(16000, 1, Vec.filled(2 * RATE, 100u16), 6 * RATE.to_u32())?
         assert got.samples.len() == 2 * RATE
         let .Some(missing) = got.missing else { assert false; return }

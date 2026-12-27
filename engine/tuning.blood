@@ -6,7 +6,7 @@ pub struct Clip { priv samples: Vec<f32>, priv parts: Vec<audio.Part>, priv text
 
 /// Reads `clip.flac` and `clip.json` in the model's folder.
 pub fn Clip.open(m: model.Model, folder: str) -> Clip
-    needs { audio.Sys, std.sys.Fs } fails { audio.Error, model.Error }
+    needs { audio.Sys, std.sys.Fs, std.tasks.Tasks } fails { audio.Error, model.Error }
 {
     let samples = audio.read(std.path.join(folder, "clip.flac"))?
     let parts = audio.split(samples)

@@ -1,0 +1,107 @@
+/// On macOS even separate AVAssetReaders decode one at a time on AQServer. AudioConverter can decode independent runs
+/// of packets in parallel, but knows nothing about edits. Use it only when the packet table accounts for the whole timeline.
+namespace audio
+
+@repr(C) priv struct Mapping { priv source: Range, priv target: Range }
+@derive(Copy) @repr(C) priv struct Table { priv frames: i64 = 0, priv priming: i32 = 0, priv tail: i32 = 0 }
+/// An AudioBufferList with one mono buffer.
+@derive(Copy) @repr(C) priv struct List { priv count: u32 = 1, priv pad: u32 = 0, priv channels: u32 = 1, priv bytes: u32, priv data: u64 }
+@derive(Copy) @repr(C) priv struct Source { priv file: u64, priv packet: i64, priv room: u64 }
+
+priv const FRAMES: u64 = 1024
+priv const CHUNK: u64 = 30 * RATE
+priv const PACKET_COUNT: u32 = 128
+priv const PACKET_BYTES: u32 = 128 * 1024
+priv const DESCRIPTIONS: u64 = 16 * PACKET_COUNT.to_u64()
+
+/// An AudioConverterComplexInputDataProc. The bytes and packet descriptions stay valid until the next call.
+@c_fn("vein_aac_packets")
+fn packets(_converter: u64, mut count: u32, mut data: List, mut descriptions: u64, mut s: Source) -> i32 {
+    provide { Sys } {
+        count = std.num.min(count, PACKET_COUNT)
+        let bytes = PACKET_BYTES
+        let to = s.room + DESCRIPTIONS
+        let status = Sys.read_packets(s.file, false, mut bytes, s.room, s.packet, mut count, to)
+        if status != 0 && status != -39 { return status }
+        data = List { bytes, data: to }
+        descriptions = s.room
+        s.packet += count.to_i64()
+        0
+    }
+}
+
+priv struct Aac { priv url: Ref, priv format: Format, priv cookie: u64, priv size: u32, priv first: u64, priv end: u64 }
+
+fn File.parallel(f: File, t: Ref) -> Option<Vec<f32>> needs { Sys, std.tasks.Tasks } {
+    if f.kind != "video/quicktime" || !(end_of(t) >= 120.0) || Sys.count(Sys.tracks(f.asset, string("soun"))) != 1 { return .None }
+    let descriptions = items(Sys.formats(t))
+    if descriptions.len() != 1 { return .None }
+    let format = stream_format(descriptions)
+    // No rate conversion, channel mixing or HE-AAC. Variable packet sizes require the descriptions supplied by packets().
+    if format.id != 0x61616320 || format.rate != 48000.0 || format.channels != 1 ||
+        format.packet_frames != FRAMES.to_u32() || format.packet_bytes != 0 { return .None }
+    let segments = items(Sys.segments(t))
+    if segments.len() != 1 { return .None }
+    let times = Sys.mapping(segments[0])
+    let file: Option<Ref> = .None
+    if Sys.open_stream(f.url, 1, 0, mut file) != 0 { return .None }
+    let stream = file ?? return .None
+    defer Sys.close_stream(stream)
+    let (table, size) = (Table {}, 16u32)
+    if Sys.table(stream, 0x706e666f, mut size, mut table) != 0 || table.frames <= 0 || table.priming < 0 || table.tail < 0 { return .None }
+    let (count, eight) = (0i64, 8u32)
+    if Sys.number_of(stream, PACKETS, mut eight, mut count) != 0 || count <= 0 || count.to_u64() > f.size { return .None }
+    let duration = table.frames.to_f64() / format.rate
+    if Sys.seconds(times.target.start) != 0.0 || Sys.seconds(times.source.start) != table.priming.to_f64() / format.rate ||
+        Sys.seconds(times.source.duration) != duration || Sys.seconds(times.target.duration) != duration || end_of(t) != duration { return .None }
+    let first = table.priming.to_u64()
+    let end = first + table.frames.to_u64()
+    if (end + table.tail.to_u64()) % FRAMES != 0 || (end + table.tail.to_u64()) / FRAMES != count.to_u64() { return .None }
+    let bytes = 0u64
+    let cookie = Sys.cookie(descriptions[0], mut bytes)
+    if cookie == 0 || bytes == 0 || bytes > std.u32.MAX.to_u64() { return .None }
+    let aac = Aac { url: f.url, format, cookie, size: bytes.to_u32(), first, end }
+    let filter = low_pass()
+    let output = Vec.filled((end - first + 2) / 3, 0.0f32)
+    let failed = std.sync.Atomic.new(false)
+    std.tasks.par_for_chunks_mut(mut output, CHUNK, { i, mut part => {
+        if !failed.load(.Relaxed) && !aac.read(i * CHUNK, filter, mut part) { failed.store(true, .Relaxed) }
+    } })
+    if failed.load(.Relaxed) { .None } else { .Some(output) }
+}
+
+/// Start eight packets early for the decoder, and give the filter its half window on either side. Only the file ends see zeros.
+priv fn Aac.read(a: Aac, at: u64, filter: [f32], mut out: [f32]) -> bool needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let opened: Option<Ref> = .None
+    if Sys.open_stream(a.url, 1, 0, mut opened) != 0 { return false }
+    let file = opened ?? return false
+    defer Sys.close_stream(file)
+    let pcm = Format { rate: a.format.rate, id: 0x6c70636d, flags: 9, packet_bytes: 4, packet_frames: 1, frame_bytes: 4, channels: 1, bits: 32 }
+    let made: Option<Ref> = .None
+    if Sys.converter(a.format, pcm, mut made) != 0 { return false }
+    let converter = made ?? return false
+    defer Sys.dispose(converter)
+    if Sys.configure(converter, 0x646d6763, a.size, a.cookie) != 0 { return false }
+    let from = a.first + at * 3
+    let packet = (from / FRAMES).saturating_sub(8)
+    let base = packet * FRAMES
+    let frames = std.num.min(from + out.len() * 3 + TAPS / 2, a.end) - base
+    let room = Sys.allocate(1, DESCRIPTIONS + PACKET_BYTES.to_u64() + (frames + TAPS) * 4)
+    if room == 0 { return false }
+    defer Sys.free(room)
+    let samples = room + DESCRIPTIONS + PACKET_BYTES.to_u64()
+    let source = Source { file: file.raw, packet: packet.to_i64(), room }
+    let pos = 0u64
+    while pos < frames {
+        let got = std.num.min(65536u64, frames - pos).to_u32()
+        let data = List { bytes: got * 4, data: samples + (TAPS / 2 + pos) * 4 }
+        if Sys.convert(converter, Sys.packets(), mut source, mut got, mut data, 0) != 0 || got == 0 { return false }
+        pos += got.to_u64()
+    }
+    let window = samples + (from - base) * 4
+    if at == 0 { Sys.zero(window, TAPS / 2 * 4) }
+    Sys.thin(window, 3, filter, mut out, out.len(), TAPS)
+    true
+}

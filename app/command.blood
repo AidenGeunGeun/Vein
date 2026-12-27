@@ -52,7 +52,8 @@ priv fn exchange(request: Request) -> Answer
     while a is .Recordings { items } && start.elapsed_ms() < seconds * 1000 {
         let open = unfinished(items)
         if open.is_empty() { break }
-        std.sys.Clock.sleep(std.time.millis(500))
+        // A short clip can finish in 70 ms. Back off on long recordings: each answer reads the library.
+        std.sys.Clock.sleep(std.time.millis(std.num.clamp(start.elapsed_ms().to_i64() / 5, 20, 500)))
         if ask_again(.Wait { ids: open, wait: 0 })? is .Recordings { items: now } { a = .Recordings { items: updated(items, now) } }
     }
     a

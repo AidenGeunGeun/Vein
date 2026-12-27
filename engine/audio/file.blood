@@ -112,8 +112,9 @@ pub struct Sound {
     pub breaks_off: bool
 }
 
-/// A file that macOS opens, until the pool around it closes.
-priv struct File {
+/// An open file. Close on the same thread in reverse order, like the autorelease pool it owns.
+pub linear struct File {
+    priv pool: Pool
     priv path: str
     priv url: Ref
     priv asset: Ref
@@ -126,10 +127,9 @@ priv struct File {
 /// Finds out whether there is sound in a file, by reading its beginning, and returns when it was made, where the file says that, and how many
 /// seconds it says it has.
 pub fn look(path: str) -> (Option<std.time.Timestamp>, f64) needs { Sys, std.sys.Fs } fails { Unreadable, std.sys.IoError } {
-    let pool = Sys.pool_push()
-    defer Pool.close(move pool)
     let file = File.open(path)?
-    if file.tracks.find_index({ t => !read_track(file.asset, t, 1).is_empty() }) is .None { fail file.empty() }
+    defer file.close()
+    if file.tracks.find_index({ t => !read_track(file.asset, t, 1).is_empty() }) is .None { fail empty(file.tracks) }
     let length = file.seconds()
     let entry = Sys.creation_date(file.asset) ?? return (.None, length)
     let seconds = Sys.since_1970(Sys.date(entry) ?? return (.None, length))
@@ -145,35 +145,23 @@ priv fn File.seconds(f: File) -> f64 needs { Sys } {
 /// Reads any file that macOS plays. AVFoundation reads it, as in a player, so that a time in the text is that time in the player
 /// too: with cuts made without encoding again, and with all the tracks one hears together. `ExtAudioFile` reads the first track up to
 /// the first cut and says nothing about the rest. With a name it reads the track of that name, which nobody hears if it is switched off.
-pub fn Sound.read(path: str, name: Option<str> = .None) -> Sound needs { Sys, std.sys.Fs } fails { Unreadable, std.sys.IoError } {
-    let pool = Sys.pool_push()
-    defer Pool.close(move pool)
-    let file = File.open(path)?
-    if name is .Some(n) { file.tracks = file.named(n) }
-    file.read()?
-}
-
-priv fn File.read(file: File) -> Sound needs { Sys, std.sys.Fs } fails { Unreadable, std.sys.IoError } {
+pub fn File.read(file: File, name: Option<str> = .None) -> Sound needs { Sys, std.sys.Fs } fails { Unreadable, std.sys.IoError } {
+    let tracks = if name is .Some(n) { file.named(n) } else { file.tracks.clone() }
     let sound = Sound { samples: [], missing: .None, breaks_off: false }
-    for t in file.tracks {
+    for t in tracks {
         let heard = read_track(file.asset, t, ALL)
         if end_of(t) > 0.0 { sound.lack(heard.len(), (end_of(t) * RATE.to_f64()).to_u64()) }
         sound.add(move heard)
     }
     let read = sound.samples.len()
-    if read == 0 { fail file.empty() }
+    if read == 0 { fail empty(tracks) }
     let (more, broken) = file.rest()?
     sound.lack(read, (read.to_f64() * (1.0 + more)).to_u64())
     sound.breaks_off = (broken || !file.closed()?) && sound.missing is .None
     sound
 }
 
-/// Whether a file has a track of this name.
-pub fn has_track(path: str, name: str) -> bool needs { Sys, std.sys.Fs } fails { Unreadable, std.sys.IoError } {
-    let pool = Sys.pool_push()
-    defer Pool.close(move pool)
-    !File.open(path)?.named(name).is_empty()
-}
+pub fn File.has_track(f: File, name: str) -> bool needs { Sys } { !f.named(name).is_empty() }
 
 priv fn File.named(f: File, name: str) -> Vec<Ref> needs { Sys } {
     let sought = string(name)
@@ -181,8 +169,8 @@ priv fn File.named(f: File, name: str) -> Vec<Ref> needs { Sys } {
 }
 
 /// Why nothing can be read.
-priv fn File.empty(f: File) -> Unreadable needs { Sys } {
-    for t in f.tracks { if end_of(t) > 0.0 { return .Damaged } }
+priv fn empty(tracks: [Ref]) -> Unreadable needs { Sys } {
+    for t in tracks { if end_of(t) > 0.0 { return .Damaged } }
     .NoSound
 }
 
@@ -196,10 +184,9 @@ pub fn read(path: str) -> Vec<f32> needs { Sys, std.sys.Fs } fails { Error } {
 
 /// Tells how long the file claims to be before decoding it.
 pub fn read_reporting(path: str, tell: |f64|) -> Vec<f32> needs { Sys, std.sys.Fs } fails { Error } {
-    let pool = Sys.pool_push()
-    defer Pool.close(move pool)
     let sound = try {
         let file = File.open(path)?
+        defer file.close()
         tell(file.seconds())
         file.read()?
     } catch {
@@ -224,7 +211,9 @@ priv fn Sound.add(mut s: Sound, move track: Vec<f32>) {
 }
 
 /// Opens a file. Without exact times macOS refuses a wave and ends some mp3 too early.
-priv fn File.open(path: str) -> File needs { Sys, std.sys.Fs } fails { Unreadable, std.sys.IoError } {
+pub fn File.open(path: str) -> File needs { Sys, std.sys.Fs } fails { Unreadable, std.sys.IoError } {
+    let pool = Sys.pool_push()
+    errdefer Pool.close(move pool)
     let size = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.len
     let start = bytes_of(path, 0, HEAD)?
     let kind = kind_of(start) ?? ""
@@ -242,7 +231,12 @@ priv fn File.open(path: str) -> File needs { Sys, std.sys.Fs } fails { Unreadabl
         fail if why is .Some(e) && Sys.code(e) == NOT_RECOGNIZED { Unreadable.UnknownKind } else { Unreadable.Damaged }
     }
     for t in tracks { if end_of(t) > TWO_DAYS { fail .Damaged } }
-    File { path: path.clone(), url, asset, tracks, kind, start, size }
+    File { pool, path: path.clone(), url, asset, tracks, kind, start, size }
+}
+
+pub fn File.close(move file: File) needs { Sys } {
+    let File { pool, .. } = file
+    Pool.close(move pool)
 }
 /// A broken header can promise years, which would be read as silence until the memory is full.
 priv const TWO_DAYS: f64 = 172800.0

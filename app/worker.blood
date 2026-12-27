@@ -96,7 +96,7 @@ priv fn transcribe_all(progress: schedule.Progress, device: metal.Gpu, m: model.
     let used = std.sync.Channel.new<()>(1)
     defer std.sync.Channel.release(move used)
     let memory = engine.memory
-    let roomy = Mac.this().memory >= ROOMY
+    let roomy = Readiness.mac().memory >= ROOMY
     scope {
         let ready = fork { vein.keep_ready(memory, used) }
         defer std.tasks.Task.join_ok(move ready)
@@ -148,12 +148,12 @@ priv fn tune(progress: schedule.Progress, device: metal.Gpu, m: model.Model, fol
     let start = match Readiness.tuned() {
         .Not { by_hand: .Some(kept), .. } => kept
         .Found { tuning, .. } => tuning.settings
-        _ => chips.Chip.this().start()
+        _ => Readiness.mac().chip.start()
     }
     try {
         let alone = Readiness.alone() ?? {
             Readiness.try_anew()
-            vein.Alone.find(device, m, folder, chips.Chip.this().multiplies(), start, clip, progress, { news => note_news(news, progress) })?
+            vein.Alone.find(device, m, folder, Readiness.mac().chip.multiplies(), start, clip, progress, { news => note_news(news, progress) })?
         }
         Readiness.set_alone(.Some(alone.clone()))
         if work is .Alone { take_back_try(); Desk.end_tuning(true); return }
@@ -220,16 +220,15 @@ priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model
     defer metal.Pool.close(move pool)
     let prompt = m.prompt(job.spoken().code, .Clean)?
     let take = take(job)?
+    let audible = take.audible(job, true)?
     let sides: Sides = if take.both { .Apart } else { .One }
-    let devices: Vec<Option<record.Device>> = if take.both { [.Some(.Mac), .Some(.Microphone)] } else { [.None] }
-    let audible = take.audible(job, devices)?
     let encoder = neural_encoder(settings, audible)
     if take.both {
         // It is over in a second, and has nothing to do with how far the recording is.
         let aside = schedule.Progress.new()
         if audible.doubled({ few => engine.hear(settings, encoder, few.samples, few.parts, prompt, aside)?.said })? {
             sides = .Together
-            audible = take.audible(job, [.None])?
+            audible = take.audible(job, false)?
         }
     }
     let length = Time.of(audible.end)

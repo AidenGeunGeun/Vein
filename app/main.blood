@@ -8,7 +8,7 @@ const BACKGROUND: str = "--background"
 
 pub fn main() -> u8 {
     provide { Machine, std.Unsafe } { provide {
-        Desk.Live, Readiness.Live, window.Sys, neural.Sys, metal.Sys, audio.Sys, std.os.Libc, std.tasks.PoolTasks
+        Desk.Live, window.Sys, neural.Sys, metal.Sys, audio.Sys, std.os.Libc, std.tasks.PoolTasks
         record.Realtime, record.Memory, record.Sys, record.Devices.Live, record.Private, record.Files, record.Recorder.Live
     } {
         let args = std.os.args()
@@ -16,7 +16,7 @@ pub fn main() -> u8 {
         let background = args == [BACKGROUND]
         // macOS starts an app by its path inside the bundle, a person or an agent the command through a link.
         if called.contains(".app/Contents/MacOS/") && (background || args.len() == 0) {
-            try { if misplaced()? { install()?; 0 } else { run(!background)? } } catch {
+            try { if misplaced()? { install()?; 0 } else { provide { Readiness.Live } { run(!background)? } } } catch {
                 std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$path: $kind"); 1 }
                 std.os.Errno { code } => { std.sys.Stdio.eprintln(if code == std.os.EAGAIN { "Vein runs already" } else { "macOS error $code" }); 1 }
             }

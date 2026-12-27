@@ -25,7 +25,7 @@ fn tune_now() -> Answer needs { Readiness, Desk, window.Sys, Machine } {
     let _ = Readiness.set_asked(false)
     match tuned {
         .Not { why, .. } => engine_stopped(why, "vein tune").answer()
-        .Found { tuning, .. } => .Text { text: "${line(Mac.this(), tuning, Readiness.neural() is .Open { .. }, window.low_power())}\n\nPaste this line at $REPORTS" }
+        .Found { tuning, .. } => .Text { text: "${line(Readiness.mac(), tuning, Readiness.neural() is .Open { .. }, window.low_power())}\n\nPaste this line at $REPORTS" }
     }
 }
 

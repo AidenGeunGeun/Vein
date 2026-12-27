@@ -95,8 +95,8 @@ priv fn speed_of(t: vein.Tuning) -> f64 { t.both ?? t.gpu ?? 0.0 }
 fn Tuned.settings(t: Tuned) -> Option<schedule.Settings> { if t is .Found { tuning, .. } { .Some(tuning.settings) } else { .None } }
 
 /// What the next recording is transcribed with.
-fn settings() -> schedule.Settings needs { Readiness, std.sys.Process } {
-    Readiness.tuned().settings() ?? schedule.Settings { layers: 0, multiply: .Simdgroups, ..chips.Chip.this().start() }
+fn settings() -> schedule.Settings needs { Readiness } {
+    Readiness.tuned().settings() ?? schedule.Settings { layers: 0, multiply: .Simdgroups, ..Readiness.mac().chip.start() }
 }
 
 /// Whether even the GPU alone wrote other words than were said.
@@ -104,6 +104,7 @@ fn Tuned.wrong(t: Tuned) -> bool { t is .Found { tuning, .. } && tuning.gpu is .
 
 /// Every task may use it.
 pub shareable service Readiness {
+    fn mac() -> Mac
     fn model() -> Model
     fn neural() -> Neural
     fn tuned() -> Tuned
@@ -142,7 +143,8 @@ struct State { model: Model = .Missing { missing: Missing {} }, neural: Neural =
 
 priv fn let_go(move state: std.sync.Mutex<State>) { let _ = std.sync.Mutex.into_inner(move state) }
 
-pub layer Readiness.Live: Readiness {
+pub layer Readiness.Live: Readiness needs { std.sys.Process } {
+    let machine: Mac = Mac.this()
     let state: std.sync.Mutex<State> = std.sync.Mutex.new(State {})
     defer let_go(move state)
     let needed: std.sync.Channel<()> = std.sync.Channel.new<()>(1)
@@ -150,6 +152,7 @@ pub layer Readiness.Live: Readiness {
     let pen: std.sync.Channel<()> = std.sync.Channel.new<()>(1)
     defer release_bell(move pen)
 
+    fn mac() -> Mac { machine.clone() }
     fn model() -> Model { state.with { mut s => s.model.clone() } }
     fn neural() -> Neural { state.with { mut s => s.neural.clone() } }
     fn tuned() -> Tuned { state.with { mut s => s.tuned.clone() } }
@@ -185,7 +188,7 @@ priv fn write(may_end: bool) needs { Readiness, std.sys.Env, std.sys.Fs, std.sys
     defer Readiness.give_pen()
     let known = Readiness.tuned()
     let tuned: Tuned = if may_end && known is .Not { tries, why, by_hand } { .Not { tries: tries + 1, why: why.clone(), by_hand } } else { known.clone() }
-    std.sys.write_text(kept(), std.json.encode(Kept { vein: version(), macos: Mac.this().macos, last: Readiness.last(), tuned })) ?? ()
+    std.sys.write_text(kept(), std.json.encode(Kept { vein: version(), macos: Readiness.mac().macos, last: Readiness.last(), tuned })) ?? ()
 }
 
 fn keep(t: Tuned) needs { Readiness, std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -216,7 +219,7 @@ fn count_failure(what: str) needs { Readiness, std.sys.Env, std.sys.Fs, std.sys.
 
 /// Finds what earlier starts have left.
 fn recall() needs { Readiness, std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let mac = Mac.this()
+    let mac = Readiness.mac()
     let form = Form.of(mac.chip)
     if model().is_here() { Readiness.set_model(.Here) }
     if form.needed().is_here() { Readiness.set_neural(.Closed); Readiness.set_last(form.last()) }
@@ -259,7 +262,7 @@ fn Form.last(f: Form) -> str needs { std.sys.Env, std.sys.Fs } {
 
 /// Brings everything on. Nothing waits for what comes after the model.
 fn prepare() needs { Readiness, Desk, window.Sys, neural.Sys, metal.Sys, Machine, std.Unsafe } {
-    let form = Form.of(Mac.this().chip)
+    let form = Form.of(Readiness.mac().chip)
     let neural = uses_neural() catch { metal.Error { .. } | std.sys.IoError { .. } => false }
     if neural { form.clear_others() } else { Readiness.set_neural(.Unused) }
     if has_model() && Readiness.tuned().due() { Desk.tune_alone() }

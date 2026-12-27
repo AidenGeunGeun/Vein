@@ -86,7 +86,9 @@ priv fn wave(rate: u32, channels: u16, samples: [u16], more: u32 = 0) -> Sound
     // Its name says something else, as those of some messengers do.
     let path = dir.join("wave.m4a")?
     std.sys.Fs.write(path, wav.into_vec())?
-    Sound.read(path)?
+    let file = File.open(path)?
+    defer file.close()
+    file.read()?
 }
 
 test "every channel of a file is heard" {

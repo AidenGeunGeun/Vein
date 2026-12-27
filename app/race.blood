@@ -30,7 +30,7 @@ fn race(step: Step, wanted: |schedule.Settings| -> schedule.Settings) -> Answer 
     let race = Race { tried, keep: step is .Keep }
     if Desk.outcome(race) is .Some(answer) { return answer }
     let refusal = tried.refusal(most)
-    if !chips.Chip.this().multiplies().contains(tried.multiply) { refusal = .Some("the tensor kernels are for M5 and later") }
+    if !Readiness.mac().chip.multiplies().contains(tried.multiply) { refusal = .Some("the tensor kernels are for M5 and later") }
     if refusal is .Some(why) { fail Problem { code: "bad_usage", message: "$why.", next: "vein tune --help" } }
     Desk.race(race)
     .Later { note: "" }
@@ -54,7 +54,7 @@ fn hold(race: Race, progress: schedule.Progress, device: metal.Gpu, m: model.Mod
     let turns: u64 = 3
     if race.keep { clip = clip.turned(); turns = 5 }
     let (now, tried) = vein.race(device, m, folder, encoder, clip, settings(), race.tried, turns, progress) catch { vein.Stopped {} => { Desk.end_race(.None); return }, _ => ? }
-    let mac = Mac.this()
+    let mac = Readiness.mac()
     let out = Outcome {
         chip: mac.chip.name.clone(), gpu_cores: mac.chip.cores, macos: mac.macos.clone(), vein: version()
         faster: tried.beats(now), text_right: tried.as_right(now), kept: false, now, tried, next: "vein tune --help"

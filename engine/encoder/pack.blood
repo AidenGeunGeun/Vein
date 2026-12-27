@@ -51,6 +51,8 @@ pub fn Weights.open(gpu: metal.Gpu, m: model.Model, multiply: Multiply) -> Weigh
     }
     // Copy only the gaps. Check the index before letting the dispatches write side by side.
     packed.sort_by_key(|p| p.0.at)
+    // Layers can share a matrix.
+    packed.dedup()
     let gaps: Vec<(u64, u64)> = []
     let at: u64 = 0
     for (matrix, _) in packed {

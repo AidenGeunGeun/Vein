@@ -39,7 +39,8 @@ kernel void encoder_unpack(device const uchar2 *W [[buffer(0)]],
     for (int b = 0; b < blocks; ++b) out[(size_t((at.y * blocks + b) * 8 + block_row(lane)) * K + k) / 2] = W[place + b];
 }
 
-kernel void encoder_copy(device const uint4 *from [[buffer(0)]], device uint4 *to [[buffer(1)]], uint i [[thread_position_in_grid]])
+kernel void encoder_copy(device const uint *from [[buffer(0)]], device uint *to [[buffer(1)]],
+                         constant uint &words [[buffer(2)]], uint i [[thread_position_in_grid]])
 {
-    to[i] = from[i];
+    if (i < words) to[i] = from[i];
 }

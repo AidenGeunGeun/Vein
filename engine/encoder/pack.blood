@@ -49,13 +49,26 @@ pub fn Weights.open(gpu: metal.Gpu, m: model.Model, multiply: Multiply) -> Weigh
         }
         for (name, halves) in [("q", 2u64), ("k", 2), ("v", 1)] { packed.push((m.matrix("enc.$i.attn.$name.packed.w", WIDTH, WIDTH)?, halves)) }
     }
+    // Copy only the gaps. Check the index before letting the dispatches write side by side.
+    packed.sort_by_key(|p| p.0.at)
+    let gaps: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    for (matrix, _) in packed {
+        if matrix.at < at || !(matrix.storage is .I8 { .. }) { fail model.Error { what: "expected separate int8 encoder matrices" } }
+        if at < matrix.at { gaps.push((at, matrix.at - at)) }
+        at = matrix.at + matrix.rows * matrix.cols
+    }
+    if at < file.len { gaps.push((at, file.len - at)) }
     let buffer = gpu.buffer(file.len, .Private)?
     let c = gpu.commands()
-    let e = c.encoder(.Serial)
-    e.set_buffer(0, file, 0)
-    e.set_buffer(1, buffer, 0)
+    let e = c.encoder(.Concurrent)
     e.set_pipeline(copy)
-    e.dispatch(metal.Size { w: file.len / 4096 }, metal.Size { w: 256 })
+    for (start, bytes) in gaps {
+        e.set_buffer(0, file, start)
+        e.set_buffer(1, buffer, start)
+        e.set_words(2, [(bytes / 4).to_u32()])
+        e.dispatch(metal.Size { w: (bytes + 1023) / 1024 }, metal.Size { w: 256 })
+    }
     e.set_pipeline(unpack)
     for (matrix, halves) in packed {
         e.set_buffer(0, file, matrix.at)

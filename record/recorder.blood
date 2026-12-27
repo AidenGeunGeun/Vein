@@ -134,11 +134,11 @@ pub shareable service Recorder {
     /// How long a recording is that is over, what is missing from it and why it ended.
     fn measure(folder: str) -> Finished fails { Error }
     /// Reads a recording that is over, also one that a crash cut off, and hands its sound to `hear` piece by piece, [[RATE]] samples a
-    /// second: what one device brought, or both as loud. May run while the next recording does, and beside [[encode]].
-    fn read(folder: str, side: Option<Device>, hear: |[f32]|) fails { Error }
+    /// second: what one device brought, or both as loud. For the mix, reuse the microphone `gain` that [[encode]] reports to `balanced`.
+    fn read(folder: str, side: Option<Device>, gain: Option<f32>, hear: |[f32]|) fails { Error }
     /// Makes an M4A of that same sound, [[sound_in]] the folder, and checks it. Of both devices it also keeps what each one brought. Takes several times as long. Nothing here ever
     /// deletes sound: the app deletes the folder once the M4A lies in the library.
-    fn encode(folder: str) fails { Error }
+    fn encode(folder: str, balanced: |f32|) fails { Error }
 }
 
 /// The page of System Settings where the person can allow a device.
@@ -390,6 +390,6 @@ pub layer Recorder.Live: Recorder needs { std.sys.Clock, std.sys.Fs, std.tasks.T
     }
     fn ended() -> str { loop { return over.recv() ?? continue } }
     fn measure(folder: str) -> Finished fails { Error } { measure_whole(folder)? }
-    fn read(folder: str, side: Option<Device>, hear: |[f32]|) fails { Error } { read_whole(folder, side, hear)? }
-    fn encode(folder: str) fails { Error } { make_m4a(folder)? }
+    fn read(folder: str, side: Option<Device>, gain: Option<f32>, hear: |[f32]|) fails { Error } { read_whole(folder, side, gain, hear)? }
+    fn encode(folder: str, balanced: |f32|) fails { Error } { make_m4a(folder, balanced)? }
 }

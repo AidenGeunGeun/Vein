@@ -216,13 +216,13 @@ fn Whole.next(mut w: Whole) -> u64 needs { Files } fails { Error } {
     n
 }
 
-priv fn read_whole(folder: str, side: Option<Device>, hear: |[f32]|) needs { std.sys.Fs, Files } fails { Error } {
+priv fn read_whole(folder: str, side: Option<Device>, gain: Option<f32>, hear: |[f32]|) needs { std.sys.Fs, Files } fails { Error } {
     let w = Whole.open(folder)?
     defer w.close()
     if side is .Some(device) {
         for t in w.tracks { if t.device != device { t.close() } }
         w.tracks = [t.clone() for t in w.tracks if t.device == device]
-    } else { w.balance()? }
+    } else if gain is .Some(g) { w.mic_gain = g } else { w.balance()? }
     loop {
         let n = w.next()?
         if n == 0 { return }
@@ -347,6 +347,12 @@ fn Track.read(mut t: Track, mut out: [f32]) needs { Files } fails { Error } {
         }
         // Most of an hour passes in here, so nothing else of the above is asked for every sample.
         let (sound, begins, frame): ([f32], u64, u64) = (t.sound, t.begins, t.frame)
+        if pace == 1.0 {
+            let n = std.num.min(std.num.min(out.len() - i, until - now), begins + sound.len() - sample)
+            for j in 0..n { out[i + j] = sound[sample - begins + j] }
+            i += n
+            continue
+        }
         loop {
             out[i] = between(sound, sample - begins, (at - sample.to_f64()).to_f32())
             i += 1

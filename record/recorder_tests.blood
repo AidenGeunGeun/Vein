@@ -406,8 +406,8 @@ priv fn recorded(source: Source, length: f64, look: f64 = 1.0, killed: bool = fa
     let over = if killed { left } else { ended }
     let read: Vec<f32> = []
     let f = Recorder.measure(over)?
-    Recorder.read(over, .None, { piece => read.append_copy(piece.to_vec()) })?
-    Recorder.encode(over)?
+    Recorder.read(over, .None, .None, { piece => read.append_copy(piece.to_vec()) })?
+    Recorder.encode(over, { _ => () })?
     let encoded = all_of(sound_in(over))?
     let (call, own) = (heard(encoded, CALL.tone), heard(encoded, OWN.tone))
     // The text is made of the one and the person hears the other. A shift by one sample would be a hundred times as much.

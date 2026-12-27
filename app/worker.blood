@@ -185,12 +185,14 @@ priv fn transcribe(progress: schedule.Progress, mut engine: vein.Engine, m: mode
 {
     let again = "vein transcribe ${job.id}"
     let clock = std.time.Timer.start()
+    let gain = std.sync.Channel.new<f32>(1)
+    defer std.sync.Channel.release(move gain)
     try {
         let (text, encoded) = scope {
             // The sound for the library is made beside the text.
-            let encoding = fork { encode(job)? }
+            let encoding = fork { encode(job, gain)? }
             errdefer std.tasks.Task.cancel(move encoding)
-            let text = write_out(progress, mut engine, m, settings, job)?
+            let text = write_out(progress, mut engine, m, settings, job, gain)?
             (text, std.tasks.Task.join(move encoding))
         }
         // The engine does not look when there is only silence, nor while the sound takes longer than the text.
@@ -208,18 +210,19 @@ priv fn transcribe(progress: schedule.Progress, mut engine: vein.Engine, m: mode
 }
 
 /// Makes the sound for the library out of what Vein recorded.
-priv fn encode(job: Job) needs { Readiness, record.Recorder, std.sys.Env } fails { Problem } {
+priv fn encode(job: Job, gain: std.sync.Channel<f32>) needs { Readiness, record.Recorder, std.sys.Env } fails { Problem } {
+    defer std.sync.Channel.close(gain)
     if !job.recorded() { return }
     Readiness.sound_busy(true)
     defer Readiness.sound_busy(false)
-    record.Recorder.encode(job.source) catch { why => fail Problem.recorder(why, "vein transcribe ${job.id}") }
+    record.Recorder.encode(job.source, { g => let _ = gain.send(g) }) catch { why => fail Problem.recorder(why, "vein transcribe ${job.id}") }
 }
 
 /// What a transcript is made of.
 struct Text { take: Take, length: Time, said: Vec<Paragraph> = [], heard: Heard, sides: Sides = .One }
 
 /// Writes down what is said in a recording.
-priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model.Model, settings: schedule.Settings, job: Job) -> Text
+priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model.Model, settings: schedule.Settings, job: Job, gain: std.sync.Channel<f32>) -> Text
     needs { Readiness, window.Sys, record.Recorder, neural.Sys, metal.Sys, audio.Sys, Machine, std.Unsafe, std.tasks.Tasks }
     fails { neural.Error, metal.Error, model.Error, vein.Stopped, std.sys.IoError, Problem }
 {
@@ -237,7 +240,11 @@ priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model
         // It is over in a second, and has nothing to do with how far the recording is.
         let aside = schedule.Progress.new()
         match audible.probe({ few => engine.hear(settings, encoder, few.samples, few.parts, prompt, aside)?.said })? {
-            .Together => { sides = .Together; audible = take.audible(job, false)? }
+            .Together => {
+                sides = .Together
+                let balanced: Option<f32> = try gain.recv()
+                audible = take.audible(job, false, balanced)?
+            }
             .Apart => {}
             .Whole { said } => whole = .Some(said)
         }

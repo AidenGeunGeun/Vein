@@ -83,12 +83,13 @@ priv fn M4a.finish(m: M4a) needs { Files } fails { Error } {
     if !Files.finish_writing(m.writer) { fail m.refused() }
 }
 
-priv fn make_m4a(folder: str) needs { std.sys.Fs, Sys, Files } fails { Error } {
+priv fn make_m4a(folder: str, balanced: |f32|) needs { std.sys.Fs, Sys, Files } fails { Error } {
     let pool = Sys.pool_push()
     defer Pool.close(move pool)
     let w = Whole.open(folder)?
     defer w.close()
     w.balance()?
+    balanced(w.mic_gain)
     let sound = sound_in(folder)
     let unchecked = "$sound.part"
     // It never writes over a file, such as one from before a crash.

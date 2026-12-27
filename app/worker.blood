@@ -204,8 +204,11 @@ priv fn transcribe(progress: schedule.Progress, mut engine: vein.Engine, m: mode
 }
 
 /// Makes the sound for the library out of what Vein recorded.
-priv fn encode(job: Job) needs { record.Recorder, std.sys.Env } fails { Problem } {
-    if job.recorded() { record.Recorder.encode(job.source) catch { why => fail Problem.recorder(why, "vein transcribe ${job.id}") } }
+priv fn encode(job: Job) needs { Readiness, record.Recorder, std.sys.Env } fails { Problem } {
+    if !job.recorded() { return }
+    Readiness.sound_busy(true)
+    defer Readiness.sound_busy(false)
+    record.Recorder.encode(job.source) catch { why => fail Problem.recorder(why, "vein transcribe ${job.id}") }
 }
 
 /// What a transcript is made of.

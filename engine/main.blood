@@ -51,10 +51,10 @@ priv fn metallib() -> str needs { std.os.Libc } fails { std.os.Errno } {
 }
 
 /// The encoder as far as this Mac runs it, up to `layers` layers.
-priv fn open_encoder(gpu: metal.Gpu, folder: str, layers: u64) -> neural.Encoder
+priv fn open_encoder(gpu: metal.Gpu, folder: str, layers: u64, quiet: ||) -> neural.Encoder
     needs { neural.Sys, metal.Sys, std.sys.Fs, std.sys.Stdio, std.Unsafe } fails { neural.Error, metal.Error }
 {
-    let encoder = neural.Encoder.open(gpu, folder, layers, { _ => {} })?
+    let encoder = neural.Encoder.open(gpu, folder, layers, { _ => {} }, quiet)?
     if encoder.refused is .Some(why) { std.sys.Stdio.eprintln("warning: $why") }
     encoder
 }
@@ -104,7 +104,10 @@ priv fn for_files(gpu: metal.Gpu, path: str, layers: u64, single: bool, duration
     if single && layers >= neural.SECTION && layers <= neural.LAYERS && (duration.recv() ?? 0.0) < COLD_SECONDS.to_f64() { return .None }
     let pool = metal.Pool.open()
     defer metal.Pool.close(move pool)
-    let opened = open_encoder(gpu, path, layers) catch { metal.Error { what } => fail neural.Error { what }, _ => ? }
+    let opened = open_encoder(gpu, path, layers, || {
+        // The reader closes the channel after the last sample.
+        while (try duration.recv()) is .Ok(_) {}
+    }) catch { metal.Error { what } => fail neural.Error { what }, _ => ? }
     if opened.layers() < layers { fail neural.Error { what: "only ${opened.layers()} layers of $path run on the Neural Engine, not $layers" } }
     .Some(opened)
 }
@@ -210,7 +213,7 @@ priv fn tune(folder: str, encoder: str)
     let m = model.Model.open(folder)?
     defer model.Model.close(move m)?
     let clip = Clip.open(m, folder)?
-    let opened: Option<neural.Encoder> = if neural.allowed(gpu) { .Some(open_encoder(gpu, encoder, neural.LAYERS)?) } else { .None }
+    let opened: Option<neural.Encoder> = if neural.allowed(gpu) { .Some(open_encoder(gpu, encoder, neural.LAYERS, || {})?) } else { .None }
     // Nobody else holds the progress, so nobody stops it.
     let chip = chips.Chip.this()
     let progress = schedule.Progress.new()

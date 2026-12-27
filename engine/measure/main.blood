@@ -103,7 +103,7 @@ priv fn run(o: Options) needs { neural.Sys, metal.Sys, audio.Sys, std.Unsafe, st
     defer vein.Engine.close(move e)
     let opened: Option<neural.Encoder> = .None
     if o.neural is .Some(folder) && o.layers is .Some(layers) {
-        let encoder = neural.Encoder.open(gpu, folder, layers, { _ => {} })?
+        let encoder = neural.Encoder.open(gpu, folder, layers, { _ => {} }, || {})?
         if encoder.layers() < layers { fail neural.Error { what: "only ${encoder.layers()} layers of $folder run on the Neural Engine, not $layers" } }
         opened = .Some(encoder)
     }

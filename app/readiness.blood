@@ -137,14 +137,17 @@ pub shareable service Readiness {
     fn need_encoder()
     /// Waits until somebody has.
     fn await_need()
+    fn sound_busy(begin: bool)
+    fn await_quiet()
 }
 
 struct State { model: Model = .Missing { missing: Missing {} }, neural: Neural = .Missing { missing: Missing {} }, tuned: Tuned = .Not {}, last: str = "", asked: bool = false, alone: Option<vein.Alone> = .None, trial: Trial = Trial {}, dared: u64 = 0, failed: bool = false }
 
 priv fn let_go(move state: std.sync.Mutex<State>) { let _ = std.sync.Mutex.into_inner(move state) }
 
-pub layer Readiness.Live: Readiness needs { std.sys.Process } {
+pub layer Readiness.Live: Readiness needs { std.sys.Process, std.sys.Clock } {
     let machine: Mac = Mac.this()
+    let busy: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let state: std.sync.Mutex<State> = std.sync.Mutex.new(State {})
     defer let_go(move state)
     let needed: std.sync.Channel<()> = std.sync.Channel.new<()>(1)
@@ -175,6 +178,10 @@ pub layer Readiness.Live: Readiness needs { std.sys.Process } {
     fn give_pen() { let _ = pen.try_recv() }
     fn need_encoder() { let _ = needed.try_send(()) }
     fn await_need() { needed.recv() ?? () }
+    fn sound_busy(begin: bool) {
+        if begin { let _ = busy.fetch_add(1, .Relaxed) } else { let _ = busy.fetch_sub(1, .Relaxed) }
+    }
+    fn await_quiet() { while busy.load(.Relaxed) > 0 { std.sys.Clock.sleep(std.time.millis(20)) } }
 }
 
 /// The file that keeps the tuning for the next start. `last` is the last section of the encoder that was here.
@@ -336,7 +343,7 @@ priv fn open_encoder(form: Form) -> neural.Encoder
     neural.Encoder.open(gpu, std.path.join(support(), form.folder), of * neural.SECTION, { opened => {
         Readiness.set_neural(.Opening { opened, of })
         window.notify()
-    } })?
+    } }, || Readiness.await_quiet())?
 }
 
 /// The kernels of the GPU.

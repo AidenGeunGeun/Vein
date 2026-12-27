@@ -32,7 +32,8 @@ priv fn is_known(chip: str) -> bool {
 
 /// Opens the sections in `folder` that the encoder's first `layers` layers reach into, as far as there are any. It ends before one
 /// that Core ML refuses or runs on the CPU, and fails if that is the first. `tell` hears how many are open, from none on.
-pub fn Encoder.open(gpu: metal.Gpu, folder: str, layers: u64, tell: |u64|) -> Encoder
+/// Before concluding that Core ML fell back to the CPU, `quiet` waits out other CPU work such as reading the sound.
+pub fn Encoder.open(gpu: metal.Gpu, folder: str, layers: u64, tell: |u64|, quiet: ||) -> Encoder
     needs { Sys, metal.Sys, std.sys.Fs, std.Unsafe } fails { Error, metal.Error }
 {
     if layers < SECTION || layers > LAYERS { fail Error { what: "the Neural Engine takes $SECTION to $LAYERS layers, not $layers" } }
@@ -44,7 +45,7 @@ pub fn Encoder.open(gpu: metal.Gpu, folder: str, layers: u64, tell: |u64|) -> En
         if i > 0 && !(std.sys.Fs.exists(path) ?? false) { break }
         // Under another path macOS would take it for another model and compile it again.
         path = std.sys.Fs.resolve(path) ?? path
-        let s = Section.open(gpu, path, i * SECTION, e.count) catch {
+        let s = Section.open(gpu, path, i * SECTION, e.count, quiet) catch {
             Error { what } => { if i == 0 { fail Error { what } }; e.refused = .Some(what); break }
             _ => ?
         }
@@ -80,13 +81,13 @@ pub fn Encoder.encode(e: Encoder, layers: u64, mel: metal.Buffer, mel_at: u64, f
 
 /// Opens the model at `path`, which begins with layer `first`, and runs it once, which sets it up. That would otherwise delay
 /// somebody's first words.
-priv fn Section.open(gpu: metal.Gpu, path: str, first: u64, count: metal.Buffer) -> Section
+priv fn Section.open(gpu: metal.Gpu, path: str, first: u64, count: metal.Buffer, quiet: ||) -> Section
     needs { Sys, metal.Sys, std.Unsafe } fails { Error, metal.Error }
 {
     let model = Model.open(path)?
     errdefer model.close()
     let s = Section { model, first, input: model.layout(port(first))?, output: model.layout(port(first + SECTION))? }
-    if s.on_cpu(gpu, count)? {
+    if s.on_cpu(gpu, count, quiet)? {
         fail Error { what: "Core ML runs layers ${first + 1} to ${first + SECTION} of the encoder on the CPU, not on the Neural Engine" }
     }
     s
@@ -112,14 +113,15 @@ priv fn Section.run(s: Section, count: metal.Buffer, from: metal.Buffer, from_at
 priv const WORK: f64 = 40.0
 
 /// A run on silence with little CPU work rules out fallback. Try again if setup or another thread could have done the work.
-priv fn Section.on_cpu(s: Section, gpu: metal.Gpu, count: metal.Buffer) -> bool
+priv fn Section.on_cpu(s: Section, gpu: metal.Gpu, count: metal.Buffer, quiet: ||) -> bool
     needs { Sys, metal.Sys, std.Unsafe } fails { Error, metal.Error }
 {
     let from = gpu.buffer(s.input.bytes(), .Shared)?
     defer from.release()
     let to = gpu.buffer(s.output.bytes(), .Shared)?
     defer to.release()
-    for _ in 0..6 {
+    for i in 0..6 {
+        if i >= 2 { quiet() }
         let before = cpu_ms()
         s.run(count, from, 0, 1, to, 0)?
         if cpu_ms() - before <= WORK { return false }

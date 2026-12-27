@@ -158,7 +158,9 @@ priv fn Take.devices(t: Take, apart: bool) -> Vec<Option<record.Device>> {
 }
 
 /// Reads what each device brought, or all that one hears.
-fn Take.audible(mut t: Take, job: Job, apart: bool) -> Audible needs { record.Recorder, audio.Sys, Machine } fails { std.sys.IoError, Problem } {
+fn Take.audible(mut t: Take, job: Job, apart: bool) -> Audible needs { Readiness, record.Recorder, audio.Sys, Machine } fails { std.sys.IoError, Problem } {
+    Readiness.sound_busy(true)
+    defer Readiness.sound_busy(false)
     let again = "vein transcribe ${job.id}"
     let all = Audible {}
     if job.recorded() {

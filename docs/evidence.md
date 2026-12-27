@@ -150,9 +150,8 @@ class and an English call in which nobody speaks, at least 15 dB under the speec
 
 ### Files of other programs, 2026-12-24
 
-Three minutes of a Korean lecture as each kind of file, through the app with the GPU alone. The last column says how many letters differ
-from the text of the plain wave: a codec changes some words, so this is no error rate. The class of 55 minutes has a reference: CER 12.92
-as wave, 12.86 as m4a, 12.63 as mp3 of variable rate.
+Three minutes of a Korean lecture through the app, GPU alone. Letters changed from the wave are not errors. With a reference for
+the 55 min class, CER was 12.92 as wave, 12.86 as m4a, 12.63 as variable-rate mp3.
 
 | Kind of file | Read | Letters that differ |
 |---|---|---|
@@ -164,9 +163,10 @@ as wave, 12.86 as m4a, 12.63 as mp3 of variable rate.
 | an mp3, AAC or Ogg stream without a length in it, cut | as far as it goes, with `ended: "Interrupted"` | up to the cut 1.0 to 2.9% |
 | webm, mkv, flv, wma, avi, pdf, text, empty, random bytes | refused | |
 
-- `ExtAudioFile`, which Vein used before, read only the first sound track, 40 of 120 s of a movie with a cut in it, and 1 of 180 s of FLAC
-  in Ogg, and said nothing. AVFoundation reads what a player plays, for 0.4 s more on the class as m4a (1.39 against 1.81 s, medians of five
-  turns) and no memory. On its own way to 16 kHz it loses 3 dB at 6.4 kHz, so it gives 48 kHz and a filter of ours does the rest.
+- `ExtAudioFile` silently read just the first track, 40 of 120 s of an edited movie and 1 of 180 s of FLAC in Ogg. AVFoundation played it all
+  (class m4a: 1.81 vs 1.39 s, five turns, no extra memory). It loses 3 dB at 6.4 kHz going to 16 kHz, so we filter from 48 kHz ourselves.
+- Starting a second reader even 2 s before a cut changed AAC samples throughout the next 30 s. Filtering beside a single reader
+  gave the same samples but no saving (53 min m4a, 2.00 vs 2.05 s, medians of five turns on M4 Pro, 2026-12-27).
 - **Without a mark** remain damage in the middle of an mp3 without a header (177.3 of 180 s read) or of an Ogg (173.6 of 180 s), which
   moves what follows forward, a cut MPEG transport stream, an mp3 cut exactly between two frames, and a cut wave without a length in it.
 - **A click on a time plays what the text says there,** within 0.1 ms near the end of 42 of these files and of an hour as m4a, wave, mp3 and

@@ -103,7 +103,12 @@ priv fn transcribe_all(progress: schedule.Progress, device: metal.Gpu, m: model.
         defer std.sync.Channel.close(used)
         while work is .Recording { job } {
             if roomy { let _ = used.try_send(()) }
-            if settings.layers > 0 && job.length is .Some(length) && length.seconds >= settings.neural_seconds { Readiness.need_encoder() }
+            if settings.layers > 0 {
+                let length = job.length ?? Time { seconds: vein.COLD_SECONDS }
+                // Encoding our own sound keeps the CPU busy beyond the start of transcription. Check for fallback before that.
+                if job.recorded() && length.seconds >= vein.COLD_SECONDS { let _ = neural_encoder(true) }
+                else if length.seconds >= settings.neural_seconds { Readiness.need_encoder() }
+            }
             let named = Job { language: .Some(job.language.clone() ?? chosen_language()), ..job.clone() }
             end_job(job, transcribe(progress, mut engine, m, settings, named)?)
             if roomy { let _ = used.try_send(()) } else { memory.let_go() }
@@ -119,14 +124,13 @@ priv const ROOMY: u64 = 16 << 30
 
 /// The encoder for the Neural Engine, if it is soon there. With it an hour takes a third of the time, so it is worth the half second in
 /// which it opens. Where macOS has to compile it first, the GPU soon begins alone.
-priv fn neural_encoder(settings: schedule.Settings, audible: Audible) -> Option<neural.Encoder> needs { Readiness, std.sys.Clock } {
-    if settings.layers == 0 || audible.parts.is_empty() || settings.layers_of(0, audible.parts) == 0 { return .None }
+priv fn neural_encoder(wait: bool) -> Option<neural.Encoder> needs { Readiness, std.sys.Clock } {
     for i in 0..100 {
         match Readiness.neural() {
             .Open { encoder } => return .Some(encoder)
             .Closed | .Opening { .. } => {
                 if i == 0 { Readiness.need_encoder() }
-                if audible.samples.len() < vein.COLD_SECONDS * audio.RATE { return .None }
+                if !wait { return .None }
                 std.sys.Clock.sleep(std.time.millis(20))
             }
             .Missing { .. } | .Unused => return .None
@@ -225,7 +229,9 @@ priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model
     let take = take(job)?
     let audible = take.audible(job, true)?
     let sides: Sides = if take.both { .Apart } else { .One }
-    let encoder = neural_encoder(settings, audible)
+    let encoder: Option<neural.Encoder> = if !audible.parts.is_empty() && settings.layers_of(0, audible.parts) > 0 {
+        neural_encoder(!job.recorded() && audible.samples.len() >= vein.COLD_SECONDS * audio.RATE)
+    } else { .None }
     if take.both {
         // It is over in a second, and has nothing to do with how far the recording is.
         let aside = schedule.Progress.new()

@@ -166,7 +166,7 @@ Three minutes through the app, GPU alone. Changes are not errors: on the 55 min 
 - Parallel reads cut 53 min of mono 48 kHz AAC from 1.43 to 0.63 s. Sharing files and buffers among the 30 s pieces then cut
   0.51 to 0.24 s without changing a sample (medians of five pairs, 2026-12-27). No shift at 106 joins; error 58 dB down, AAC itself 33.
   On `lecture-test` as one m4a, Korean verbatim CER went from 16.44% to 16.30% (36 layers). In stereo on the GPU alone it stayed
-  16.45%, with identical word times. AVFoundation already decodes beside the filter; `alwaysCopiesSampleData = NO` gained nothing.
+  16.45%: same text, different word times. AVFoundation already decodes beside the filter; `alwaysCopiesSampleData = NO` gained nothing.
 - **Without a mark** remain damage in the middle of an mp3 without a header (177.3 of 180 s read) or of an Ogg (173.6 of 180 s), which
   moves what follows forward, a cut MPEG transport stream, an mp3 cut exactly between two frames, and a cut wave without a length in it.
 - **A click on a time plays what the text says there,** within 0.1 ms near the end of 42 of these files and of an hour as m4a, wave, mp3 and

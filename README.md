@@ -13,8 +13,13 @@ Each transcript is a Markdown file in `~/Vein` with a timestamp on every paragra
 
 ## Install
 
-Download `Vein.dmg` from the [latest release](https://github.com/AidenGeunGeun/Vein/releases/latest) and drag Vein to Applications. On first
-launch it downloads the model, 3.8 to 4.2 GB. Then it measures how fast your Mac can be. You can record and add files all that time.
+Download `Vein.dmg` from the [latest release](https://github.com/AidenGeunGeun/Vein/releases/latest) and drag Vein to Applications, or:
+
+```sh
+brew install --cask aidengeungeun/tap/vein
+```
+
+On first launch it downloads the model, 3.8 to 4.2 GB. Then it measures how fast your Mac can be. You can record and add files all that time.
 
 Requires Apple Silicon, macOS 26 or newer and 7 GB of free disk. 8 GB Macs have not been tested yet.
 
@@ -70,7 +75,7 @@ Vein's model is the most accurate single open one there, and [second of 40 in Ko
 
 Open Vein's settings (⌘,) and press **Copy prompt**: that is all your agent needs. Everything the app does except playback is available
 through `vein`, which explains itself on one page. It can also show you a place in a recording, and read what you have selected. To use it
-yourself:
+yourself, unless Homebrew has already put it on your PATH:
 
 ```sh
 sudo mkdir -p /usr/local/bin

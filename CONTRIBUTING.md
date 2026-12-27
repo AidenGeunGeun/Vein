@@ -183,7 +183,8 @@ then the sandbox lets it fail.
 Raise `CFBundleShortVersionString` in `app/Info.plist` and run `make full`. If its numbers are as good as those of the release before, keep them
 (`python -m eval.full speech --keep`, as in the `Makefile`), push main, and run `tools/release.sh draft`. It builds, signs, notarizes and checks the
 image and the signed feed `appcast.xml`, and makes a draft of the release with both. Without `draft` it uploads nothing, so you can try the image
-first. **Publish** is what sends it to people: every Vein looks into the latest release once a day, so no release may be without its `appcast.xml`.
+first. `tools/release.sh publish` sends the draft to people: every Vein looks into the latest release once a day, so no release may be without its
+`appcast.xml`, and the [Homebrew tap](https://github.com/AidenGeunGeun/homebrew-tap) gets the new version and its checksum.
 
 The private key for updates exists once and must have a copy elsewhere: without it, no installed Vein takes another update.
 

@@ -1,7 +1,7 @@
 #!/bin/zsh
-# tools/release.sh        makes and checks what a release of the last commit consists of, in build/release. Uploads nothing.
-# tools/release.sh draft  puts that onto GitHub as a draft, and makes it first where it is not there. With Publish it is out, and every Vein
-#                         finds it within a day.
+# tools/release.sh          makes and checks what a release of the last commit consists of, in build/release. Uploads nothing.
+# tools/release.sh draft    puts that onto GitHub as a draft, and makes it first where it is not there.
+# tools/release.sh publish  sends the draft to people: every Vein finds it within a day, and Homebrew installs it.
 #
 # It needs a Developer ID Application, its login for the notary service under the name "vein" (`xcrun notarytool store-credentials vein`), and
 # Sparkle's private key in the keychain (`build/sparkle/bin/generate_keys` makes it, once). Or name them: IDENTITY, and KEY, a file with the
@@ -9,14 +9,25 @@
 set -e
 setopt pipefail
 ROOT=${0:A:h:h}; OUT=$ROOT/build/release; REPOSITORY=AidenGeunGeun/Vein
+CASK=repos/AidenGeunGeun/homebrew-tap/contents/Casks/vein.rb
 KEY=${KEY:+${KEY:A}}
 stop() { echo "$1" >&2; exit 1; }
 # Through a pipe, because macOS asks for the password every time that one of Sparkle's own programs reads the key.
 key() { if [[ -n $KEY ]]; then cat $KEY; else security find-generic-password -s https://sparkle-project.org -a ed25519 -w; fi }
-[[ $# == 0 || $1 == draft ]] || stop "usage: tools/release.sh [draft]"
+[[ $# == 0 || $1 == (draft|publish) ]] || stop "usage: tools/release.sh [draft|publish]"
 COMMIT=$(git -C $ROOT rev-parse HEAD)
 NOTES='Download **Vein.dmg** and drag Vein to Applications. It needs a Mac with Apple silicon and macOS 26 or newer. An installed Vein updates itself, and `appcast.xml` is only for that.'
 VERSION=$(git -C $ROOT show HEAD:app/Info.plist | plutil -extract CFBundleShortVersionString raw -)
+[[ $# == 0 || $(git -C $ROOT ls-remote origin refs/heads/main | cut -f1) == $COMMIT ]] || stop "The last commit is not main on GitHub."
+
+if [[ $1 == publish ]]; then
+  sum=$(gh release view v$VERSION -R $REPOSITORY --json assets -q '.assets[] | select(.name == "Vein.dmg").digest')
+  [[ $sum == sha256:* ]] || stop "The release $VERSION has no Vein.dmg."
+  gh release edit v$VERSION -R $REPOSITORY --draft=false --latest
+  cask=$(gh api $CASK -q .content | base64 -d | sed "s/^  version .*/  version \"$VERSION\"/; s/^  sha256 .*/  sha256 \"${sum#sha256:}\"/")
+  gh api -X PUT $CASK -f message="Vein $VERSION" -f sha=$(gh api $CASK -q .sha) -f content="$(base64 <<< $cask)" -q .commit.html_url
+  exit 0
+fi
 
 make_it() {
   local identity=${IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)} team=
@@ -60,7 +71,6 @@ make_it() {
 }
 
 if [[ $1 == draft ]]; then
-  [[ $(git -C $ROOT ls-remote origin refs/heads/main | cut -f1) == $COMMIT ]] || stop "The last commit is not main on GitHub."
   ! gh release view v$VERSION -R $REPOSITORY > /dev/null 2>&1 || stop "There is a release $VERSION already. Raise CFBundleShortVersionString in app/Info.plist."
 fi
 made() { [[ $(cat $OUT/commit 2> /dev/null) == $COMMIT ]] && (cd $OUT && shasum -a 256 -c checked > /dev/null) }
@@ -69,4 +79,4 @@ draft=(gh release create v$VERSION -R $REPOSITORY --draft --target $COMMIT --tit
 [[ $1 == draft ]] || { echo "The draft is made with: ${(j: :)${(@q-)draft}}"; exit 0 }
 made || stop "It is not notarized."
 "${draft[@]}"
-echo "Look at the draft and press Publish. Both files stay in it: every Vein looks into the latest release for appcast.xml."
+echo "Look at the draft, then run tools/release.sh publish. Both files stay in it: every Vein looks into the latest release for appcast.xml."

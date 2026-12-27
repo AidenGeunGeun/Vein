@@ -153,7 +153,7 @@ test "the encoder keeps clips apart and multiplies as the model says" {
         folder.write(dir.join("plain"))?
         let plain = model.Model.open(dir.join("plain"))?
         defer model.Model.close(move plain)?
-        pack(gpu, plain, gpu.wrap(plain.shared)?, |p| folder.add_packed(p))?
+        pack(gpu, plain, gpu.wrap(plain.weights)?, |p| folder.add_packed(p))?
         folder.write(dir.path())?
         let m = model.Model.open(dir.path())?
         defer model.Model.close(move m)?

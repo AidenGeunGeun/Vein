@@ -20,7 +20,7 @@ priv fn write_random_model(path: str, gpu: metal.Gpu)
     folder.write(plain)?
     let m = model.Model.open(plain)?
     defer model.Model.close(move m)?
-    let weights = gpu.wrap(m.shared)?
+    let weights = gpu.wrap(m.weights)?
     encoder.pack(gpu, m, weights, |p| folder.add_packed(p))?
     decoder.pack(gpu, m, weights, |p| folder.add_packed(p))?
     folder.write(path)?

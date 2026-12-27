@@ -17,7 +17,7 @@ priv const TENSORS: str = """
     """
 
 test "a matrix comes with the place of its scales" {
-    provide { std.sys.Host, metal.Sys } {
+    provide { std.sys.Host, metal.Sys, std.Unsafe } {
         let dir = std.r#test.TempDir.with_prefix("vein-model")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let m = open_with(dir, TENSORS)?
@@ -27,7 +27,7 @@ test "a matrix comes with the place of its scales" {
         assert m.matrix("c", 2, 3)?.storage == .F16
         assert m.vector("norm", 2)? == 124
         assert m.floats("norm", [2])?[0].to_bits() == 0x7f7e7d7c
-        assert m.weights()[200] == 200
+        assert m.weights.bytes(200, 2) == [200, 201]
         assert m.prompt("ko", .Clean)? == [7, 5, 7, 5, 7, 5] && m.end() == 3
     }
 }

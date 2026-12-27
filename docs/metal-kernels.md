@@ -162,8 +162,9 @@ which makes Vein refuse older folders instead of writing garbage, and makes the 
 
 - Packing while loading was as fast afterwards, but left a second copy of the weights in memory: 2,287 MB belonged to the
   process after a 35 s clip, now 321. The rest is the file, which macOS can drop without writing it anywhere.
-- On an M4 Pro, `requestResidency` over the cached weights took 69–78 ms with `MAP_SHARED`, 214–216 with `MAP_PRIVATE`.
-  It runs beside setup. With no pages cached, a 5 s clip took 0.99 s to the first answer instead of 1.21 (three turns each, 2026-12-27).
+- The weights are mapped once, with `MAP_SHARED`. `requestResidency` then takes 69 to 78 ms on an M4 Pro, 214 to 216 with `MAP_PRIVATE`, and
+  runs beside setup. A private mapping, even for the CPU alone, also waits 170 ms while a GPU has the file in reach, for another program or
+  one that just quit: without it 5 s clips in a row take 0.18 s each instead of 0.38, and as long beside an open Vein.
 
 ## After a pause
 

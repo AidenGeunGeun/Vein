@@ -53,11 +53,11 @@ priv fn on_random_model(body: |metal.Gpu, Decoder| -> () fails E) needs { std.sy
     folder.write(dir.join("plain"))?
     let plain = model.Model.open(dir.join("plain"))?
     defer model.Model.close(move plain)?
-    pack(gpu, plain, gpu.wrap(plain.shared)?, |p| folder.add_packed(p))?
+    pack(gpu, plain, gpu.wrap(plain.weights)?, |p| folder.add_packed(p))?
     folder.write(dir.path())?
     let m = model.Model.open(dir.path())?
     defer model.Model.close(move m)?
-    let d = Decoder.load(gpu, m, gpu.wrap(m.shared)?)?
+    let d = Decoder.load(gpu, m, gpu.wrap(m.weights)?)?
     body(gpu, d)?
 }
 

@@ -39,7 +39,7 @@ pub struct Packed {
 @derive(Eq, Show) pub struct Error { pub what: str }
 
 /// An open model. Linear, so that the mapping lives until [[Model.close]] however long the GPU reads it.
-pub linear struct Model { priv map: std.ReadMap, priv index: Index, pub shared: metal.Mapping }
+pub linear struct Model { pub weights: metal.Mapping, priv index: Index }
 
 /// What `index.json` says. `prompts` goes by language and mode, as in `ko verbatim`.
 priv struct Index { priv tensors: Map<str, Tensor>, priv prompts: Map<str, Vec<u32>>, priv end: u32 }
@@ -58,28 +58,22 @@ priv fn Kind.bits(k: Kind) -> u64 { match k { .F32 => 32, .F16 => 16, .I8 => 8, 
 pub fn Model.open(folder: str) -> Model needs { std.sys.Fs, metal.Sys } fails { Error } {
     let file = std.sys.Fs.open(std.path.join(folder, "weights.bin"), .Read) catch { std.sys.IoError { .. } => fail Error { what: "no weights.bin in $folder" } }
     defer std.sys.Fs.close_quiet(move file)
-    let map = std.sys.Fs.mmap_ro_fd(file) catch { std.sys.IoError { .. } => fail Error { what: "cannot map weights.bin in $folder" } }
-    errdefer std.ReadMap.close(move map) ?? ()
-    let index = read_index(folder, map.len())?
-    // Blood slices need a ReadMap (MAP_PRIVATE). Metal takes the same pages into reach much faster through MAP_SHARED.
-    let shared = metal.Mapping.open(file, map.len()) catch { metal.Error { what } => fail Error { what } }
-    Model { map, index, shared }
+    let size = std.sys.Fs.size(file) catch { std.sys.IoError { .. } => fail Error { what: "cannot read weights.bin in $folder" } }
+    let index = read_index(folder, size)?
+    let weights = metal.Mapping.open(file, size) catch { metal.Error { what } => fail Error { what } }
+    Model { weights, index }
 }
 
 /// Unmaps the weights. Everything that reads them must have finished.
 pub fn Model.close(move m: Model) needs { metal.Sys } fails { std.os.Errno } {
-    let Model { map, shared, .. } = m
-    defer std.ReadMap.close(move map)?
-    shared.close()?
+    let Model { weights, .. } = m
+    weights.close()?
 }
 
-/// The mapped weights for the CPU; offsets in this module count from here.
-pub fn Model.weights(m: Model) -> [u8] { m.map.view_of() }
-
 /// Hands `take` every tensor as it is stored: its name, kind, shape and bytes.
-pub fn Model.each(m: Model, take: |str, Kind, [u64], [u8]| -> () fails E) fails E {
+pub fn Model.each(m: Model, take: |str, Kind, [u64], [u8]| -> () fails E) needs { metal.Sys, std.Unsafe } fails E {
     for name in m.index.tensors.keys_view() {
-        if m.index.tensors.get_view(name) is .Some(t) { take(name, t.kind, t.shape, m.weights()[t.at..t.at + t.len])? }
+        if m.index.tensors.get_view(name) is .Some(t) { take(name, t.kind, t.shape, m.weights.bytes(t.at, t.len))? }
     }
 }
 
@@ -179,9 +173,10 @@ pub fn Model.matrix(m: Model, name: str, rows: u64, cols: u64) -> Matrix fails {
 pub fn Model.vector(m: Model, name: str, len: u64) -> u64 fails { Error } { m.place(name, [len], .F32)? }
 
 /// A copy of the fp32 tensor `name`, for tables the CPU works on.
-pub fn Model.floats(m: Model, name: str, shape: [u64]) -> Vec<f32> fails { Error } {
+pub fn Model.floats(m: Model, name: str, shape: [u64]) -> Vec<f32> needs { metal.Sys, std.Unsafe } fails { Error } {
     let at = m.place(name, shape, .F32)?
     let count: u64 = 1
     for n in shape { count *= n }
-    [std.f32.from_bits(std.bytes.load_u32_le(m.weights(), at + i * 4)) for i in 0..count]
+    let bytes = m.weights.bytes(at, count * 4)
+    [std.f32.from_bits(std.bytes.load_u32_le(bytes, i * 4)) for i in 0..count]
 }

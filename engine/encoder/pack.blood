@@ -39,7 +39,7 @@ pub fn pack(gpu: metal.Gpu, m: model.Model, weights: metal.Buffer, write: |model
 pub fn Weights.open(gpu: metal.Gpu, m: model.Model, multiply: Multiply) -> Weights
     needs { metal.Sys, std.Unsafe } fails { metal.Error, model.Error }
 {
-    let file = gpu.wrap(m.shared)?
+    let file = gpu.wrap(m.weights)?
     if multiply == .Simdgroups { return Weights { buffer: file, multiply } }
     let (copy, unpack) = (gpu.pipeline("encoder_copy", [])?, gpu.pipeline("encoder_unpack", [])?)
     let packed: Vec<(model.Matrix, u64)> = []
@@ -83,7 +83,7 @@ priv fn rearranged(gpu: metal.Gpu, m: model.Model, weights: metal.Buffer, name: 
 {
     let (rows, cols) = (matrix.rows, matrix.cols)
     let (kind, size, scales): (model.Kind, u64, Vec<u8>) = match matrix.storage {
-        .I8 { scales } => (.I8, rows * cols, m.weights()[scales..scales + rows * 4].to_vec())
+        .I8 { scales } => (.I8, rows * cols, m.weights.bytes(scales, rows * 4))
         .F16 => (.F16, rows * cols * 2, [])
         _ => fail model.Error { what: "the encoder reads $name as int8 or fp16 only" }
     }

@@ -23,6 +23,7 @@ pub shareable extern service Sys {
     priv fn copy_words_in(to: std.ffi.MutPtr<u8>, @ptr from: [u32], n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
     priv fn copy_words_out(@ptr mut to: [u32], from: std.ffi.MutPtr<u8>, n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
     priv fn copy_bytes_out(@ptr mut to: [u8], from: std.ffi.MutPtr<u8>, n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
+    priv fn copy_mapped_out(@ptr mut to: [u8], from: u64, n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
     priv fn copy_floats_in(to: std.ffi.MutPtr<u8>, @ptr from: [f32], n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
     priv fn copy_floats_out(@ptr mut to: [f32], from: std.ffi.MutPtr<u8>, n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
 
@@ -193,6 +194,8 @@ pub fn Gpu.buffer(g: Gpu, len: u64, memory: Memory) -> Buffer needs { Sys } fail
     Buffer { obj: g.hand_over(obj), len }
 }
 
+/// A file that Metal and the CPU read in place. It is mapped with `MAP_SHARED`: a private mapping, as Blood's `ReadMap` is, takes
+/// 170 ms and more while any program has the 2.2 GB in the GPU's reach, and Metal needs three times as long to reach its pages.
 pub linear struct Mapping { priv at: u64, priv len: u64 }
 
 pub fn Mapping.open(file: std.os.Fd, bytes: u64) -> Mapping needs { Sys } fails { Error } {
@@ -204,6 +207,12 @@ pub fn Mapping.open(file: std.os.Fd, bytes: u64) -> Mapping needs { Sys } fails 
 pub fn Mapping.close(move m: Mapping) needs { Sys } fails { std.os.Errno } {
     let Mapping { at, len } = m
     let _ = Sys.unmap(at, len)?
+}
+
+pub fn Mapping.bytes(m: Mapping, at: u64, len: u64) -> Vec<u8> needs { Sys, std.Unsafe } requires at + len <= m.len {
+    let out = Vec.filled(len, 0u8)
+    let _ = Sys.copy_mapped_out(mut out, m.at + at, len)
+    out
 }
 
 /// A buffer over a file mapping, without copying it. Metal does not keep the mapping alive: its owner must outlive the

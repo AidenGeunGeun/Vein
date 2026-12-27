@@ -20,6 +20,8 @@ priv fn next_work(progress: schedule.Progress) -> Work needs { Desk, Readiness, 
     let work = Desk.next(progress)
     match work {
         .Recording { job } => {
+            let s = settings()
+            if s.layers > 0 && (job.length ?? Time { seconds: vein.COLD_SECONDS }).seconds >= s.neural_seconds { Readiness.need_encoder() }
             Desk.enter()
             defer Desk.leave()
             // Taken back already, and noted so.
@@ -103,12 +105,8 @@ priv fn transcribe_all(progress: schedule.Progress, device: metal.Gpu, m: model.
         defer std.sync.Channel.close(used)
         while work is .Recording { job } {
             if roomy { let _ = used.try_send(()) }
-            if settings.layers > 0 {
-                let length = job.length ?? Time { seconds: vein.COLD_SECONDS }
-                // Encoding our own sound keeps the CPU busy beyond the start of transcription. Check for fallback before that.
-                if job.recorded() && length.seconds >= vein.COLD_SECONDS { let _ = neural_encoder(true) }
-                else if length.seconds >= settings.neural_seconds { Readiness.need_encoder() }
-            }
+            // Encoding our own sound keeps the CPU busy beyond the start of transcription. Check for fallback before that.
+            if settings.layers > 0 && job.recorded() && (job.length ?? Time { seconds: vein.COLD_SECONDS }).seconds >= vein.COLD_SECONDS { let _ = neural_encoder(true) }
             let named = Job { language: .Some(job.language.clone() ?? chosen_language()), ..job.clone() }
             end_job(job, transcribe(progress, mut engine, m, settings, named)?)
             if roomy { let _ = used.try_send(()) } else { memory.let_go() }

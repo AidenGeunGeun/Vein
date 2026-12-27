@@ -5,7 +5,7 @@ namespace schedule
     /// Layers of the encoder that the Neural Engine runs, on average over the parts, or 0 for the GPU alone. It stops only after a
     /// whole section, so with a number between two of them some parts, spread evenly, get a section less.
     pub layers: u64
-    /// Seconds that make a part worth the Neural Engine, which takes as long for any part as for the longest.
+    /// Seconds that the last part must have to be worth the Neural Engine, which takes as long for any part as for the longest.
     /// More than those of the longest means never.
     pub neural_seconds: u64
     /// Parts that the decoder writes side by side.
@@ -21,9 +21,13 @@ namespace schedule
 /// The sections of the encoder that these settings use.
 pub fn Settings.sections(s: Settings) -> u64 { (s.layers + neural.SECTION - 1) / neural.SECTION }
 
-/// Even with several parts, as with two sides of a short call, there may be none worth sending.
+/// A split recording can keep both units busy even if a part by itself never pays. Two short sides do not overlap.
 pub fn Settings.uses_neural(s: Settings, parts: [audio.Part]) -> bool {
-    s.layers > 0 && parts.any({ p => p.end - p.start >= s.neural_seconds * audio.RATE })
+    if s.layers == 0 { return false }
+    for i in 0..parts.len() {
+        if parts[i].end - parts[i].start >= s.neural_seconds * audio.RATE || i > 0 && parts[i].start < parts[i - 1].end { return true }
+    }
+    false
 }
 
 /// Layers of part `i` for the Neural Engine. The GPU encodes a short last part alone. Of every [[neural.SECTION]] others, as many run a

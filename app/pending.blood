@@ -2,7 +2,7 @@
 namespace app
 
 /// So many `others` are only saved too.
-fn pending(r: Recording, others: u64) -> window.Pending needs { Desk, Readiness, record.Recorder, std.sys.Env, std.sys.Process } {
+fn pending(r: Recording, others: u64) -> window.Pending needs { Desk, Readiness, record.Recorder, std.sys.Env } {
     let words = window.WORDS
     let seconds = seconds_of(r.length)
     let length = if r.length.is_empty() { "" } else { window.clock(seconds) }
@@ -55,7 +55,7 @@ fn reached(share: f64, seconds: u64) -> str { if seconds == 0 { "" } else { "${w
 fn seconds_of(length: str) -> u64 { (Time.parse(length) ?? Time { seconds: 0 }).seconds }
 
 /// How long so many seconds of sound will take, by the speed that was measured, or nothing before that.
-priv fn lasts(seconds: u64) -> Option<str> needs { Readiness, std.sys.Process } {
+priv fn lasts(seconds: u64) -> Option<str> needs { Readiness } {
     let speed = speed() ?? return .None
     let took = (seconds.to_f64() / (speed.both ?? speed.gpu)).ceil().to_u64()
     if seconds == 0 { return .None }

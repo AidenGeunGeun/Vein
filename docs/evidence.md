@@ -150,8 +150,7 @@ class and an English call in which nobody speaks, at least 15 dB under the speec
 
 ### Files of other programs, 2026-12-24
 
-Three minutes of a Korean lecture through the app, GPU alone. Letters changed from the wave are not errors. With a reference for
-the 55 min class, CER was 12.92 as wave, 12.86 as m4a, 12.63 as variable-rate mp3.
+Three minutes through the app, GPU alone. Changes are not errors: on the 55 min class CER was 12.92 (wave), 12.86 (m4a), 12.63 (VBR mp3).
 
 | Kind of file | Read | Letters that differ |
 |---|---|---|
@@ -165,8 +164,9 @@ the 55 min class, CER was 12.92 as wave, 12.86 as m4a, 12.63 as variable-rate mp
 
 - `ExtAudioFile` silently read just the first track, 40 of 120 s of an edited movie and 1 of 180 s of FLAC in Ogg. AVFoundation played it all
   (class m4a: 1.81 vs 1.39 s, five turns, no extra memory). It loses 3 dB at 6.4 kHz going to 16 kHz, so we filter from 48 kHz ourselves.
-- Starting a second reader even 2 s before a cut changed AAC samples throughout the next 30 s. Filtering beside a single reader
-  gave the same samples but no saving (53 min m4a, 2.00 vs 2.05 s, medians of five turns on M4 Pro, 2026-12-27).
+- AVFoundation already decodes beside the filter. Parallel packet reads cut 53 min of mono 48 kHz AAC from 1.434 to 0.497 s
+  (five turns, 2026-12-27). No shift at 106 joins; the difference was 58 dB below the signal, against 33 for AAC itself.
+  On `lecture-test` joined as one m4a, Korean verbatim with 36 layers, CER went from 16.44% to 16.30%.
 - **Without a mark** remain damage in the middle of an mp3 without a header (177.3 of 180 s read) or of an Ogg (173.6 of 180 s), which
   moves what follows forward, a cut MPEG transport stream, an mp3 cut exactly between two frames, and a cut wave without a length in it.
 - **A click on a time plays what the text says there,** within 0.1 ms near the end of 42 of these files and of an hour as m4a, wave, mp3 and

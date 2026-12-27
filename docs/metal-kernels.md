@@ -167,12 +167,12 @@ which makes Vein refuse older folders instead of writing garbage, and makes the 
 
 ## After a pause
 
-- **macOS takes the model out of the GPU's reach when no command has used it for about a second.** The next clip then waits
-  about 15 ms per GB before it starts, 45 to 52 ms in all. The encoder also runs 10 to 16 ms slower at first, which
-  is probably the GPU's clock.
-- `requestResidency` once does not help; repeated every 500 ms it does, and it costs no GPU time. `keep_ready` does so for
-  five minutes after a request: in `vein` a 5 s clip takes 72 ms after 20 s of rest and 59 right after another. Meanwhile
-  2.5 GB are wired.
+- After about a second without a command, macOS takes the model out of the GPU's reach. Getting it back takes 45–52 ms
+  (15 ms per GB). `keep_ready` repeats `requestResidency` every 500 ms for five minutes, wiring 2.5 GB at no GPU cost.
+  A 5 s clip then takes 72 ms after 20 s of rest and 59 right after another. The difference is in the encoder.
+- **The Neural Engine takes about 0.1 s to wake.** A 30 s clip with 36 layers took about 225 ms warm and 331–356 ms
+  after 20 s of rest, against 312 and 325–335 on the GPU alone (three turns, loaded engine, M4 Pro, 2026-12-27).
+  The delay is in the encoder. The decoder still took 67–70 ms with both units.
 
 ## Long recordings
 
@@ -243,7 +243,7 @@ The finished encoder took the 10.7 s of the first line. The second line would sa
 
 | Technique | What is known | Risk or cost |
 |---|---|---|
-| CPU matrix units (SME) | About 2 TFLOPS per performance cluster on M4 | High effort |
+| CPU matrix units (M4 Pro) | 15.4 ms per fp16 layer alone; 57 layers/s beside Vein, slowing it by 2.9% | At most 6% off an hour for a third encoder and 1 GB. Ruled out. |
 | Speculative decoding with a CTC draft | Free decoding would gain at most 1.2 to 1.3 times | No Korean draft head |
 | Guessing a token from the one to three before it | Right for 15% of the tokens in lecture captions, 26% if it learns from them as it goes | Needs a pass that checks several tokens |
 | Skip silence | Gain follows the silence removed | Trimming by volume hurt accuracy elsewhere |

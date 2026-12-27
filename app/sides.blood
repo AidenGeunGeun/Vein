@@ -27,8 +27,10 @@ priv fn Audible.join(mut a: Audible, device: Option<record.Device>, sound: [f32]
     let begin = a.samples.len()
     let stretches: Vec<Stretch> = []
     for p in places {
-        stretches.push(Stretch { at: a.samples.len(), from: origin(p), len: p.end - p.start })
-        a.samples.append_copy(sound[p.start..p.end].to_vec())
+        let (at, len) = (a.samples.len(), p.end - p.start)
+        stretches.push(Stretch { at, from: origin(p), len })
+        a.samples.items.reserve(len)
+        a.samples.items.copy_from_slice(at, sound, p.start, len)
     }
     a.finish_side(device, begin, move stretches)
 }

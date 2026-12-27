@@ -79,7 +79,7 @@ priv fn one_text(leaks: [(f64, f64)]) -> bool needs { audio.Sys } {
     let a = Audible {}
     a.add(.Some(.Mac), room(120, [(0.0, 120.0)]))
     a.add(.Some(.Microphone), room(120, leaks))
-    a.doubled({ few => [vein.Said { part, words: [vein.Word { text: "the same long sentence.", start: part.start + audio.RATE, end: part.start + 2 * audio.RATE }] } for part in few.parts] })
+    a.probe({ few => [vein.Said { part, words: [vein.Word { text: "the same long sentence.", start: part.start + audio.RATE, end: part.start + 2 * audio.RATE }] } for part in few.parts] }) is .Together
 }
 
 test "a leak at the beginning does not make a whole recording one text" {

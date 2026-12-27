@@ -232,19 +232,21 @@ priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model
     let encoder: Option<neural.Encoder> = if !audible.parts.is_empty() && settings.layers_of(0, audible.parts) > 0 {
         neural_encoder(!job.recorded() && audible.samples.len() >= vein.COLD_SECONDS * audio.RATE)
     } else { .None }
+    let whole: Option<Vec<vein.Said>> = .None
     if take.both {
         // It is over in a second, and has nothing to do with how far the recording is.
         let aside = schedule.Progress.new()
-        if audible.doubled({ few => engine.hear(settings, encoder, few.samples, few.parts, prompt, aside)?.said })? {
-            sides = .Together
-            audible = take.audible(job, false)?
+        match audible.probe({ few => engine.hear(settings, encoder, few.samples, few.parts, prompt, aside)?.said })? {
+            .Together => { sides = .Together; audible = take.audible(job, false)? }
+            .Apart => {}
+            .Whole { said } => whole = .Some(said)
         }
     }
     let length = Time.of(audible.end)
     if audible.silent { return Text { said: paragraphs([], take.gaps), take, length, heard: .NoSound, sides } }
     // What is heard again below is not counted.
     progress.parts.store(audible.parts.len(), .Relaxed)
-    let said = engine.hear(settings, encoder, audible.samples, audible.parts, prompt, progress)?.said
+    let said = whole ?? engine.hear(settings, encoder, audible.samples, audible.parts, prompt, progress)?.said
     let heard = Heard.of(said)
     // Without the Neural Engine, which takes as long for one second as for a whole part.
     said.append_move(likeliest(audible.wordless(said), [prompt.clone()], { parts, p => engine.hear(settings, .None, audible.samples, parts, p, progress)?.said })?)

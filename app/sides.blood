@@ -143,11 +143,13 @@ fn Audible.sentences(a: Audible, said: [vein.Said]) -> Vec<Sentence> {
     all
 }
 
+enum Probe { Together, Apart, Whole { said: Vec<vein.Said> } }
+
 /// Whether the microphone hears the loudspeakers, so that what the Mac says would stand there twice. A few places tell it, because hearing
 /// everything twice before the two are heard as one would take three times as long.
-fn Audible.doubled(a: Audible, hear: |Audible| -> Vec<vein.Said> fails E) -> bool needs { audio.Sys } fails E {
+fn Audible.probe(a: Audible, hear: |Audible| -> Vec<vein.Said> fails E) -> Probe needs { audio.Sys } fails E {
     let (places, quarters) = a.places()
-    if places.is_empty() { return false }
+    if places.is_empty() { return .Apart }
     let few = Audible {}
     for side in a.sides {
         let inside: Vec<audio.Part> = []
@@ -159,7 +161,8 @@ fn Audible.doubled(a: Audible, hear: |Audible| -> Vec<vein.Said> fails E) -> boo
         }
         few.join(side.device, a.samples, inside, { p => side.stretches[side.stretch_at(p.start)].place(p.start) })
     }
-    let all = few.sentences(hear(few)?)
+    let said = hear(few)?
+    let all = few.sentences(said)
     let echoed: u64 = 0
     for p in places {
         let (total, twice): (u64, u64) = (0, 0)
@@ -171,7 +174,9 @@ fn Audible.doubled(a: Audible, hear: |Audible| -> Vec<vein.Said> fails E) -> boo
         if 2 * twice > total { echoed += 1 }
     }
     // What leaks for a moment is left out sentence by sentence.
-    2 * echoed >= quarters
+    if 2 * echoed >= quarters { return .Together }
+    // The places never overlap and come in order, so equal lengths mean we heard every sample.
+    if few.samples.len() == a.samples.len() { .Whole { said } } else { .Apart }
 }
 
 /// Of each quarter of the recording the half minute in which both sides have most sound, and in how many quarters the Mac has any: loudspeakers

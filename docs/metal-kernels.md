@@ -160,8 +160,7 @@ and one read serves eight rows. Measured on one step with 438 encoder rows after
 file. So Vein opens only folders made by it. Whoever changes the order of a matrix also changes the ending `packed` of its name,
 which makes Vein refuse older folders instead of writing garbage, and makes the folder again.
 
-- Packing while loading was as fast afterwards, but left a second copy of the weights in memory: 2,287 MB belonged to the
-  process after a 35 s clip, now 321. The rest is the file, which macOS can drop without writing it anywhere.
+- Packing while loading was as fast, but the process then held 2,287 MB after a 35 s clip, now 321. macOS can drop the rest, which is the file.
 - The weights are mapped once, with `MAP_SHARED`. `requestResidency` then takes 69 to 78 ms on an M4 Pro, 214 to 216 with `MAP_PRIVATE`, and
   runs beside setup. A private mapping, even for the CPU alone, also waits 170 ms while a GPU has the file in reach, for another program or
   one that just quit: without it 5 s clips in a row take 0.18 s each instead of 0.38, and as long beside an open Vein.

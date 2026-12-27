@@ -143,9 +143,8 @@ pub fn Gpu.transcribe(
 {
     // The two units would wait for each other's parts.
     if parts.is_empty() { return Trace { work: [], rounds: [] } }
-    if encoder is .Some(shared) && s.layers > 0 && fits(parts, shared.window()) {
-        let seconds = if shared.window() < audio.frames(audio.LONGEST) { 0 } else { s.neural_seconds }
-        g.beside(Settings { layers: std.num.min(s.layers, shared.layers()), neural_seconds: seconds, ..s }, shared, mel, samples, parts, prompt, end, progress, tell)?
+    if encoder is .Some(shared) && s.layers > 0 {
+        g.beside(Settings { layers: std.num.min(s.layers, shared.layers()), ..s }, shared, mel, samples, parts, prompt, end, progress, tell)?
     } else { g.alone(s, mel, samples, parts, prompt, end, progress, tell)? }
 }
 
@@ -271,18 +270,13 @@ priv fn encode(
     }
 }
 
-priv fn fits(parts: [audio.Part], limit: u64) -> bool {
-    for part in parts { if frames(part) > limit { return false } }
-    true
-}
-
 /// [[Gpu.transcribe]] with the encoder's first layers on the Neural Engine.
 priv fn Gpu.beside(
     mut g: Gpu, s: Settings, encoder: neural.Encoder, mel: audio.Mel, samples: [f32], parts: [audio.Part], prompt: [u32], end: u32
     progress: Progress, tell: |decoder.Text, [f32]|
 ) -> Trace
     needs { neural.Sys, metal.Sys, audio.Sys, std.Unsafe, std.tasks.Tasks } fails { neural.Error, metal.Error }
-    requires s.layers >= neural.SECTION && s.layers <= encoder.layers() && fits(parts, encoder.window())
+    requires s.layers >= neural.SECTION && s.layers <= encoder.layers() && encoder.window() >= audio.frames(audio.LONGEST)
 {
     let features = Ring.new(g.device, AHEAD + 2, encoder.window() * audio.BINS * 4)?
     defer features.buffer.release()
@@ -292,7 +286,6 @@ priv fn Gpu.beside(
     defer std.sync.Channel.release(move prepared)
     // As many as the Neural Engine has, wait for the GPU, wait for the decoder and are in it.
     let room = Room.new(g.device, std.num.min(1 + AHEAD + HELD + s.slots, parts.len()))?
-    room.stride = encoder.output().stride()
     defer room.buffer.release()
     let free = room.free()
     defer std.sync.Channel.release(move free)

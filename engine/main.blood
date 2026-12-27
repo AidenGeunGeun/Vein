@@ -96,12 +96,10 @@ priv struct BadLine { line: str }
 /// Below this, a single file finishes on the GPU before opening the Neural Engine can pay for itself.
 pub const COLD_SECONDS: u64 = 2 * audio.LONGEST / audio.RATE
 
-/// A named encoder, a list of files or a stream can use the Neural Engine even if the first file is short.
-priv fn for_files(gpu: metal.Gpu, path: str, layers: u64, single: bool, duration: std.sync.Channel<f64>) -> Option<neural.Encoder>
+priv fn for_files(gpu: metal.Gpu, path: str, layers: u64, duration: std.sync.Channel<f64>) -> Option<neural.Encoder>
     needs { neural.Sys, metal.Sys, std.sys.Fs, std.sys.Stdio, std.Unsafe } fails { neural.Error }
 {
     if layers == 0 { return .None }
-    if single && layers >= neural.SECTION && layers <= neural.LAYERS && (duration.recv() ?? 0.0) < COLD_SECONDS.to_f64() { return .None }
     let pool = metal.Pool.open()
     defer metal.Pool.close(move pool)
     let opened = open_encoder(gpu, path, layers, || {
@@ -123,23 +121,27 @@ priv fn transcribe(files: [str], language: Option<str>, mode: model.Mode, folder
     let path = custom ?? installed_encoder()
     let duration = std.sync.Channel.new<f64>(1)
     defer std.sync.Channel.release(move duration)
-    let gpu = metal.Gpu.open(metallib()?)?
-    let (engine, first, opened, start) = scope {
-        let looking = fork { provide { std.sys.SystemProcess } { chips.Chip.this() } }
+    let (engine, first, opened, settings) = scope {
         let reading = fork { provide { std.sys.SystemFs } {
             defer std.sync.Channel.close(duration)
             if files.is_empty() { [] } else { audio.read_reporting(files[0], { seconds => let _ = duration.try_send(seconds) })? }
         } }
         errdefer std.tasks.Task.cancel(move reading)
-        let opening = fork { provide { std.sys.SystemFs, std.sys.SystemStdio } { for_files(gpu, path, layers, files.len() == 1 && custom is .None, duration)? } }
-        errdefer std.tasks.Task.cancel(move opening)
-        let start = schedule.Settings { multiply, ..std.tasks.Task.join_ok(move looking).start() }
-        let engine = Engine.load(gpu, m, folder, start)?
-        (engine, std.tasks.Task.join(move reading), std.tasks.Task.join(move opening), start)
+        let gpu = metal.Gpu.open(metallib()?)?
+        // A named encoder, a list of files or a stream can use both units even if the first file is short.
+        let single = files.len() == 1 && custom is .None
+        let use = if single && layers >= neural.SECTION && layers <= neural.LAYERS && (duration.recv() ?? 0.0) < COLD_SECONDS.to_f64() { 0u64 } else { layers }
+        scope {
+            let opening = fork { provide { std.sys.SystemFs, std.sys.SystemStdio } { for_files(gpu, path, use, duration)? } }
+            errdefer std.tasks.Task.cancel(move opening)
+            let start = if use == 0 { chips.M4_PRO } else { chips.Chip.this().start() }
+            let settings = schedule.Settings { layers: use, multiply, ..start }
+            let engine = Engine.load(gpu, m, folder, settings)?
+            (engine, std.tasks.Task.join(move reading), std.tasks.Task.join(move opening), settings)
+        }
     }
     defer Engine.close(move engine)
     let encoder = opened?
-    let settings = schedule.Settings { layers: if encoder is .None { 0 } else { layers }, ..start }
     if !files.is_empty() {
         let spoken = language ?? "auto"
         answer(mut engine, m, Request { file: files[0].clone(), language: spoken.clone(), mode }, first?, settings, encoder, timing)?

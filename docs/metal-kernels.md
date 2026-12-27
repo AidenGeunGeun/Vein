@@ -170,9 +170,9 @@ which makes Vein refuse older folders instead of writing garbage, and makes the 
 - After about a second without a command, macOS takes the model out of the GPU's reach. Getting it back takes 45–52 ms
   (15 ms per GB). `keep_ready` repeats `requestResidency` every 500 ms for five minutes, wiring 2.5 GB at no GPU cost.
   A 5 s clip then takes 72 ms after 20 s of rest and 59 right after another. The difference is in the encoder.
-- **The Neural Engine takes about 0.1 s to wake.** A 30 s clip with 36 layers took about 225 ms warm and 331–356 ms
-  after 20 s of rest, against 312 and 325–335 on the GPU alone (three turns, loaded engine, M4 Pro, 2026-12-27).
-  The delay is in the encoder. The decoder still took 67–70 ms with both units.
+- **The Neural Engine takes about 0.1 s to wake.** At 30 s, 36 layers took 225 ms warm and 331–356 after 20 s of rest, against 312
+  and 325–335 on the GPU alone (three turns, M4 Pro, 2026-12-27). The decoder still took 67–70 ms with both units. Another turn after
+  20 s at 15, 20, 25 and 30 s took 269/218, 306/302, 360/328 and 363/378 ms (both/GPU). No clear cutoff after a pause.
 
 ## Long recordings
 

@@ -353,6 +353,7 @@ pub fn Encoder.blocks(e: Encoder, enc: metal.Encoder, s: Stream, from: u64, to: 
     e.normalize(enc, s, Block.at(from))
     for i in from..to {
         e.block(enc, s, Block.at(i))
+        // The next block's hidden pass ends with a barrier before anything writes the residual again.
         if i + 1 == TIMED * KINDS { for k in 0..timed.len() { exchange(enc, e.residual_out, s.residual, residual_at(s.clips[k]), timed[k].buffer, timed[k].at, timed[k].stride, s.clips[k]) } }
     }
 }

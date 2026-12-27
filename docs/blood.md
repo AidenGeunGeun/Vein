@@ -37,8 +37,8 @@ the pin in `workspace.blood` moves soon after each release, by itself and never 
 
 ## Files and numbers
 
-- `Fs.mmap_ro_fd` gives Blood slices through a private `std.ReadMap`. Metal gets a [shared mapping](metal-kernels.md#the-model-file)
-  of the same file descriptor, with its buffer length rounded up to 16 KB. Both maps have to be closed.
+- For the weights, use one [shared mapping](metal-kernels.md#the-model-file) for Blood and Metal, not a private `std.ReadMap`.
+  `metal.Mapping.bytes` copies out the few tables the CPU reads. The GPU's buffer length rounds up to 16 KB.
 - `Fs.stat` and `stat_os` do not follow links and `Fs.copy_file` refuses them, and the Hugging Face cache is all links: use
   `stat_follow_os`, and `read` with `write`.
 - `std.json.Cursor` and `@derive(std.Json)` cover safetensors headers. `pkg/gguf` is a zero-copy reader to copy from.

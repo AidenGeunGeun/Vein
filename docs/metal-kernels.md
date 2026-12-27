@@ -149,7 +149,7 @@ and one read serves eight rows. Measured on one step with 438 encoder rows after
   character errors 31.77% both ways on 341 Korean clips with English words, difference within 0.17 points.
 - A value whose weight is under e^-18 of the largest is not read. That saves up to half of what attention reads.
 - Sixteen parts at once instead of eight take 3% off a class of 55 minutes on the GPU alone, 30.1 s against 31.0, the better of
-  two turns each. 24 and 32 gain nothing (two or three turns each).
+  two turns each. 24 and 32 gain nothing (two or three turns each). Allocating 16 slots instead of 24 saves 93 MB of keys and values.
 - **Attention asks each chip how many threads it may have.** It uses 512, and before the M3 a kernel gets fewer the more registers it takes, 384 at
   least. An M1's kernels compile without spilling, with 116 of its 128 registers at most (Apple's offline compiler).
 - No gain: loading the next inputs ahead (up to 25% slower), other threadgroup sizes, more rows of W per simdgroup, a kernel for 16 rows (3%).
@@ -193,8 +193,8 @@ has tried. Each cut that comes near the best takes three turns, and the time fro
 
 It is reached only through Core ML and computes in fp16. `tools/coreml` builds its models, `engine/neural` runs them.
 
-- **Core ML can silently fall back to the CPU.** Nine layers take up to 2 ms of CPU time on the Neural Engine, about 150 on
-  the CPU (sum of single blocks). The encoder checks as it opens, stops before such a section and `vein` reports it.
+- **Core ML can silently fall back to the CPU.** Nine layers use about 2 ms of CPU time on the Neural Engine, 150 on the CPU.
+  Check after opening all sections: other threads reading AAC added 208–251 ms of waiting inside the first checks. Stop before a fallback.
 - **Compare nothing in the model.** The Neural Engine has no comparison, so Core ML runs it on the CPU, and with it all that
   lies between two of them. We mark the clip's end by subtracting and clipping, which took 3 of 10 ms off the subsampling.
 - **Every step over all channels costs time.** An `exp` or `tanh` gate took a sixth of a feed-forward. Use built-in `sigmoid`
@@ -210,7 +210,7 @@ It is reached only through Core ML and computes in fp16. `tools/coreml` builds i
 - Int8 inputs to `down_proj` (except the loudest 32 channels), `linear_out` and `pointwise_conv2` saved 4% on a 53 min class
   but raised lecture CER from 20.59% to 21.43%. Just `down_proj` after layer 9 with 25% headroom saved 2% but still gave 21.18%.
 - **No more than five sections:** in layer 46 one channel grows from about 7,000 towards 32,768, near the limit of fp16.
-- The 35 s model costs as much for a shorter clip, so the GPU runs a last part under 15 s alone. Opening 36 layers pays later:
+- The GPU takes a last part under 15 s or two short sides alone (5 s each: 176 to 102 ms, M4 Pro). Opening 36 layers pays later:
   in fresh processes the GPU still won at 65 s (1.00 vs 1.03 s), both units at 95 s (1.07 vs 1.23, Korean m4a, M4 Pro, 2026-12-27).
 - A second length of 15 s cut warm 12 s clips from 124 to 93 ms for 1.57 GB more of cache: `Measure a 15 s encoder` in Git.
 - **macOS keeps a hidden copy of every model, compiled and with its weights**, for every path of a program that loads it: 1.6 GB for our

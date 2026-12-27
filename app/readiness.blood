@@ -333,8 +333,7 @@ priv fn open_encoder(form: Form) -> neural.Encoder
     defer metal.Pool.close(move pool)
     let gpu = metal.Gpu.open(kernels()?)?
     Readiness.set_neural(.Closed)
-    // The rest comes after this, so a Mac that is tuned opens the encoder at once. One that has given up on it does not,
-    // and where the GPU was faster alone, only the next tuning needs it.
+    // A tuned Mac waits for demand unless more sections must follow or a GPU-only result is due for another trial.
     let waits = match Readiness.tuned() { .Found { again: true, tuning, .. } if tuning.settings.layers == 0 => false, .Found { .. } => form.rest().is_here(), other => !other.due() }
     if waits { Readiness.await_need() }
     count_try()

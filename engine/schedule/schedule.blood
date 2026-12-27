@@ -331,6 +331,7 @@ priv fn Gpu.finish(
         let Passed { part: i, timed: place } = if next is .Some(ready) { ready } else {
             if g.decoder.advance(mut decoding)? is .Some(round) {
                 held -= round.entered.len()
+                // Both use one queue. A round that took these frames has already waited for their encoder.
                 for entered in round.entered {
                     if finishing.try_remove(0) is .Some(ran) { trace.encoded(.Gpu, Batch { first: entered, count: 1 }, ran.wait()?) }
                 }

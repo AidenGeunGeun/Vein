@@ -193,14 +193,12 @@ has tried. Each cut that comes near the best takes three turns, and the time fro
 
 It is reached only through Core ML and computes in fp16. `tools/coreml` builds its models, `engine/neural` runs them.
 
-- **Core ML can move a model to the CPU without a word.** The CPU time of a call shows it: nine layers take up to 2 ms of
-  it on the Neural Engine and about 150 on the CPU (added up from single blocks). The encoder checks this when it opens, ends
-  before such a section, and `vein` reports it.
+- **Core ML can silently fall back to the CPU.** Nine layers take up to 2 ms of CPU time on the Neural Engine, about 150 on
+  the CPU (sum of single blocks). The encoder checks as it opens, stops before such a section and `vein` reports it.
 - **Compare nothing in the model.** The Neural Engine has no comparison, so Core ML runs it on the CPU, and with it all that
   lies between two of them. We mark the clip's end by subtracting and clipping, which took 3 of 10 ms off the subsampling.
-- **Every step over all channels costs time,** however simple it is: a gate made with `exp` or `tanh` took a sixth of a
-  feed-forward. So we use the built-in `sigmoid` and `silu`, which cost nothing beside a matrix, take the norm of a query or
-  key with one operation, and fold constant factors into the weights.
+- **Every step over all channels costs time.** An `exp` or `tanh` gate took a sixth of a feed-forward. Use built-in `sigmoid`
+  and `silu` (free beside a matrix), one operation for a query or key norm, and fold constant factors into the weights.
 - **The built-in ones come from a coarse table.** `sigmoid` is off by up to 0.0007 and `silu` by 0.005, which the layers do
   not notice. The subsampling, whose numbers are small, came out 3.5% wrong with `silu` and lost twice as many of the encoder's
   frames. `x * (sigmoid(x) * mask)` is 1% off there; `x * sigmoid(x)` is turned into `silu`.
@@ -208,11 +206,13 @@ It is reached only through Core ML and computes in fp16. `tools/coreml` builds i
 - **It multiplies int8 by int8 faster:** eight layers took 0.80 of the time with 8-bit inputs to the first matrix of each
   block. Before that the norm's weight brings the channels closer together, by the largest input each had in 25 minutes of
   speech. The last matrix of a feed-forward keeps fp16: one of its channels reaches 1,000 times the typical one.
-  **M1 to M3 do not** ([evidence.md](evidence.md)): they get a form without it, `encoder-fp16`, with the same files of weights.
-  `Form.of` in `app/readiness.blood` says what a chip downloads.
+  **M1 to M3 do not** ([evidence.md](evidence.md)): `Form.of` in `app/readiness.blood` picks `encoder-fp16`, same weights.
+- Int8 inputs to `down_proj` (except the loudest 32 channels), `linear_out` and `pointwise_conv2` saved 4% on a 53 min class
+  but raised lecture CER from 20.59% to 21.43%. Just `down_proj` after layer 9 with 25% headroom saved 2% but still gave 21.18%.
 - **No more than five sections:** in layer 46 one channel grows from about 7,000 towards 32,768, near the limit of fp16.
-- A model has a fixed length and costs the same for a shorter clip. Ours take 35 s, so a part of less than 15 s runs on the GPU
-  alone: from there on the Neural Engine is faster.
+- The 35 s model costs as much for a shorter clip, so the GPU runs parts under 15 s alone.
+- A second length cut warm times at 12 and 15 s from 124 to 93 ms and 153 to 104 ms on an M4 Pro, but cost 1.57 GB more
+  in the macOS cache for 36 layers. We kept one length. For the experiment, look for `Measure a 15 s encoder` in Git.
 - **macOS keeps a hidden copy of every model, compiled and with its weights**, for every path of a program that loads it: 1.6 GB for our
   36 layers. To get rid of a program's copies, delete `~/Library/Caches/<program>/com.apple.e5rt.e5bundlecache`: once a day, while nobody
   uses the Mac, macOS deletes those whose source is gone. An app that keeps the display on held that up for three days of experiments, and

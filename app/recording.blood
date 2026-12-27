@@ -179,7 +179,7 @@ fn Take.audible(mut t: Take, job: Job, apart: bool) -> Audible needs { Readiness
         if apart { t.both = file.has_track(record.Device.Microphone.track()) }
         for device in t.devices(apart) {
             let sound = file.read(if device is .Some(d) { .Some(d.track()) } else { .None })?
-            all.add(device, sound.samples)
+            all.add(device, std.mem.take(mut sound.samples))
             if sound.breaks_off { t.ended = .Interrupted }
             let missing = sound.missing ?? continue
             t.lack(Span { from: Time.of(missing.start), until: Time.of(missing.end) })

@@ -12,10 +12,14 @@ struct Side { device: Option<record.Device>, stretches: Vec<Stretch>, end: u64 }
 /// that of the recording, and it is `silent` if nothing in it sounds at all.
 struct Audible { samples: Vec<f32> = [], parts: Vec<audio.Part> = [], sides: Vec<Side> = [], end: u64 = 0, silent: bool = true }
 
-fn Audible.add(mut a: Audible, device: Option<record.Device>, sound: [f32]) needs { audio.Sys } {
+fn Audible.add(mut a: Audible, device: Option<record.Device>, move sound: Vec<f32>) needs { audio.Sys } {
     a.end = std.num.max(a.end, sound.len())
     a.silent = a.silent && sound.all({ x => x == 0.0 })
-    a.join(device, sound, audio.occupied(sound), { p => p.start })
+    let places = audio.occupied(sound)
+    if a.samples.is_empty() && places.len() == 1 && places[0].start == 0 && places[0].end == sound.len() {
+        a.samples = move sound
+        a.finish_side(device, 0, [Stretch { at: 0, from: 0, len: a.samples.len() }])
+    } else { a.join(device, sound, places, { p => p.start }) }
 }
 
 /// Joins `places` of `sound` to what is heard. `origin` says where in the recording one lies.
@@ -26,6 +30,10 @@ priv fn Audible.join(mut a: Audible, device: Option<record.Device>, sound: [f32]
         stretches.push(Stretch { at: a.samples.len(), from: origin(p), len: p.end - p.start })
         a.samples.append_copy(sound[p.start..p.end].to_vec())
     }
+    a.finish_side(device, begin, move stretches)
+}
+
+priv fn Audible.finish_side(mut a: Audible, device: Option<record.Device>, begin: u64, move stretches: Vec<Stretch>) needs { audio.Sys } {
     for p in audio.split(a.samples[begin..]) { a.parts.push(audio.Part { start: begin + p.start, end: begin + p.end }) }
     a.sides.push(Side { device, stretches, end: a.samples.len() })
 }

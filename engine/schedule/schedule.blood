@@ -142,7 +142,7 @@ pub fn Gpu.transcribe(
 {
     // The two units would wait for each other's parts.
     if parts.is_empty() { return Trace { work: [], rounds: [] } }
-    if encoder is .Some(shared) && s.layers > 0 {
+    if encoder is .Some(shared) && s.uses_neural(parts) {
         g.beside(Settings { layers: std.num.min(s.layers, shared.layers()), ..s }, shared, mel, samples, parts, prompt, end, progress, tell)?
     } else { g.alone(s, mel, samples, parts, prompt, end, progress, tell)? }
 }

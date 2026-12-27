@@ -232,7 +232,7 @@ priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model
     let take = take(job)?
     let audible = take.audible(job, true)?
     let sides: Sides = if take.both { .Apart } else { .One }
-    let encoder: Option<neural.Encoder> = if !audible.parts.is_empty() && settings.layers_of(0, audible.parts) > 0 {
+    let encoder: Option<neural.Encoder> = if settings.uses_neural(audible.parts) {
         neural_encoder(!job.recorded() && audible.samples.len() >= vein.COLD_SECONDS * audio.RATE)
     } else { .None }
     let whole: Option<Vec<vein.Said>> = .None

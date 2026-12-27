@@ -5,7 +5,7 @@ namespace schedule
     /// Layers of the encoder that the Neural Engine runs, on average over the parts, or 0 for the GPU alone. It stops only after a
     /// whole section, so with a number between two of them some parts, spread evenly, get a section less.
     pub layers: u64
-    /// Seconds that the last part must have to be worth the Neural Engine, which takes as long for any part as for the longest.
+    /// Seconds that make a part worth the Neural Engine, which takes as long for any part as for the longest.
     /// More than those of the longest means never.
     pub neural_seconds: u64
     /// Parts that the decoder writes side by side.
@@ -21,9 +21,14 @@ namespace schedule
 /// The sections of the encoder that these settings use.
 pub fn Settings.sections(s: Settings) -> u64 { (s.layers + neural.SECTION - 1) / neural.SECTION }
 
+/// Even with several parts, as with two sides of a short call, there may be none worth sending.
+pub fn Settings.uses_neural(s: Settings, parts: [audio.Part]) -> bool {
+    s.layers > 0 && parts.any({ p => p.end - p.start >= s.neural_seconds * audio.RATE })
+}
+
 /// Layers of part `i` for the Neural Engine. The GPU encodes a short last part alone. Of every [[neural.SECTION]] others, as many run a
 /// section less as the average is layers short of whole sections.
-pub fn Settings.layers_of(s: Settings, i: u64, parts: [audio.Part]) -> u64 {
+fn Settings.layers_of(s: Settings, i: u64, parts: [audio.Part]) -> u64 {
     if i + 1 == parts.len() && parts[i].end - parts[i].start < s.neural_seconds * audio.RATE { return 0 }
     let most = s.sections() * neural.SECTION
     let short = most - s.layers

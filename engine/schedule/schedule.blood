@@ -28,7 +28,7 @@ pub struct Gpu {
 }
 
 /// `m` must stay open until `owner` has released what this makes.
-pub fn Gpu.load(device: metal.Gpu, owner: metal.Owner, m: model.Model, weights: encoder.Weights) -> Gpu
+pub fn Gpu.load(device: metal.Gpu, owner: metal.Owner, m: model.Model, weights: encoder.Weights, slots: u64) -> Gpu
     needs { metal.Sys, std.Unsafe } fails { metal.Error, model.Error }
 {
     let own = device.owned_by(owner)
@@ -36,7 +36,7 @@ pub fn Gpu.load(device: metal.Gpu, owner: metal.Owner, m: model.Model, weights: 
         device
         encoder: encoder.Encoder.load(own, m, weights)?
         stream: encoder.Stream.new(own, BATCH * encoder.groups_of(encoder.LONGEST))?
-        decoder: decoder.Decoder.load(own, m, weights.buffer)?
+        decoder: decoder.Decoder.load(own, m, weights.buffer, slots)?
         mels: own.buffer(2 * BATCH * MEL_BYTES, .Shared)?
         frames: own.buffer(BATCH * FRAME_BYTES, .Private)?
     }
@@ -308,7 +308,7 @@ priv fn Gpu.beside(
 }
 
 /// Parts the GPU's side has taken and not yet read, at most.
-priv const HELD: u64 = 8
+priv const HELD: u64 = BATCH
 
 /// The GPU's side: finishes encoding what the Neural Engine passes on, and decodes.
 priv fn Gpu.finish(
@@ -317,8 +317,7 @@ priv fn Gpu.finish(
 )
     needs { metal.Sys, std.Unsafe } fails { metal.Error }
 {
-    let out = Ring.new(g.device, HELD, FRAME_BYTES)?
-    defer out.buffer.release()
+    let out = Ring { buffer: g.frames, places: HELD, size: FRAME_BYTES }
     g.decoder.simdgroups = s.simdgroups
     let decoding = decoder.Decoding.new(prompt, end, s.slots)
     defer decoder.Decoding.close(move decoding)

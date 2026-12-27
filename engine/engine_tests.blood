@@ -51,7 +51,7 @@ test "each recording is made as it asks, whatever became of the one before" {
         write_random_model(dir.path(), gpu)?
         let m = model.Model.open(dir.path())?
         defer model.Model.close(move m)?
-        let e = Engine.load(gpu, m, dir.path(), .Simdgroups)?
+        let e = Engine.load(gpu, m, dir.path(), chips.M4_PRO)?
         defer Engine.close(move e)
 
         let state: u64 = 2

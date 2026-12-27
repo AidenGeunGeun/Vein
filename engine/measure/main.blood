@@ -99,7 +99,8 @@ priv fn run(o: Options) needs { neural.Sys, metal.Sys, audio.Sys, std.Unsafe, st
     let m = model.Model.open(o.model)?
     defer model.Model.close(move m)?
     let prompt = m.prompt(o.language, .Verbatim)?
-    let e = vein.Engine.load(gpu, m, o.model, .Simdgroups)?
+    let settings = schedule.Settings { layers: o.layers ?? 0, ..chips.M4_PRO }
+    let e = vein.Engine.load(gpu, m, o.model, settings)?
     defer vein.Engine.close(move e)
     let opened: Option<neural.Encoder> = .None
     if o.neural is .Some(folder) && o.layers is .Some(layers) {
@@ -112,7 +113,7 @@ priv fn run(o: Options) needs { neural.Sys, metal.Sys, audio.Sys, std.Unsafe, st
         std.sys.Stdio.eprintln("$file, ${samples.len() / audio.RATE} s")
         for _ in 0..o.rounds {
             let start = metal.now()
-            let heard = e.hear(schedule.Settings { layers: o.layers ?? 0, ..chips.M4_PRO }, opened, samples, audio.split(samples), prompt, schedule.Progress.new()) catch { vein.Stopped {} => return, _ => ? }
+            let heard = e.hear(settings, opened, samples, audio.split(samples), prompt, schedule.Progress.new()) catch { vein.Stopped {} => return, _ => ? }
             let end = metal.now()
             summary(heard.trace, heard.tokens, start, end)
             std.sys.Stdio.write_out("${std.json.encode(timeline(heard.trace, file, heard.tokens, start, end))}\n")?

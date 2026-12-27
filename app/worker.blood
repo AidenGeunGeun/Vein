@@ -91,7 +91,7 @@ priv fn transcribe_all(progress: schedule.Progress, device: metal.Gpu, m: model.
     let activity = record.Activity.begin("transcribing")
     defer activity.end()
     let settings = settings()
-    let engine = vein.Engine.load(device, m, folder, settings.multiply)?
+    let engine = vein.Engine.load(device, m, folder, settings)?
     defer vein.Engine.close(move engine)
     Readiness.set_model(.Here)
     window.notify()

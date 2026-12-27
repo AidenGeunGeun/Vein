@@ -73,9 +73,10 @@ pub fn Alone.find(
 {
     // In a function of its own, because Blood would move `tell` into the closure for good.
     let multiply = if multiplies.len() == 1 { multiplies[0] } else { try_all(device, m, folder, multiplies, start, c, progress, tell)? }
-    let e = Engine.load(device, m, folder, multiply)?
+    let settings = schedule.Settings { layers: 0, multiply, ..start }
+    let e = Engine.load(device, m, folder, settings)?
     defer Engine.close(move e)
-    e.alone(schedule.Settings { layers: 0, multiply, ..start }, c, progress, tell)?
+    e.alone(settings, c, progress, tell)?
 }
 
 priv fn try_all(
@@ -105,9 +106,10 @@ pub fn Tuning.find(
     needs { neural.Sys, metal.Sys, audio.Sys, std.sys.Fs, std.Unsafe, std.tasks.Tasks }
     fails { Stopped, metal.Error, neural.Error, model.Error, audio.Error }
 {
-    let e = Engine.load(device, m, folder, alone.multiply)?
+    let settings = schedule.Settings { multiply: alone.multiply, ..start }
+    let e = Engine.load(device, m, folder, settings)?
     defer Engine.close(move e)
-    e.tune(alone, schedule.Settings { multiply: alone.multiply, ..start }, encoder, c, progress, tell)?
+    e.tune(alone, settings, encoder, c, progress, tell)?
 }
 
 /// How long an engine loaded for these settings takes for the clip, infinitely long where the chip refuses the kernel or a text is wrong.
@@ -116,7 +118,7 @@ priv fn try_out(device: metal.Gpu, m: model.Model, folder: str, settings: schedu
     fails { Stopped, neural.Error, model.Error, audio.Error }
 {
     try {
-        let e = Engine.load(device, m, folder, settings.multiply)?
+        let e = Engine.load(device, m, folder, settings)?
         defer Engine.close(move e)
         // The first part warms up what the turn would wait for.
         let first = e.recite(settings, .None, c, 1, progress)?

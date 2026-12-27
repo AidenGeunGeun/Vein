@@ -29,8 +29,8 @@ priv const ROWS: u64 = SLOTS * model.PROMPT
 priv const STAGES: u64 = 11
 /// Bytes in which a head remembers the key and the value of a place (attention.metal).
 priv const PLACE: u64 = 2 * HEAD + 4
-priv const SELF_MEMORY: u64 = SLOTS * KEY_HEADS * PLACES * PLACE
-priv const CROSS_MEMORY: u64 = SLOTS * HEADS * FRAMES * PLACE
+priv const SELF_MEMORY: u64 = KEY_HEADS * PLACES * PLACE
+priv const CROSS_MEMORY: u64 = HEADS * FRAMES * PLACE
 
 /// A clip's encoder output: `rows` rows of 1280 fp32 from byte `at`, after the encoder's final norm.
 @derive(Copy) pub struct Clip { pub frames: metal.Buffer, pub at: u64, pub rows: u64 }
@@ -86,6 +86,7 @@ priv struct Layer {
 }
 
 pub struct Decoder {
+    priv capacity: u64
     /// How many share the inputs of one multiply when it takes eight rows together: 1, 2, 4 or 8, for which the kernel has room
     /// (multiply.metal).
     pub simdgroups: u64
@@ -188,8 +189,9 @@ priv fn read_layer(m: model.Model, i: u64) -> Layer fails { model.Error } {
 }
 
 /// `weights` is the GPU's view of `m`, which must stay open as long as the decoder is used.
-pub fn Decoder.load(gpu: metal.Gpu, m: model.Model, weights: metal.Buffer) -> Decoder
+pub fn Decoder.load(gpu: metal.Gpu, m: model.Model, weights: metal.Buffer, capacity: u64 = SLOTS) -> Decoder
     needs { metal.Sys, std.Unsafe } fails { metal.Error, model.Error }
+    requires capacity > 0 && capacity <= SLOTS
 {
     let layers: Vec<Layer> = []
     for i in 0..LAYERS { layers.push(read_layer(m, i)?) }
@@ -198,7 +200,7 @@ pub fn Decoder.load(gpu: metal.Gpu, m: model.Model, weights: metal.Buffer) -> De
     let turns = gpu.buffer(PLACES * HEAD * 4, .Shared)?
     turns.write_floats(0, rotations())
     Decoder {
-        simdgroups: 8
+        capacity, simdgroups: 8
         gpu, weights, layers, embedding: m.place("dec.embed", [model.VOCABULARY, WIDTH], .F16)?, head, head_gain: m.vector("dec.norm", WIDTH)?
         embed: each_row(gpu, 0, "decoder_embed", [], 1)?
         qkv: multiply(gpu, 1, first.qkv, .Half, 2 * WIDTH)?
@@ -223,8 +225,8 @@ pub fn Decoder.load(gpu: metal.Gpu, m: model.Model, weights: metal.Buffer) -> De
         wide: gpu.buffer(ROWS * HIDDEN * 2, .Private)?
         narrow: gpu.buffer(ROWS * WIDTH * 2, .Private)?
         scores: gpu.buffer(SLOTS * model.VOCABULARY * 4, .Shared)?
-        self_store: gpu.buffer(LAYERS * SELF_MEMORY, .Private)?
-        cross_store: gpu.buffer(LAYERS * CROSS_MEMORY, .Private)?
+        self_store: gpu.buffer(LAYERS * capacity * SELF_MEMORY, .Private)?
+        cross_store: gpu.buffer(LAYERS * capacity * CROSS_MEMORY, .Private)?
         clip: gpu.buffer((FRAMES + SPAN - 1) / SPAN * SPAN * DEPTH * 2, .Private)?
         turns
         slots: gpu.buffer(SLOTS * 16, .Shared)?
@@ -300,7 +302,7 @@ priv fn Decoder.pass(d: Decoder, e: metal.Encoder, rows: [Row], picked: u64, run
         e.set_buffer(2, d.weights, l.self_key_gain)
         e.set_buffer(3, d.turns, 0)
         e.set_buffer(4, d.narrow, 0)
-        e.set_buffer(5, d.self_store, i * SELF_MEMORY)
+        e.set_buffer(5, d.self_store, i * d.capacity * SELF_MEMORY)
         // Rows of one slot attend to each other, so all keys and values must be there first.
         if n > picked { d.run(e, d.remember, n, tiled, run); d.run(e, d.recall, n, tiled, run) } else { d.run(e, d.self_attention, n, tiled, run) }
         e.set_buffer(5, d.next, 0)
@@ -312,7 +314,7 @@ priv fn Decoder.pass(d: Decoder, e: metal.Encoder, rows: [Row], picked: u64, run
         e.set_buffer(0, d.narrow, 0)
         e.set_buffer(1, d.weights, l.cross_query_gain)
         e.set_buffer(4, d.wide, 0)
-        e.set_buffer(5, d.cross_store, i * CROSS_MEMORY)
+        e.set_buffer(5, d.cross_store, i * d.capacity * CROSS_MEMORY)
         d.run(e, d.cross_attention, n, tiled, run)
         e.set_buffer(5, d.next, 0)
         e.set_buffer(6, d.weights, l.feed_gain)
@@ -342,7 +344,7 @@ priv fn Decoder.remember_clip(d: Decoder, e: metal.Encoder, slot: u64, clip: Cli
         let l = d.layers[i]
         e.set_buffer(1, d.weights, l.cross_memory)
         e.set_buffer(2, d.weights, l.cross_key_gain)
-        e.set_buffer(5, d.cross_store, i * CROSS_MEMORY + slot * (CROSS_MEMORY / SLOTS))
+        e.set_buffer(5, d.cross_store, (i * d.capacity + slot) * CROSS_MEMORY)
         e.dispatch(metal.Size { w: tiles, h: 2 * HEADS }, metal.Size { w: 128 })
     }
 }
@@ -466,6 +468,7 @@ pub fn Decoding.close(move g: Decoding) needs { metal.Sys } {
 /// clip has its text.
 pub fn Decoder.advance(d: Decoder, mut g: Decoding) -> Option<Round>
     needs { metal.Sys, std.Unsafe } fails { metal.Error }
+    requires g.holders.len() <= d.capacity
 {
     while g.queued.len() < 2 {
         let start = metal.now()
@@ -505,7 +508,7 @@ pub fn Decoder.advance(d: Decoder, mut g: Decoding) -> Option<Round>
 /// tokens are fed in whatever the decoder would pick. For checking it against a reference.
 pub fn Decoder.force(d: Decoder, clips: [Clip], prompt: [u32], texts: [Vec<u32>]) -> Vec<Vec<f32>>
     needs { metal.Sys, std.Unsafe } fails { metal.Error }
-    requires clips.len() <= SLOTS
+    requires clips.len() <= d.capacity
 {
     let entries: Vec<Entry> = [Entry { slot: i, clip: clips[i] } for i in 0..clips.len()]
     let running: Vec<u64> = [i for i in 0..clips.len()]

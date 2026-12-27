@@ -26,13 +26,14 @@ pub fn Said.text(s: Said) -> str { std.text.join([w.text.clone() for w in s.word
 /// A recording's text, part by part, and how it came about.
 pub struct Heard { pub said: Vec<Said>, pub tokens: u64, pub trace: schedule.Trace }
 
-/// `m`, opened from `folder`, must stay open until the engine is closed.
-pub fn Engine.load(device: metal.Gpu, m: model.Model, folder: str, multiply: encoder.Multiply) -> Engine
+/// `m`, opened from `folder`, must stay open until the engine is closed. The kernel and slot capacity come from `settings`.
+pub fn Engine.load(device: metal.Gpu, m: model.Model, folder: str, settings: schedule.Settings) -> Engine
     needs { metal.Sys, audio.Sys, std.sys.Fs, std.Unsafe, std.tasks.Tasks } fails { metal.Error, model.Error, audio.Error }
 {
     let owner = metal.Owner.new()
     errdefer metal.Owner.release(move owner)
     let own = device.owned_by(owner)
+    let multiply = settings.multiply
     let weights = encoder.Weights.open(own, m, multiply)?
     let memory = own.reach([weights.buffer])?
     let (mel, vocabulary, aligner, gpu) = scope {
@@ -40,7 +41,7 @@ pub fn Engine.load(device: metal.Gpu, m: model.Model, folder: str, multiply: enc
         defer std.tasks.Task.join_ok(move ready)
         let mel = audio.Mel.new(m.floats("mel.window", [400])?, m.floats("mel.filters", [audio.BINS, 257])?)?
         let vocabulary = decoder.Vocabulary.open(folder)?
-        let gpu = schedule.Gpu.load(device, owner, m, weights)?
+        let gpu = schedule.Gpu.load(device, owner, m, weights, settings.slots)?
         (mel, vocabulary, align.Aligner.open(folder)?, gpu)
     }
     memory.include(gpu.memory())
@@ -80,7 +81,7 @@ pub fn keep_ready(memory: metal.Reach, used: std.sync.Channel<()>) needs { metal
 
 /// What is said in each of the `parts`, which are in order. Two that share sound are joined there, so that every word is in one of them only.
 /// The GPU works alone without the encoder for the Neural Engine, and one that has fewer layers than the settings ask for runs those. A new
-/// `progress` tells others how far it is and lets them stop it. The engine is the one loaded with the settings' kernel.
+/// `progress` tells others how far it is and lets them stop it. Use the loaded kernel and no more slots than were loaded.
 pub fn Engine.hear(
     mut e: Engine, settings: schedule.Settings, encoder: Option<neural.Encoder>, samples: [f32], parts: [audio.Part], prompt: [u32], progress: schedule.Progress
 ) -> Heard

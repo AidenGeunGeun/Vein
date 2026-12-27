@@ -23,7 +23,8 @@ make_it() {
   [[ -n $identity ]] || stop "There is no Developer ID Application in the keychain."
   [[ $identity == "Developer ID Application: "* ]] && team=${${identity##*\(}%\)}
   WORK=$(mktemp -d); trap 'rm -rf $WORK' EXIT
-  git -C $ROOT archive $COMMIT | tar -xf - -C $WORK
+  # Not through a pipe: tar can close it before git is done, and that would end this script without a word.
+  git -C $ROOT archive -o $WORK/source.tar $COMMIT; tar -xf $WORK/source.tar -C $WORK; rm $WORK/source.tar
   cd $WORK
   [[ -n $(plutil -extract SUPublicEDKey raw app/Updates.plist) ]] || stop "SUPublicEDKey in app/Updates.plist is empty: Vein could not tell its own updates from others."
 

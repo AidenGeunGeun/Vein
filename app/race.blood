@@ -68,7 +68,7 @@ fn hold(race: Race, progress: schedule.Progress, device: metal.Gpu, m: model.Mod
             out.kept = true
             out.entry = std.path.join(support(), "chips.blood")
             std.sys.write_text(out.entry, entry(mac, out.now, out.tried))?
-        } else {
+        } else if race.tried != out.now.settings {
             out.next = keep_command(race.tried)
         }
     }

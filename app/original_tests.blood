@@ -102,7 +102,7 @@ test "a file that is damaged, of a newer Vein or of another recording is never r
             store(heard_job(), call())?
             let e = found()?
             let (path, json) = (original_at(ID), std.sys.Fs.read_text(original_at(ID))?)
-            for (was, is_now) in [("\"version\":1", "\"version\":2"), ("\n]}", ""), ("\"start\":0.0625,", "\"start\":-1.0,"), ("\"duration\":50", "\"duration\":4"), ("\"mac\"", "\"left\""), ("\"missing_until\":47.0000625", "\"missing_until\":1e20"), ("\"heard\":\"speech\"", "\"heard\":\"no_speech\""), ("\"sides\":\"apart\"", "\"sides\":\"one\"")] {
+            for (was, is_now) in [("\"version\":1", "\"version\":2"), ("\n]}", ""), ("\"start\":0.0625,", "\"start\":-1.0,"), ("\"duration\":50", "\"duration\":4"), ("\"duration\":50", "\"duration\":-50"), ("\"mac\"", "\"left\""), ("\"missing_until\":47.0000625", "\"missing_until\":1e20"), ("\"heard\":\"speech\"", "\"heard\":\"no_speech\""), ("\"sides\":\"apart\"", "\"sides\":\"one\"")] {
                 assert json.contains(was)
                 std.sys.write_text(path, json.replace(was, is_now))?
                 assert refusal(e) == "invalid_original" && original_of(ID)? is .Some(_)

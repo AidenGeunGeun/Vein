@@ -99,9 +99,9 @@ fn Entry.for_export(e: Entry) -> ExportSource needs { window.Sys, Machine } fail
 priv fn Original.is_valid(o: Original, id: str) -> bool {
     let has_words = o.heard is .Speech | .Unknown
     // No recording lasts for 30 years. A gap can go on after the last sound.
-    o.version == VERSION && o.id == id && o.duration < 1e9 && o.gaps.all({ g => 0.0 <= g.start && g.start <= g.end && g.end < 1e9 }) && (has_words || o.sentences.is_empty())
+    o.version == VERSION && o.id == id && 0.0 <= o.duration && o.duration < 1e9 && o.gaps.all({ g => 0.0 <= g.start && g.start <= g.end && g.end < 1e9 }) && (has_words || o.sentences.is_empty())
         && o.sentences.all({ s => !s.words.is_empty() && s.side is .Some(_) == (o.sides is .Apart) && s.start == s.words[0].start && s.end == s.words[s.words.len() - 1].end
-            && s.words.all({ w => 0.0 <= w.start && w.start <= w.end && w.end <= o.duration }) && s.end <= (s.missing_until ?? s.end) && (s.missing_until ?? s.end) <= o.duration })
+            && s.words.all({ w => 0.0 <= w.start && w.start <= w.end && w.end <= o.duration }) && s.start <= s.end && s.end <= (s.missing_until ?? s.end) && (s.missing_until ?? s.end) <= o.duration })
 }
 
 /// Whether the paragraphs of a transcript are these sentences and gaps, in this order and with nothing else. Each paragraph takes the next whole

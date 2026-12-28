@@ -463,7 +463,7 @@ INSTEAD(no_sound, AudioServicesPlaySystemSound);
 
 // The screen. Vein's windows lie below the picture of the desktop, where nobody sees them, and Vein believes that they are in front.
 
-NSOpenPanel *panel;
+NSSavePanel *panel;
 NSArray<NSURL *> *chosen;
 
 /// In the order in which they came to the front. AppKit's own list leaves panels out.
@@ -519,12 +519,23 @@ static void hide_vein(void) {
         if ([[NSClassFromString(@"NSKeyBindingManager") performSelector:@selector(sharedKeyBindingManager)] interpretEventAsCommand:e forClient:t]) return;
         if (t.editable && !(e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl))) [t insertText:e.characters replacementRange:NSMakeRange(NSNotFound, 0)];
     });
-    instead(NSOpenPanel.class, @selector(runModal), ^NSModalResponse(NSOpenPanel *p) {
+    instead(NSSavePanel.class, @selector(runModal), ^NSModalResponse(NSSavePanel *p) {
         for (panel = p, chosen = nil; !chosen;) [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
         panel = nil;
         return chosen.count ? NSModalResponseOK : NSModalResponseCancel;
     });
     instead(NSOpenPanel.class, @selector(URLs), ^(id p) { return chosen; });
+    instead(NSSavePanel.class, @selector(URL), ^(id p) { return chosen.firstObject; });
+    instead(NSAlert.class, @selector(runModal), ^NSModalResponse(NSAlert *a) {
+        __block NSModalResponse answer = 0;
+        BOOL asks = a.buttons.count > 1;
+        Question *q = [Question new];
+        q.text = a.messageText, q.reason = a.informativeText, q.no = asks ? a.buttons[1].title : @"OK", q.yes = asks ? a.buttons[0].title : @"", q.alert = a;
+        q.answered = ^(BOOL yes) { answer = yes || !asks ? NSAlertFirstButtonReturn : NSAlertSecondButtonReturn; };
+        [questions addObject:q];
+        while (!answer) [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+        return answer;
+    });
 }
 
 /// Of each part of the encoder that a Mac opens first macOS makes programs for its Neural Engine. The installed Vein has them already.

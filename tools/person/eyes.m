@@ -82,6 +82,20 @@ static void draw_box(NSString *text, NSString *reason, NSString *no, NSString *y
     }
 }
 
+static BOOL opens(void) { return [panel isKindOfClass:NSOpenPanel.class]; }
+/// The person is done with the panel for a file's name. Like that of macOS it adds the ending, and asks before it gives the place of another file.
+static void save(void) {
+    NSString *name = panel.nameFieldStringValue, *ending = panel.allowedContentTypes.firstObject.preferredFilenameExtension;
+    if ([name.pathExtension caseInsensitiveCompare:ending]) name = [name stringByAppendingPathExtension:ending];
+    NSURL *file = [[NSURL fileURLWithPath:given(@"HOME")] URLByAppendingPathComponent:[@"Documents" stringByAppendingPathComponent:name]];
+    [NSFileManager.defaultManager createDirectoryAtURL:file.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    if (![NSFileManager.defaultManager fileExistsAtPath:file.path]) { chosen = @[file]; return; }
+    Question *q = [Question new];
+    q.text = [NSString stringWithFormat:@"“%@” already exists. Do you want to replace it?", name], q.reason = @"Replacing it will overwrite its current contents.", q.no = @"Cancel", q.yes = @"Replace";
+    q.answered = ^(BOOL yes) { if (yes) chosen = @[file]; };
+    [questions addObject:q];
+}
+
 static NSView *view_at(NSPoint p);
 static void draw_over(void) {
     [[NSColor colorWithWhite:0.93 alpha:1] setFill];
@@ -107,7 +121,8 @@ static void draw_over(void) {
     }
     Question *q = questions.firstObject;
     if (q) draw_box(q.text, q.reason, q.no, q.yes);
-    else if (panel) draw_box(@"Open", @"The Finder’s panel, in which one chooses files.\n(person choose FILE)", @"Cancel", @"");
+    else if (opens()) draw_box(@"Open", @"The Finder’s panel, in which one chooses files.\n(person choose FILE)", @"Cancel", @"");
+    else if (panel) draw_box([@"Save As: " stringByAppendingString:panel.nameFieldStringValue], @"The Finder’s panel, in which one names a file in Documents.\n(person type NAME)", @"Cancel", @"Save");
 }
 
 static NSBitmapImageRep *bitmap(NSSize size, int scale) {
@@ -264,7 +279,7 @@ static void click(NSPoint p, NSString *how) {
     if ((q || panel) && NSPointInRect(p, box())) {
         BOOL yes = NSPointInRect(p, button(YES));
         if (!yes && !NSPointInRect(p, button(NO))) return;
-        if (!q) { if (!yes) chosen = @[]; return; }
+        if (!q) { if (!yes) chosen = @[]; else if (!opens()) save(); return; }
         [questions removeObject:q];
         return q.answered(yes);
     }
@@ -322,7 +337,15 @@ static NSString *press_named(NSString *keys) {
     NSArray *key = named[parts.lastObject] ?: parts.lastObject.length == 1 ? @[parts.lastObject, @0] : nil;
     if (!key) return [NSString stringWithFormat:@"%@ is no key. There are single characters and %@", parts.lastObject, [named.allKeys componentsJoinedByString:@", "]];
     if (menus.count) { if ([parts.lastObject isEqual:@"escape"]) close_menus(); return nil; }
-    if (panel) { if ([parts.lastObject isEqual:@"escape"]) chosen = @[]; return nil; }
+    BOOL leaves = [parts.lastObject isEqual:@"escape"], enters = [parts.lastObject isEqual:@"return"];
+    Question *q = questions.firstObject;
+    if (q.alert || (q && panel)) {
+        // Return presses nothing where Vein took that key from the first button.
+        if (enters && q.alert.buttons.count && ![q.alert.buttons[0].keyEquivalent isEqual:@"\r"]) return nil;
+        if (leaves || enters) { [questions removeObject:q]; q.answered(enters); }
+        return nil;
+    }
+    if (panel) { if (leaves) chosen = @[]; else if (enters && !opens()) save(); return nil; }
     NSString *character = with & NSEventModifierFlagShift ? [key[0] uppercaseString] : key[0];
     // As the menus know it. A key that is really pressed is that by itself.
     if (with & NSEventModifierFlagCommand && [key[1] intValue] == 51) character = @"\b";
@@ -361,7 +384,7 @@ static NSString *drop(NSArray<NSString *> *files) {
 }
 
 static NSString *choose(NSArray<NSString *> *files) {
-    if (!panel) return @"Nothing asks for a file";
+    if (!opens()) return @"Nothing asks for a file";
     NSMutableArray *urls = [NSMutableArray new];
     for (NSString *f in files) {
         UTType *type = [UTType typeWithFilenameExtension:f.pathExtension];
@@ -426,7 +449,8 @@ static NSString *act(NSString *what, NSArray<NSString *> *words) {
         if ([what isEqual:@"open"]) [NSApp.delegate applicationShouldHandleReopen:NSApp hasVisibleWindows:front() != nil];
         else if ([what isEqual:@"press"]) problem = press_named(words[0]);
         else if ([what isEqual:@"type"]) {
-            if (panel) return;
+            if (panel && !opens() && !questions.count) panel.nameFieldStringValue = words[0];
+            if (panel || questions.firstObject.alert) return;
             if (field()) [field() insertText:words[0] replacementRange:NSMakeRange(NSNotFound, 0)];
             else [words[0] enumerateSubstringsInRange:NSMakeRange(0, words[0].length) options:NSStringEnumerationByComposedCharacterSequences usingBlock:^(NSString *c, NSRange r, NSRange e, BOOL *end) { press(c, 0, [c isEqual:@" "] ? 49 : 0); }];
         } else if ([what isEqual:@"drag"]) drag(p, NSMakePoint(n[2], n[3]));

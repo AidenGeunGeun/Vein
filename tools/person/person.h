@@ -12,12 +12,15 @@ NSArray<NSString *> *noticed(void);
 /// What macOS asks over everything else, until the person answers with the first or the second button.
 @interface Question : NSObject
 @property NSString *text, *reason, *no, *yes;
+/// Where Vein asks it, which button Return presses. Nothing else of Vein takes a key until there is an answer.
+@property NSAlert *alert;
 @property(copy) void (^answered)(BOOL yes);
 @end
 extern NSMutableArray<Question *> *questions;
 
-/// The panel in which the person is to choose files. One that has some is done, and one that has none was cancelled.
-extern NSOpenPanel *panel;
+/// The panel in which the person is to choose files, or the place and the name of one. One that has some is done, and one that has none was
+/// cancelled.
+extern NSSavePanel *panel;
 extern NSArray<NSURL *> *chosen;
 
 typedef NS_ENUM(NSInteger, Device) { TheMac, Microphone };

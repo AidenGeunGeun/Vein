@@ -45,14 +45,19 @@ priv const TUNING: str = """
 Examples:
   vein tune                       finds --layers and --neural-seconds, and from the M5 on --multiply; run it first
   vein tune try                   the settings in use against themselves: how much the turns differ on this Mac
-  vein tune try --slots 24        that against the settings in use
-  vein tune keep --slots 24       once more, on other and longer sound; puts it to use if it wins there
+  vein tune try --layers 34       that against the settings in use
+  vein tune keep --layers 34      once more, with more turns on other sound; puts it to use if it wins there
 
 A setting that is not named is the one in use. try and keep transcribe the same sound with both, in turns, and answer in JSON:
 "speeds" are seconds of sound that became text in a second, for each turn, "wrong_letters" the share of letters that were wrong,
 "gpu_busy" and "neural_busy" the shares of the time in which each unit worked, and "faster" whether every turn beat every turn of
-the settings in use. Don't wait for a quiet Mac: the turns alternate, so other work slows both. Only when the turns of one side
-differ by more than a tenth, race again a little later.
+the settings in use. Don't wait for a quiet Mac: the turns alternate, so other work slows both. "faster": null means that nobody
+can tell, because this Mac was hot or busy. Do something else, then race them once more. If it is null again, keep nothing and
+tell the person.
+
+The sound is five minutes long, in nine parts of about 31 seconds. Where --neural-seconds differs, or --slots does and one is
+above 9, it is 9 minutes for try and 18 for keep, and ends in a short part. No race times a short recording by itself, so none
+shows what --neural-seconds does for one.
 
 What to try, one at a time and then what won together:
   --layers         two or three around the one in use. A unit that is less busy than the other could take layers from it

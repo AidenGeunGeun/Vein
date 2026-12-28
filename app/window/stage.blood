@@ -153,8 +153,9 @@ priv const POURS_ABOVE: f64 = 16.0
 priv const NEWEST: f64 = 26.0
 priv const TRAIL: f64 = 0.01
 priv const TRAIL_PARTS: u64 = 8
-/// How long one hears the text of the clip.
+/// How long one hears the text of the clip, and of the parts of it with which Vein is tuned.
 priv const CLIP_SECONDS: f64 = 537.0
+priv const TUNED_SECONDS: f64 = 281.0
 
 /// How high the strongest beat goes, how long it is, and how thick the line.
 priv const BEAT: f64 = 110.0

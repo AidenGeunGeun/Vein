@@ -77,7 +77,9 @@ fn minutes(seconds: u64) -> str { "${std.num.max((seconds + 59) / 60, 1)} min" }
 /// How far the text of the clip is, or nothing where none is transcribed at this moment.
 priv fn Trial.pours(t: Trial, progress: schedule.Progress) -> Option<window.Pours> {
     let since = t.since ?? return .None
-    let parts = std.num.max(progress.parts.load(.Relaxed), 1)
+    let parts = progress.parts.load(.Relaxed)
+    // Another tuning has begun since that turn was stopped.
+    if parts == 0 { return .None }
     let given = std.num.min(progress.encoded.load(.Relaxed) - std.num.min(since, progress.encoded.load(.Relaxed)), parts)
     .Some(window.Pours { given: t.turns.to_f64() + given.to_f64() / parts.to_f64(), parts })
 }

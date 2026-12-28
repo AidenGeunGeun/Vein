@@ -10,8 +10,7 @@ pub struct Ready { pub title: str, pub doing: Doing, pub words: str, pub best: O
 /// all stands.
 pub enum Doing { Comes { share: f64 }, Opens { opened: u64, of: u64 }, Tunes, Stands { show: Show } }
 
-/// How often the text of the clip has been transcribed, with the part of it that has been given to the engine at this moment, and how many
-/// parts it has.
+/// How often the first `parts` parts of the clip have been transcribed, with the share of them that has been given to the engine at this moment.
 @derive(Copy) pub struct Pours { pub given: f64, pub parts: u64 }
 
 /// The scene on the stage. `figure` is the number that one sees, and `step` says what reached it. `gaps` cut the line into the parts of the
@@ -61,7 +60,10 @@ pub fn Window.prepare(mut w: Window, ready: Option<Ready>, text: || -> Vec<str>)
     keep_still(false)
     live.turn(now, w.vein, s.cover, Plan.of(s.size))
     if now.pours is .Some(p) && !calm() {
-        if live.text is .None { live.text = .Some(Pouring.open(s.cover, Plan.of(s.size), text(), p.given)) }
+        if live.text is .None {
+            let said = text()
+            live.text = .Some(Pouring.open(s.cover, Plan.of(s.size), said[0..std.num.min(p.parts, said.len())], p.given))
+        }
         if live.text is .Some(t) { live.text = .Some(t.gone(p, now.best, Plan.of(s.size))) }
     }
     if live.text is .Some(t) { fade(t.room, if live.ends is .None && Sys.time() < t.until + PAUSE { 1.0 } else { 0.0 }, INTRODUCE) }
@@ -242,7 +244,7 @@ priv fn Pouring.gone(t: Pouring, p: Pours, best: Option<(f64, str)>, plan: Plan)
     while given < at - 1.0 { given += t.high }
     let long = 1.5 * LOOK
     let left = given - at
-    let speed = if best is .Some((speed, _)) { speed / CLIP_SECONDS * t.high } else { left / 2.0 }
+    let speed = if best is .Some((speed, _)) { speed / TUNED_SECONDS * t.high } else { left / 2.0 }
     let behind = left - IN_HAND / p.parts.to_f64() * t.high
     let to = at + std.num.min(left, std.num.max(speed * long, behind))
     let back = if to > 2.0 * t.high { t.high } else { 0.0 }

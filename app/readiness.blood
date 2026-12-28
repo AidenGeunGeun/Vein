@@ -89,7 +89,7 @@ fn Tuned.with(t: Tuned, move now: vein.Tuning, low_power: bool) -> Tuned {
     }
 }
 
-priv fn speed_of(t: vein.Tuning) -> f64 { t.both ?? t.gpu ?? 0.0 }
+fn speed_of(t: vein.Tuning) -> f64 { t.both ?? t.gpu ?? 0.0 }
 
 /// The fastest settings on this Mac, as long as it has been tuned. Before that nobody has seen that the Neural Engine's text is right.
 fn Tuned.settings(t: Tuned) -> Option<schedule.Settings> { if t is .Found { tuning, .. } { .Some(tuning.settings) } else { .None } }

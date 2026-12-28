@@ -1,0 +1,35 @@
+namespace vein
+
+priv fn raced(speeds: [f64]) -> Raced {
+    Raced { settings: chips.M4_PRO, speeds: speeds.to_vec(), gpu_busy: 0.9, neural_busy: 0.8, text_right: true, wrong_letters: 0.017 }
+}
+
+/// The first two are from an M1 without a fan (issue 3).
+test "settings win or lose by every turn, and otherwise a Mac that got hot shows nothing" {
+    assert raced([107.7, 112.4, 113.4]).is_faster(raced([101.6, 103.7, 99.4])) == .Some(true)
+    assert raced([109.0, 107.9, 77.2, 74.2, 60.1]).is_faster(raced([95.7, 101.8, 102.4, 63.4, 61.1])) is .None
+
+    let equal = raced([300.0, 300.0, 300.0])
+    assert equal.is_faster(equal) == .Some(false)
+    assert raced([303.0, 299.0, 306.0]).is_faster(raced([301.0, 300.0, 298.0])) == .Some(false)
+    // They differ by more than a tenth, but none of them came near.
+    assert raced([200.0, 150.0, 190.0]).is_faster(raced([300.0, 250.0, 290.0])) == .Some(false)
+}
+
+test "over a stretch of the clip every cut has exactly the layers that it says" {
+    let parts: Vec<audio.Part> = [audio.Part { start: i * 31 * audio.RATE, end: (i * 31 + 33) * audio.RATE } for i in 0..neural.SECTION]
+    for layers in neural.SECTION..=neural.LAYERS {
+        let s = schedule.Settings { layers, neural_seconds: 0, ..chips.M4_PRO }
+        let sum: u64 = 0
+        for i in 0..parts.len() { sum += s.layers_of(i, parts) }
+        assert sum == layers * neural.SECTION
+    }
+}
+
+test "what a stretch of the clip cannot show races on the longer sound" {
+    let now = chips.M4_PRO
+    assert fits_stretch(now, schedule.Settings { layers: 34, simdgroups: 4, ..now })
+    assert !fits_stretch(now, schedule.Settings { neural_seconds: 20, ..now })
+    assert !fits_stretch(now, schedule.Settings { slots: 8, ..now }) && !fits_stretch(schedule.Settings { slots: 8, ..now }, now)
+    assert fits_stretch(schedule.Settings { slots: 8, ..now }, schedule.Settings { slots: 9, ..now })
+}

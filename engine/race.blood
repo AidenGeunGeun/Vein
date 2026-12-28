@@ -18,17 +18,24 @@ namespace vein
 pub fn Raced.fastest(r: Raced) -> f64 { r.speeds.fold(0.0, |best, s| std.num.max(best, s)) }
 
 /// Whether every turn was faster than every turn of the other.
-pub fn Raced.beats(r: Raced, other: Raced) -> bool {
+priv fn Raced.beats(r: Raced, other: Raced) -> bool {
     let best = other.fastest()
     r.speeds.all(|s| s > best)
+}
+
+/// Whether its turns differ by more than a tenth, as on a Mac that gets hot or has other work.
+priv fn Raced.wavers(r: Raced) -> bool { r.speeds.any(|s| s < 0.9 * r.fastest()) }
+
+/// Whether it is faster than the other. None where neither beat the other in every turn and one of them wavers: then nobody can tell.
+pub fn Raced.is_faster(r: Raced, other: Raced) -> Option<bool> {
+    if !r.beats(other) && !other.beats(r) && (r.wavers() || other.wavers()) { .None } else { .Some(r.beats(other)) }
 }
 
 /// Whether its text is right, with about as few wrong letters as the other's. Rounding differs with the settings, so a few always change.
 pub fn Raced.as_right(r: Raced, other: Raced) -> bool { r.text_right && r.wrong_letters <= other.wrong_letters + 0.01 }
 
-/// Another and a longer sound than the one that settings were tried with: the parts in the other order and twice over, then the short
-/// last one. The engine cuts it between the same sentences, because each part begins with silence (tools/convert/clip.py).
-pub fn Clip.turned(c: Clip) -> Clip needs { audio.Sys } {
+/// Another and a longer sound than the whole clip: the parts in the other order and twice over, then the short last one.
+priv fn Clip.turned(c: Clip) -> Clip needs { audio.Sys } fails { model.Error } {
     let samples: Vec<f32> = []
     let texts: Vec<str> = []
     let last = c.parts.len() - 1
@@ -39,18 +46,28 @@ pub fn Clip.turned(c: Clip) -> Clip needs { audio.Sys } {
     }
     for x in c.samples[c.parts[last].start..] { samples.push(x) }
     texts.push(c.texts[last].clone())
-    Clip { parts: audio.split(samples), samples, texts, prompt: c.prompt.clone() }
+    Clip.of(move samples, move texts, c.prompt.clone())?
 }
 
-/// Lets `now` and `tried` take `turns` turns each. Like [[Tuning.find]] it loads engines of its own: one for each turn where the two differ in the
-/// kernel, which an engine is loaded with.
+/// Whether a stretch of the clip can tell the two apart. In it no part is short, which is what the seconds are for, and the slots past its
+/// last part stay empty.
+fn fits_stretch(now: schedule.Settings, tried: schedule.Settings) -> bool {
+    now.neural_seconds == tried.neural_seconds && (now.slots == tried.slots || std.num.max(now.slots, tried.slots) <= neural.SECTION)
+}
+
+/// Lets `now` and `tried` take turns, for `keep` more of them and on other sound: settings are not to be kept for having been lucky. Like
+/// [[Tuning.find]] it loads engines of its own: one for each turn where the two differ in the kernel, which an engine is loaded with.
 pub fn race(
-    device: metal.Gpu, m: model.Model, folder: str, encoder: Option<neural.Encoder>, c: Clip, now: schedule.Settings, tried: schedule.Settings, turns: u64
+    device: metal.Gpu, m: model.Model, folder: str, encoder: Option<neural.Encoder>, clip: Clip, now: schedule.Settings, tried: schedule.Settings, keep: bool
     progress: schedule.Progress
 ) -> (Raced, Raced)
     needs { neural.Sys, metal.Sys, audio.Sys, std.sys.Fs, std.Unsafe, std.tasks.Tasks }
     fails { Stopped, metal.Error, neural.Error, model.Error, audio.Error }
 {
+    // Of settings that are equally fast, one wins all of three turns in 20 races, and all of five in 252.
+    let turns: u64 = if keep { 5 } else { 3 }
+    let short = fits_stretch(now, tried)
+    let c = if short { clip.stretch(if keep { neural.SECTION - 1 } else { 0 })? } else if keep { clip.turned()? } else { clip }
     let said = letters(std.text.join(c.texts, " "))
     let runners: Vec<Raced> = [Raced { settings: s, speeds: [], gpu_busy: 0.0, neural_busy: 0.0, text_right: true, wrong_letters: 0.0 } for s in [now, tried]]
     let together = if now.multiply == tried.multiply { turns * 2 } else { 1 }
@@ -64,8 +81,10 @@ pub fn race(
             let i = (turn + 1) / 2 % 2
             // One part by itself, which other kernels of the decoder write. It also warms up what the turn would wait for.
             let first = e.recite(runners[i].settings, encoder, c, 1, progress)?
+            // On a stretch the Neural Engine takes the last part too, as in a tuning.
+            let settings = if short { schedule.Settings { neural_seconds: 0, ..runners[i].settings } } else { runners[i].settings }
             let start = metal.now()
-            let heard = e.hear(runners[i].settings, encoder, c.samples, c.parts, c.prompt, progress)?
+            let heard = e.hear(settings, encoder, c.samples, c.parts, c.prompt, progress)?
             let seconds = metal.now() - start
             runners[i].speeds.push(rounded(c.seconds() / seconds, 10.0))
             runners[i].gpu_busy += heard.trace.busy(.Gpu) / seconds / turns.to_f64()

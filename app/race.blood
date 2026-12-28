@@ -7,8 +7,8 @@ namespace app
     /// The settings in use, and the others.
     priv now: vein.Raced
     priv tried: vein.Raced
-    /// Whether every turn was faster than every turn of the settings in use.
-    priv faster: bool
+    /// Whether every turn was faster than every turn of the settings in use. None where nobody can tell.
+    priv faster: Option<bool>
     /// Whether about as many letters are right.
     priv text_right: bool
     priv kept: bool
@@ -49,18 +49,17 @@ fn hold(race: Race, progress: schedule.Progress, device: metal.Gpu, m: model.Mod
     defer activity.end()
     let encoder: Option<neural.Encoder> = if Readiness.neural() is .Open { encoder } { .Some(encoder) } else { .None }
     let clip = vein.Clip.open(m, folder)?
-    // Settings are not to be kept for having been lucky. Of settings that are equally fast, one wins all of three turns in 20 races, and
-    // all of five in 252.
-    let turns: u64 = 3
-    if race.keep { clip = clip.turned(); turns = 5 }
-    let (now, tried) = vein.race(device, m, folder, encoder, clip, settings(), race.tried, turns, progress) catch { vein.Stopped {} => { Desk.end_race(.None); return }, _ => ? }
+    let (now, tried) = vein.race(device, m, folder, encoder, clip, settings(), race.tried, race.keep, progress) catch { vein.Stopped {} => { Desk.end_race(.None); return }, _ => ? }
     let mac = Readiness.mac()
     let out = Outcome {
         chip: mac.chip.name.clone(), gpu_cores: mac.chip.cores, macos: mac.macos.clone(), vein: version()
-        faster: tried.beats(now), text_right: tried.as_right(now), kept: false, now, tried, next: "vein tune --help"
+        faster: tried.is_faster(now), text_right: tried.as_right(now), kept: false, now, tried, next: "vein tune --help"
         note: if window.low_power() { "This Mac is in Low Power Mode. Without it other settings may win." } else { "" }
     }
-    if out.faster && out.text_right {
+    if out.faster is .None && out.text_right {
+        out.note = "This Mac was hot or busy: turns of the same settings differ by more than a tenth. That does not show which settings are faster. Race them once more later. ${out.note}".trim().clone()
+    }
+    if out.faster == .Some(true) && out.text_right {
         if race.keep {
             put_to_use(out.tried, out.now.fastest())
             out.kept = true
@@ -78,12 +77,13 @@ fn keep_command(s: schedule.Settings) -> str {
 }
 
 /// `before` is how fast the settings were that these replace.
-priv fn put_to_use(r: vein.Raced, before: f64) needs { Readiness, window.Sys, std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn put_to_use(r: vein.Raced, before: f64) needs { Readiness, window.Sys, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let gpu: Option<f64> = if Readiness.tuned() is .Found { tuning, .. } { tuning.gpu } else { .None }
     let both: Option<f64> = .None
     if r.settings.layers > 0 { both = .Some(r.fastest()) } else { gpu = .Some(r.fastest()) }
-    // Until the person has seen it, a gain counts from where the first one began.
-    let first = if Readiness.tuned() is .Found { before: .Some(earlier), .. } { earlier } else { before }
+    // Until the person has seen it, a gain counts from where the first one began. That speed is taken to this race, because the
+    // one before can have had other sound or a cooler Mac.
+    let first = if Readiness.tuned() is .Found { before: .Some(earlier), tuning, .. } { before * earlier / speed_of(tuning) } else { before }
     keep(.Found { tuning: vein.Tuning { gpu, both, settings: r.settings }, by_hand: true, before: .Some(first), low_power: window.low_power() })
 }
 

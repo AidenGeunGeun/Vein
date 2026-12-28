@@ -16,7 +16,7 @@ fn speed() -> Option<Speed> needs { Readiness } {
     })
 }
 
-/// The turns of a tuning over the whole clip, for whoever looks on: the speed that each of the settings has reached, none where a text was
+/// The turns of a tuning, for whoever looks on: the speed that each of the settings has reached, none where a text was
 /// wrong, how many have ended, and how many parts had been done when the one that runs began.
 struct Trial { speeds: Vec<(schedule.Settings, Option<f64>)> = [], turns: u64 = 0, since: Option<u64> = .None }
 
@@ -26,8 +26,6 @@ fn Trial.hear(mut t: Trial, news: vein.News, parts: u64) {
         .Ended { settings, speed } => {
             t.since = .None
             t.turns += 1
-            // What a turn is worth does not hang on when the Neural Engine is, which the tuning finds out between them.
-            let settings = schedule.Settings { neural_seconds: 0, ..settings }
             for i in 0..t.speeds.len() { if t.speeds[i].0 == settings {
                 // As the tuning takes it: other apps can only slow a turn down, and a text that was wrong once stays wrong.
                 t.speeds[i].1 = if t.speeds[i].1 is .Some(before) && speed is .Some(now) { .Some(std.num.max(before, now)) } else { .None }

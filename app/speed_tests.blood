@@ -48,3 +48,20 @@ test "while Vein tunes itself the best speed that still counts is shown, with wh
     trial.hear(.Ended { settings: both, speed: .Some(300.0) }, 17)
     assert trial.best() == .Some((100.0, false)) && trial.turns == 5
 }
+
+test "two gains in a row add up, also when the Mac was hotter the second time" {
+    provide { std.sys.Host, window.Sys } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test, Readiness.Live } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            std.sys.Fs.make_dir_all(support())?
+            let won = vein.Raced { settings: chips.M4_PRO, speeds: [110.0], gpu_busy: 0.9, neural_busy: 0.8, text_right: true, wrong_letters: 0.0 }
+            put_to_use(won, 100.0)
+            assert Readiness.tuned() is .Found { before: .Some(before), .. } && before == 100.0
+            // A tenth more than 100, and half as much again than that.
+            put_to_use(vein.Raced { speeds: [82.5], ..won.clone() }, 55.0)
+            assert Readiness.tuned() is .Found { before: .Some(before), .. } && (before - 50.0).abs() < 1e-9
+        }
+    }
+}

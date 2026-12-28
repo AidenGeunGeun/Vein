@@ -9,14 +9,24 @@ pub fn Clip.open(m: model.Model, folder: str) -> Clip
     needs { audio.Sys, std.sys.Fs, std.tasks.Tasks } fails { audio.Error, model.Error }
 {
     let samples = audio.read(std.path.join(folder, "clip.flac"))?
-    let parts = audio.split(samples)
     let texts = try { std.json.decode<Vec<str>>(std.sys.Fs.read_text(std.path.join(folder, "clip.json"))?)? } catch {
         std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => fail model.Error { what: "no texts in clip.json in $folder" }
     }
-    if texts.len() != parts.len() {
-        fail model.Error { what: "clip.json has ${texts.len()} texts for the ${parts.len()} parts of clip.flac" }
-    }
-    Clip { samples, parts, texts, prompt: m.prompt("auto", .Clean)? }
+    Clip.of(move samples, move texts, m.prompt("auto", .Clean)?)?
+}
+
+/// The engine has to cut the sound where one text ends and the next begins.
+fn Clip.of(move samples: Vec<f32>, move texts: Vec<str>, move prompt: Vec<u32>) -> Clip needs { audio.Sys } fails { model.Error } {
+    let parts = audio.split(samples)
+    if texts.len() != parts.len() { fail model.Error { what: "the clip has ${texts.len()} texts for ${parts.len()} parts" } }
+    Clip { samples, parts, texts, prompt }
+}
+
+/// As many parts as a section has layers, from number `first` on: over so many, every cut of the encoder has exactly the layers that it
+/// says ([[schedule.Settings.layers_of]]). They are cut as in the whole clip, because each begins with silence (tools/convert/clip.py).
+fn Clip.stretch(c: Clip, first: u64) -> Clip needs { audio.Sys } fails { model.Error } {
+    let end = first + neural.SECTION
+    Clip.of(c.samples[c.parts[first].start..c.parts[end].start].to_vec(), c.texts[first..end].to_vec(), c.prompt.clone())?
 }
 
 fn Clip.seconds(c: Clip) -> f64 { c.samples.len().to_f64() / audio.RATE.to_f64() }
@@ -53,24 +63,25 @@ fn distance(a: [std.text.Char], b: [std.text.Char]) -> u64 {
 /// are the fastest. A speed is none where the text was wrong, and `both` also where Vein does not use the Neural Engine.
 @derive(std.Json) pub struct Tuning { pub gpu: Option<f64>, pub both: Option<f64>, pub settings: schedule.Settings }
 
-/// What a tuning tells while it runs. The parts of the clip that a turn has done are in the tuning's [[schedule.Progress]].
+/// What a tuning tells while it runs. How many parts a turn has, and those that are done, are in the tuning's [[schedule.Progress]].
 @derive(Copy) pub enum News {
-    /// A turn over the whole clip begins.
+    /// A turn over all parts begins.
     Begins
     /// It made so many seconds of sound into text in a second. None where a text was wrong: then these settings are out.
     Ended { settings: schedule.Settings, speed: Option<f64> }
 }
 
-/// What the GPU does by itself, with its fastest kernel: for the first part of the clip, and for all of it.
-pub struct Alone { priv multiply: encoder.Multiply, priv first: Turn, priv whole: Turn }
+/// What the GPU does by itself, with its fastest kernel: for the first part of the clip, and for a stretch of it.
+pub struct Alone { priv multiply: encoder.Multiply, priv first: Turn, priv all: Turn }
 
 /// Finds that out. It loads engines of its own, one after the other, so no other one should be in memory.
 pub fn Alone.find(
-    device: metal.Gpu, m: model.Model, folder: str, multiplies: [encoder.Multiply], start: schedule.Settings, c: Clip, progress: schedule.Progress, tell: |News|
+    device: metal.Gpu, m: model.Model, folder: str, multiplies: [encoder.Multiply], start: schedule.Settings, clip: Clip, progress: schedule.Progress, tell: |News|
 ) -> Alone
     needs { neural.Sys, metal.Sys, audio.Sys, std.sys.Fs, std.Unsafe, std.tasks.Tasks }
     fails { Stopped, metal.Error, neural.Error, model.Error, audio.Error }
 {
+    let c = clip.stretch(0)?
     // In a function of its own, because Blood would move `tell` into the closure for good.
     let multiply = if multiplies.len() == 1 { multiplies[0] } else { try_all(device, m, folder, multiplies, start, c, progress, tell)? }
     let settings = schedule.Settings { layers: 0, multiply, ..start }
@@ -93,26 +104,27 @@ priv fn Engine.alone(mut e: Engine, settings: schedule.Settings, c: Clip, progre
 {
     // One part by itself, because the decoder has other kernels for that. It also warms up what the first run would wait for.
     let first = e.recite(settings, .None, c, 1, progress)?
-    let whole = e.turn(settings, .None, c, progress, tell)?
+    let all = e.turn(settings, .None, c, progress, tell)?
     let again = e.turn(settings, .None, c, progress, tell)?
-    Alone { multiply: settings.multiply, first, whole: whole.least(again) }
+    Alone { multiply: settings.multiply, first, all: all.least(again) }
 }
 
 /// Finds the fastest settings on this Mac, after what the GPU does `alone`: how the units share the work best. It loads an engine of its own.
 pub fn Tuning.find(
-    device: metal.Gpu, m: model.Model, folder: str, alone: Alone, start: schedule.Settings, encoder: Option<neural.Encoder>, c: Clip
+    device: metal.Gpu, m: model.Model, folder: str, alone: Alone, start: schedule.Settings, encoder: Option<neural.Encoder>, clip: Clip
     progress: schedule.Progress, tell: |News|
 ) -> Tuning
     needs { neural.Sys, metal.Sys, audio.Sys, std.sys.Fs, std.Unsafe, std.tasks.Tasks }
     fails { Stopped, metal.Error, neural.Error, model.Error, audio.Error }
 {
+    let c = clip.stretch(0)?
     let settings = schedule.Settings { multiply: alone.multiply, ..start }
     let e = Engine.load(device, m, folder, settings)?
     defer Engine.close(move e)
     e.tune(alone, settings, encoder, c, progress, tell)?
 }
 
-/// How long an engine loaded for these settings takes for the clip, infinitely long where the chip refuses the kernel or a text is wrong.
+/// How long an engine loaded for these settings takes for all parts, infinitely long where the chip refuses the kernel or a text is wrong.
 priv fn try_out(device: metal.Gpu, m: model.Model, folder: str, settings: schedule.Settings, c: Clip, progress: schedule.Progress, tell: |News|) -> f64
     needs { neural.Sys, metal.Sys, audio.Sys, std.sys.Fs, std.Unsafe, std.tasks.Tasks }
     fails { Stopped, neural.Error, model.Error, audio.Error }
@@ -144,7 +156,7 @@ priv fn fastest(multiplies: [encoder.Multiply], time: |encoder.Multiply| -> f64 
     best
 }
 
-/// Finds how the two units share the work best, with `encoder` where Vein uses the Neural Engine, by transcribing the clip again and
+/// Finds how the two units share the work best, with `encoder` where Vein uses the Neural Engine, by transcribing the same parts again and
 /// again. The rest stays as `start` has it. `progress` is there to stop it; its counts run on from one turn to the next.
 priv fn Engine.tune(mut e: Engine, alone: Alone, start: schedule.Settings, encoder: Option<neural.Encoder>, c: Clip, progress: schedule.Progress, tell: |News|) -> Tuning
     needs { neural.Sys, metal.Sys, audio.Sys, std.Unsafe, std.tasks.Tasks } fails { Stopped, metal.Error, neural.Error }
@@ -163,8 +175,8 @@ priv fn Engine.tune(mut e: Engine, alone: Alone, start: schedule.Settings, encod
         }
         seconds = worth((c.parts[0].end - c.parts[0].start).to_f64() / audio.RATE.to_f64(), first, shared)
     }
-    let (gpu, both) = search(alone.whole, start.layers, most, |layers| {
-        e.turn(schedule.Settings { layers, neural_seconds: seconds, ..start }, encoder, c, progress, tell)?
+    let (gpu, both) = search(alone.all, start.layers, most, |layers| {
+        e.turn(schedule.Settings { layers, ..start }, encoder, c, progress, tell)?
     })?
     Tuning {
         gpu: if std.num.max(first.seconds, gpu.seconds) < f64.INFINITY { .Some(c.seconds() / gpu.seconds) } else { .None }
@@ -184,12 +196,13 @@ priv fn Turn.least(a: Turn, b: Turn) -> Turn {
         neural: std.num.min(a.neural, b.neural), ..a }
 }
 
-/// Transcribes the whole clip, and tells of it.
+/// Transcribes all parts, and tells of it. The last one is a whole part too, so the Neural Engine takes it however many seconds it asks for.
 priv fn Engine.turn(mut e: Engine, settings: schedule.Settings, encoder: Option<neural.Encoder>, c: Clip, progress: schedule.Progress, tell: |News|) -> Turn
     needs { neural.Sys, metal.Sys, audio.Sys, std.Unsafe, std.tasks.Tasks } fails { Stopped, metal.Error, neural.Error }
 {
+    progress.parts.store(c.parts.len(), .Relaxed)
     tell(.Begins)
-    let turn = e.recite(settings, encoder, c, c.parts.len(), progress)?
+    let turn = e.recite(schedule.Settings { neural_seconds: 0, ..settings }, encoder, c, c.parts.len(), progress)?
     tell(.Ended { settings, speed: if turn.seconds < f64.INFINITY { .Some(c.seconds() / turn.seconds) } else { .None } })
     turn
 }

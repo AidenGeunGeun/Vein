@@ -216,8 +216,8 @@ priv fn encode(job: Job, gain: std.sync.Channel<f32>) needs { Readiness, record.
     record.Recorder.encode(job.source, { g => let _ = gain.send(g) }) catch { why => fail Problem.recorder(why, "vein transcribe ${job.id}") }
 }
 
-/// What a transcript is made of.
-struct Text { take: Take, length: Time, said: Vec<Paragraph> = [], heard: Heard, sides: Sides = .One }
+/// What a transcript is made of. The recording has so many `samples`.
+struct Text { take: Take, samples: u64, said: Vec<Sentence> = [], heard: Heard, sides: Sides = .One }
 
 /// Writes down what is said in a recording.
 priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model.Model, settings: schedule.Settings, job: Job, gain: std.sync.Channel<f32>) -> Text
@@ -247,8 +247,7 @@ priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model
             .Whole { said } => whole = .Some(said)
         }
     }
-    let length = Time.of(audible.end)
-    if audible.silent { return Text { said: paragraphs([], take.gaps), take, length, heard: .NoSound, sides } }
+    if audible.silent { return Text { take, samples: audible.end, heard: .NoSound, sides } }
     // What is heard again below is not counted.
     progress.parts.store(audible.parts.len(), .Relaxed)
     let said = whole ?? engine.hear(settings, encoder, audible.samples, audible.parts, prompt, progress)?.said
@@ -267,12 +266,12 @@ priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model
     let sentences: Vec<Sentence> = [own for s in all if s.own(all) is .Some(own)]
     // One line over such a text says it, instead of a mark at every other part. Gaps, which have no text, keep theirs.
     if heard is .Unknown { for s in mut sentences { s.lost = .None } }
-    Text { said: paragraphs(move sentences, take.gaps), take, length, heard, sides }
+    Text { take, samples: audible.end, said: sentences, heard, sides }
 }
 
-/// Puts the transcript into the library, and the sound too where the recording is our own. Only then the folder goes.
+/// Puts the transcript into the library with its original, and the sound too where the recording is our own. Only then the folder goes.
 fn store(job: Job, move text: Text) needs { window.Sys, Machine } fails { std.sys.IoError, Problem } {
-    let Text { take, length, said, heard, sides } = text
+    let Text { take, samples, said, heard, sides } = text
     // Without a transcript nobody would find the copy, and the sound stays in the job's folder.
     let copied = false
     errdefer if copied { std.sys.Fs.remove(take.sound) ?? () }
@@ -281,7 +280,13 @@ fn store(job: Job, move text: Text) needs { window.Sys, Machine } fails { std.sy
         take.sound = put_sound(take.sound, job.id, job.date)?
         copied = is_first
     }
-    let about = About.of(job, take, length, said, heard, sides)
-    put(about, job.title, about.markdown(said))?
+    let written = paragraphs(mut said, mut take.gaps)
+    let about = About.of(job, take, Time.of(samples), written, heard, sides)
+    prepare_original(about, samples, said)?
+    errdefer std.sys.Fs.remove(unfinished_original()) ?? ()
+    put(about, job.title, about.markdown(written))?
+    // The transcript that is there now has this sound, whatever fails after it.
+    copied = false
+    put_original(job.id)?
     std.sys.Fs.remove_tree(folder(job.id)) ?? ()
 }

@@ -11,8 +11,11 @@ fn watch(mut w: window.Window, visible: bool, progress: schedule.Progress, reque
     let microphone = window.microphone()
     record.Recorder.choose(microphone)
     let scene = Scene.No
+    let reading: Option<Reading> = .None
+    // What the person has deleted here does not wait to come back.
+    let deleting = ""
     window.Window.list(mut w, [])
-    show(mut w, progress, mut opened) ?? ()
+    show(mut w, progress, mut opened, mut reading, deleting) ?? ()
     note_need()
     let event: window.Event = if visible { .Reopened } else { .Changed }
     while true {
@@ -41,9 +44,9 @@ fn watch(mut w: window.Window, visible: bool, progress: schedule.Progress, reque
                     let _ = requests.send(.Request { request: .Transcribe { what: saved, title: .None, language: .None, keep: false, force: true, wait: 0 } })
                 }
                 .StopTranscribing => { let _ = requests.send(.Request { request: .Cancel { id: .Some(id) } }) }
-                .Delete => { let _ = requests.send(.Delete { id, again: false }) }
-                .DeleteAgain => { let _ = requests.send(.Delete { id, again: true }) }
-                .PutBack => { let _ = requests.send(.PutBack { id }) }
+                .Delete => { deleting = id.clone(); let _ = requests.send(.Delete { id, again: false }) }
+                .DeleteAgain => { deleting = id.clone(); let _ = requests.send(.Delete { id, again: true }) }
+                .PutBack => { deleting = ""; let _ = requests.send(.PutBack { id }) }
                 .Record => if !w.asks() { record(w, mut desired, wanted) }
                 .Stop => if running() is .Some(r) && record.Recorder.stop(folder(r.id)) { opened = r.id.clone() }
                 .Turn { device, on } => turn(w, mut desired, device, on, wanted)
@@ -66,21 +69,27 @@ fn watch(mut w: window.Window, visible: bool, progress: schedule.Progress, reque
                 .Update => if window.newer() is .Ready { .. } { let _ = requests.send(.Update) } else { w.show_sparkle() }
                 .Speak { language } => { let (code, _) = LANGUAGES[language]; window.set_language(code) }
             }
+            .CopySelected { times } => {
+                // What somebody has just taken out of the file must not be copied.
+                if reading is .Some(r) && r.is_stale() { show(mut w, progress, mut opened, mut reading, deleting) ?? () }
+                // Of a file that is away nobody knows what it will say.
+                if !(reading is .Some(r) && r.gone is .Some(_)) { w.copy_selected(times) }
+            }
             .Changes { by_person } => give_way(mut w, progress, by_person)
             // At once, so that the old title does not come back for a moment.
             .Renamed { id, title } => { let _ = carry_out(progress, .Rename { id, title }) }
-            .Sought { phrase } => { let _ = phrases.send(phrase); event = next(mut w, progress, mut desired, mut scene); continue }
+            .Sought { phrase } => { let _ = phrases.send(phrase); event = next(mut w, progress, mut desired, mut scene, reading); continue }
         }
         if !files.is_empty() {
             let _ = requests.send(.Request { request: .Transcribe { what: files, title: .None, language: .None, keep, force: false, wait: 0 } })
         }
         if w.sets() { w.set(set_up()) }
-        show(mut w, progress, mut opened) ?? ()
+        show(mut w, progress, mut opened, mut reading, deleting) ?? ()
         // There may be another recording that has it.
         if w.sought() is .Some(phrase) { let _ = phrases.send(phrase) }
         event = if w.visible() && must_ask() { ask_person(mut w, wanted, levels) } else {
             if w.asks() && !must_ask() { desired = Desired { source: source(w) }; w.part() }
-            next(mut w, progress, mut desired, mut scene)
+            next(mut w, progress, mut desired, mut scene, reading)
         }
     }
 }
@@ -100,7 +109,7 @@ priv fn set_up() -> window.Settings needs { Readiness, window.Sys, std.sys.Proce
 
 /// Waits for the next event. Meanwhile the line under a recording that is transcribed fills, the one above the foot moves with the sound that
 /// Vein records, and an empty window shows what Vein is getting ready.
-priv fn next(mut w: window.Window, progress: schedule.Progress, mut desired: Desired, mut scene: Scene) -> window.Event
+priv fn next(mut w: window.Window, progress: schedule.Progress, mut desired: Desired, mut scene: Scene, reading: Option<Reading>) -> window.Event
     needs { Desk, Readiness, record.Recorder, record.Devices, window.Sys, Machine }
 {
     loop {
@@ -135,9 +144,23 @@ priv fn next(mut w: window.Window, progress: schedule.Progress, mut desired: Des
             }
         }
         wait = std.num.min(wait, change_unseen(mut w, progress))
+        if reading is .Some(_) && w.visible() { wait = std.num.min(wait, BETWEEN_LOOKS) }
         if window.Window.next(mut w, wait) is .Some(event) { return event }
+        if reading is .Some(r) && w.visible() && r.is_stale() { return .Changed }
     }
 }
+
+/// The transcript on the page: its recording as the list has it, its file as it was right before it was read, and since when Vein does not find
+/// it any more.
+priv struct Reading { priv recording: Recording, priv file: Option<std.sys.Stat>, priv page: window.Page, priv gone: Option<u64> = .None }
+
+priv fn file_at(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } { try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) }
+
+/// Whether the page has to be read again. People and other programs write in the file, and macOS says nothing of that.
+priv fn Reading.is_stale(r: Reading) -> bool needs { std.sys.Fs, std.sys.Clock } { file_at(r.recording.path) != r.file || r.gone is .Some(_) && !r.may_return() }
+
+/// Some programs take a file away, or empty it, before they write it anew. For so long the page and its row stay.
+priv fn Reading.may_return(r: Reading) -> bool needs { std.sys.Clock } { std.sys.Clock.now() - (r.gone ?? std.sys.Clock.now()) < 2_000_000_000 }
 
 /// What the foot of the list shows.
 fn foot(desired: Desired, state: record.State, microphones: record.Microphones) -> window.Foot needs { Desk, Readiness, window.Sys } {
@@ -155,6 +178,8 @@ fn foot(desired: Desired, state: record.State, microphones: record.Microphones) 
 
 /// In seconds.
 priv const AN_HOUR: f64 = 3600.0
+/// At the file of the page.
+priv const BETWEEN_LOOKS: f64 = 0.5
 const A_MOMENT: f64 = 0.25
 const A_FRAME: f64 = 0.03
 
@@ -187,22 +212,37 @@ fn handle_requests(progress: schedule.Progress, requests: std.sync.Channel<Erran
                 let gone = delete(id) catch { std.sys.IoError { .. } | Problem { .. } => { window.refuse(); continue } }
                 // Whoever has it back has it as it was, also with the transcript that it was waiting for.
                 if was is .Some(j) { gone.job = .Some(Job { stage: if j.unfinished() { .Waiting } else { j.stage.clone() }, ..j.clone() }) }
+                // What could not be put back the last time comes back with the rest.
+                if deleted.find_index({ d => d.id == id }) is .Some(i) && deleted.try_remove(i) is .Some(last) {
+                    let left = [f.clone() for f in last.files if std.sys.Fs.exists(f.there) ?? false]
+                    left.append_move(gone.files.clone())
+                    gone.files = left
+                }
                 deleted.push(gone)
                 if !again { window.deleted(id) }
             }
             .PutBack { id } => if deleted.find_index({ d => d.id == id }) is .Some(i) {
-                if deleted[i].put_back(progress) ?? false { window.opened(id) } else { window.refuse() }
-                let _ = deleted.try_remove(i)
+                if deleted[i].put_back(progress) ?? false { window.opened(id); let _ = deleted.try_remove(i) } else { window.refuse() }
             }
         }
     }
 }
 
 /// Brings the window up to date. What is on its way into the library stands on top.
-priv fn show(mut w: window.Window, progress: schedule.Progress, mut opened: str)
+priv fn show(mut w: window.Window, progress: schedule.Progress, mut opened: str, mut reading: Option<Reading>, deleting: str)
     needs { Desk, Readiness, record.Recorder, window.Sys, Machine } fails { std.sys.IoError }
 {
     let all = recordings(progress)?
+    let held: Option<Reading> = .None
+    if reading is .Some(r) && r.recording.id != deleting && !all.any({ a => a.id == r.recording.id && !a.path.is_empty() }) {
+        let away = Reading { file: file_at(r.recording.path), gone: .Some(r.gone ?? std.sys.Clock.now()), ..r.clone() }
+        if away.may_return() {
+            // One that is transcribed again is there without its file too.
+            all.retain { a => a.id != r.recording.id }
+            let _ = all.insert(all.find_index({ a => a.date <= r.recording.date }) ?? all.len(), r.recording.clone()) ?? ()
+            held = .Some(away)
+        }
+    }
     let date = std.time.local(std.sys.Clock.wall())?.date
     let (today, yesterday) = (std.time.format_date(date), std.time.format_date(std.time.add_days(date, -1)))
     let rows: Vec<window.Row> = []
@@ -213,7 +253,13 @@ priv fn show(mut w: window.Window, progress: schedule.Progress, mut opened: str)
     let selected = w.selected() ?? ""
     let page = window.Page {}
     let saved = all.filter({ r => r.state is .Saved }).len()
-    for r in all { if r.id == selected { page = page_of(r, saved - std.num.min(saved, 1)) } }
+    reading = .None
+    for r in all { if r.id == selected {
+        if held is .Some(h) && h.recording.id == r.id { page = h.page.clone(); reading = held.clone(); break }
+        let file = file_at(r.path)
+        page = page_of(r, saved - std.num.min(saved, 1))
+        if !r.path.is_empty() { reading = .Some(Reading { recording: r.clone(), file, page: page.clone() }) }
+    } }
     // Whoever records sees that there, as long as they look at nothing else.
     if page.id.is_empty() {
         for r in all { if r.state is .Recording { page = window.Page { id: r.id.clone(), pending: .Some(window.Pending { title: window.WORDS.now_recording, quiet: window.WORDS.text_later }) } } }
@@ -237,7 +283,7 @@ priv fn row_of(r: Recording, today: str, yesterday: str) -> window.Row {
     window.Row { id: r.id.clone(), title: r.title.clone(), mark, can }
 }
 
-priv fn page_of(r: Recording, others: u64) -> window.Page needs { Desk, Readiness, record.Recorder, window.Sys, Machine } {
+fn page_of(r: Recording, others: u64) -> window.Page needs { Desk, Readiness, record.Recorder, window.Sys, Machine } {
     let words = window.WORDS
     if r.path.is_empty() { return window.Page { id: r.id.clone(), pending: .Some(pending(r, others)) } }
     let paragraphs: Vec<window.Paragraph> = []

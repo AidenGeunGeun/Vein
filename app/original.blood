@@ -1,0 +1,141 @@
+/// The original of a transcript: every word that went into it and when it was said, as JSON in a file of its own. What somebody changes in the
+/// transcript never comes here, so this file also has the words that they removed. docs/agent-interface.md describes it for its readers.
+namespace app
+
+/// All times are seconds from the beginning of the recording. In `gaps` it has no sound itself.
+@derive(std.Json) priv struct Original {
+    priv version: u64, priv id: str, priv language: str, priv duration: f64
+    priv heard: Heard, priv sides: Sides, priv ended: Ending, priv gaps: Vec<Gap>, priv sentences: Vec<Spoken>
+}
+priv const VERSION: u64 = 1
+
+@derive(Copy, std.Json) priv struct Gap { priv start: f64, priv end: f64, @std.Json(omit_empty) priv side: Option<Voice> = .None }
+
+/// Words are missing from its end up to `missing_until`.
+@derive(std.Json) priv struct Spoken {
+    @std.Json(omit_empty) priv side: Option<Voice> = .None
+    priv start: f64, priv end: f64, @std.Json(omit_empty) priv missing_until: Option<f64> = .None, priv words: Vec<Word>
+}
+@derive(std.Json) priv struct Word { priv text: str, priv start: f64, priv end: f64 }
+
+/// [[record.Device]] and [[record.End]] as this file names them. Recordings are noted with their own names.
+@derive(Copy, std.Json) @std.Json(rename_all: "snake_case") priv enum Voice { Mac, Microphone }
+@derive(Copy, std.Json) @std.Json(rename_all: "snake_case") priv enum Ending { Stopped, DiskFull, Interrupted }
+
+priv fn voice(side: Option<record.Device>) -> Option<Voice> { match side { .None => .None, .Some(.Mac) => .Some(.Mac), .Some(.Microphone) => .Some(.Microphone) } }
+priv fn device(side: Option<Voice>) -> Option<record.Device> { match side { .None => .None, .Some(.Mac) => .Some(.Mac), .Some(.Microphone) => .Some(.Microphone) } }
+
+priv fn seconds(samples: u64) -> f64 { samples.to_f64() / audio.RATE.to_f64() }
+priv fn samples(seconds: f64) -> u64 { (seconds * audio.RATE.to_f64()).round().to_u64() }
+
+fn original_at(id: str) -> str needs { std.sys.Env } { std.path.join(library(), "Originals/$id.json") }
+fn unfinished_original() -> str needs { std.sys.Env } { std.path.join(library(), "Originals/.unfinished") }
+
+@derive(std.Json) priv struct Named { priv id: str }
+
+/// Where the original of a recording lies, if there is one that Vein may move. A person may have edited the ID in a header, so it can be
+/// anything, and neither a folder nor a file that names another recording is ours. A damaged file still has the words of this one.
+fn original_of(id: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let path = original_at(id)
+    if !is_id(id) || !std.sys.Fs.exists(path)? { return .None }
+    let named = try { std.json.decode<Named>(std.sys.Fs.read_text(path)?)?.id } catch { std.Malformed { .. } | std.json.Bad { .. } => id.clone(), std.sys.IoError { .. } => return .None }
+    if named == id { .Some(path) } else { .None }
+}
+
+/// Writes the original of a transcript beside its place. [[put_original]] moves it there once that transcript is in the library.
+fn prepare_original(about: About, length: u64, said: [Sentence]) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let path = original_at(about.id)
+    if is_id(about.id) && std.sys.Fs.exists(path)? && original_of(about.id)? is .None {
+        fail Problem { code: "in_the_way", message: "$path is not the original of ${about.id}: move it elsewhere.", next: "vein transcribe ${about.id}" }
+    }
+    let head = std.json.encode(Original {
+        version: VERSION, id: about.id.clone(), language: about.language.clone(), duration: seconds(length), heard: about.heard, sides: about.sides
+        ended: match about.ended { .Stopped => .Stopped, .DiskFull => .DiskFull, .Interrupted => .Interrupted }
+        gaps: [Gap { start: g.from.seconds.to_f64(), end: g.until.seconds.to_f64(), side: voice(g.side) } for g in about.gaps], sentences: []
+    })
+    // A line for each sentence, so that `grep` finds one with its times.
+    let rows = [std.json.encode(Spoken {
+        side: voice(s.device), start: seconds(s.start()), end: seconds(s.end()), missing_until: if s.lost is .Some(until) { .Some(seconds(until)) } else { .None }
+        words: [Word { text: w.text.clone(), start: seconds(w.start), end: seconds(w.end) } for w in s.words]
+    }) for s in said]
+    std.sys.Fs.make_dir_all(std.path.join(library(), "Originals"))?
+    std.sys.write_text(unfinished_original(), "${head[0..head.len() - "]}".len()]}\n${std.text.join(rows, ",\n")}\n]}\n")?
+}
+
+fn put_original(id: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.rename(unfinished_original(), original_at(id))? }
+
+/// What an export is made of: the file as it is, and what it says. `edited`: the transcript says something else by now. `note` is what a reader must
+/// know before taking this for all that was said.
+struct ExportSource { json: str, said: Vec<Sentence>, samples: u64, edited: bool, note: str }
+
+/// Reads the original of a transcript, and the transcript as it is at this moment.
+fn Entry.for_export(e: Entry) -> ExportSource needs { window.Sys, Machine } fails { std.sys.IoError, Problem } {
+    let id = e.about.id
+    if !is_id(id) { fail e.no_original() }
+    let json = try { std.sys.Fs.read_text(original_at(id))? } catch {
+        std.Malformed { .. } => fail e.invalid_original()
+        std.sys.IoError { kind, .. } => fail if kind is .NotFound { e.no_original() } else { e.invalid_original() }
+    }
+    let o = std.json.decode<Original>(json) catch { std.json.Bad { .. } => fail e.invalid_original() }
+    if !o.is_valid(id) { fail e.invalid_original() }
+    let said = [Sentence {
+        device: device(s.side), lost: if s.missing_until is .Some(until) { .Some(samples(until)) } else { .None }
+        words: [vein.Word { text: w.text.clone(), start: samples(w.start), end: samples(w.end) } for w in s.words]
+    } for s in o.sentences]
+    let gaps = [Span { from: Time { seconds: g.start.to_u64() }, until: Time { seconds: g.end.to_u64() }, side: device(g.side) } for g in o.gaps]
+    let missing = gaps.clone()
+    for s in said { if s.lost is .Some(until) { missing.push(Span { from: Time.of(s.end()), until: s.lost_at(until).until, side: s.device }) } }
+    missing.sort_by({ (a: Span, b: Span) -> Ordering => a.from.cmp(b.from) })
+    let first = About {
+        missing, gaps: gaps.clone(), heard: o.heard, sides: o.sides
+        ended: match o.ended { .Stopped => .Stopped, .DiskFull => .DiskFull, .Interrupted => .Interrupted }, ..e.about.clone()
+    }
+    let text = written(e.path)?
+    let same = About.read(text) is .Some(now) && now.id == id && now.sides == o.sides && still_says(spoken(text), said, gaps)
+    ExportSource { json, said, samples: samples(o.duration), edited: !same, note: first.warning() }
+}
+
+/// Whether it is a file as Vein writes it, on which everything relies that reads it.
+priv fn Original.is_valid(o: Original, id: str) -> bool {
+    let has_words = o.heard is .Speech | .Unknown
+    // No recording lasts for 30 years. A gap can go on after the last sound.
+    o.version == VERSION && o.id == id && 0.0 <= o.duration && o.duration < 1e9 && o.gaps.all({ g => 0.0 <= g.start && g.start <= g.end && g.end < 1e9 }) && (has_words || o.sentences.is_empty())
+        && o.sentences.all({ s => !s.words.is_empty() && s.side is .Some(_) == (o.sides is .Apart) && s.start == s.words[0].start && s.end == s.words[s.words.len() - 1].end
+            && s.words.all({ w => 0.0 <= w.start && w.start <= w.end && w.end <= o.duration }) && s.start <= s.end && s.end <= (s.missing_until ?? s.end) && (s.missing_until ?? s.end) <= o.duration })
+}
+
+/// Whether the paragraphs of a transcript are these sentences and gaps, in this order and with nothing else. Each paragraph takes the next whole
+/// sentences, so it does not matter by which rule they were put together.
+priv fn still_says(now: [Paragraph], said: [Sentence], gaps: [Span]) -> bool needs { window.Sys } {
+    let (next, gap): (u64, u64) = (0, 0)
+    for p in now {
+        if p.text.is_empty() {
+            if gap == gaps.len() || p.at != gaps[gap].from || p.lost != .Some(Lost { until: gaps[gap].until, side: gaps[gap].side }) { return false }
+            gap += 1
+            continue
+        }
+        if next == said.len() || p.at != Time.of(said[next].start()) || p.from_microphone != (said[next].device == .Some(.Microphone)) { return false }
+        let (text, side, lost) = ("", said[next].device, Option<Lost>.None)
+        while window.composed(text).trim() != p.text {
+            if text.len() > 4 * p.text.len() || lost is .Some(_) || next == said.len() || said[next].device != side { return false }
+            for w in said[next].words { text.push(w.text) }
+            if said[next].lost is .Some(until) { lost = .Some(said[next].lost_at(until)) }
+            next += 1
+        }
+        if p.lost != lost { return false }
+    }
+    next == said.len() && gap == gaps.len()
+}
+
+priv fn Entry.no_original(e: Entry) -> Problem {
+    Problem { code: "no_original", message: "There is no file with the words of ${e.about.id} and their times: Vein keeps one since 0.2.0, and somebody may have removed it.", next: "vein transcript ${e.about.id}", tell_person: e.can_be_made() }
+}
+
+priv fn Entry.invalid_original(e: Entry) -> Problem needs { std.sys.Env } {
+    Problem { code: "invalid_original", message: "${original_at(e.about.id)} is damaged, belongs to another recording, or a newer Vein wrote it.", next: "vein transcript ${e.about.id}", tell_person: e.can_be_made() }
+}
+
+/// Only the person knows whether their changes are worth more than the times.
+priv fn Entry.can_be_made(e: Entry) -> str {
+    "Vein has no usable word times of “${e.title()}”. Transcribing it again makes them, if its sound is still there. That replaces the text, also what was changed in it. The text from now goes to the Trash."
+}

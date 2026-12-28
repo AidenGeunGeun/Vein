@@ -46,6 +46,41 @@ may upload to iCloud and does not open without asking.
   support the language ([measured](evidence.md#languages-that-the-model-does-not-know-2026-12-24)). Don't trust the text. Those places
   are not listed as missing.
 - Files without this header are left alone and not listed.
+- This file alone is what the window shows, copies and searches, and what `vein transcript` prints. Any program may correct it, and keeps the
+  header, the times and `Mic:`. While the window is open, Vein looks at the file on its page twice a second, and shows a change where one was
+  reading. A file that is gone or empty stays on the page for 2 s, because some programs save like that.
+
+## The original
+
+`Originals/ID.json` in the library has every word that went into the transcript, and when it was said. Vein writes it with each transcription
+since 0.2.0 and never changes it. **It still has the words that somebody later removed from the transcript**, so it is not the text to read,
+quote or share.
+
+```json
+{"version":1,"id":"7k2m9xqa","language":"auto","duration":50.25,"heard":"speech","sides":"apart","ended":"stopped","gaps":[{"start":12.0,"end":20.0,"side":"microphone"}],"sentences":[
+{"side":"microphone","start":1.9,"end":2.4,"words":[{"text":"네,","start":1.9,"end":2.1},{"text":" 들립니다.","start":2.1,"end":2.4}]},
+{"side":"mac","start":40.0,"end":40.7,"missing_until":47.5,"words":[{"text":"Then","start":40.0,"end":40.3},{"text":" stop.","start":40.3,"end":40.7}]}
+]}
+```
+
+- Times are seconds from the beginning, as in a player. Those of words are the model's estimate and can be off; one may even take no time.
+- `sentences` stand in the order of the transcript, one on each line. The `text` of their words, put together, is what it says, with spaces
+  and punctuation. Two sides can overlap.
+- `side` is `mac` or `microphone`, only where `sides` is `apart`. `one` and `together` mean the same as in the header above.
+- `gaps` lists where the recording itself has no sound, in whole seconds. `missing_until`: the model lost the words from the end of this
+  sentence to there. `ended` is `stopped`, `disk_full` or `interrupted`.
+- `heard` is `speech`, `unknown` (a language that Vein possibly does not support), `no_speech` or `no_sound`. The last two have no sentences.
+- `language` is the setting, not what was spoken. A reader has to refuse a `version` that it does not know.
+
+What happens to it:
+
+- `transcribe` and `wait` name it as `original` only while the transcript still says exactly the same, with the same times and sides. After an
+  edit they leave it out and `note` says why. A new title is no edit. A transcript from an older Vein has none, and nothing makes one afterwards.
+- Vein's own delete moves it to the Trash with the transcript, and undoing brings both back. Whoever deletes or moves a transcript in the
+  Finder leaves the original where it is, and has to delete `Originals/ID.json` too if nobody should read it. Vein never makes a transcript
+  out of an original.
+- Transcribing again moves both to the Trash, with all corrections, and writes new ones. Never do this only to get word times:
+  that is the person's choice. If the new ones cannot be written, those from before come back or are in the Trash, and the recording is still there.
 
 ## Files from other programs
 

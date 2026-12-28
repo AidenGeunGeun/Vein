@@ -56,8 +56,9 @@ fn hold(race: Race, progress: schedule.Progress, device: metal.Gpu, m: model.Mod
         faster: tried.is_faster(now), text_right: tried.as_right(now), kept: false, now, tried, next: "vein tune --help"
         note: if window.low_power() { "This Mac is in Low Power Mode. Without it other settings may win." } else { "" }
     }
-    if out.faster is .None && out.text_right {
-        out.note = "This Mac was hot or busy: turns of the same settings differ by more than a tenth. That does not show which settings are faster. Race them once more later. ${out.note}".trim().clone()
+    if out.faster is .None {
+        let next = if out.text_right { "Race them once more later." } else { "" }
+        out.note = "This Mac was hot or busy: turns of the same settings differ by more than a tenth. That does not show which settings are faster. $next ${out.note}".trim().clone()
     }
     if out.faster == .Some(true) && out.text_right {
         if race.keep {

@@ -51,9 +51,9 @@ Examples:
 A setting that is not named is the one in use. try and keep transcribe the same sound with both, in turns, and answer in JSON:
 "speeds" are seconds of sound that became text in a second, for each turn, "wrong_letters" the share of letters that were wrong,
 "gpu_busy" and "neural_busy" the shares of the time in which each unit worked, and "faster" whether every turn beat every turn of
-the settings in use. Don't wait for a quiet Mac: the turns alternate, so other work slows both. "faster": null means that nobody
-can tell, because this Mac was hot or busy. Do something else, then race them once more. If it is null again, keep nothing and
-tell the person.
+the settings in use. Settings with "text_right": false are out. Don't wait for a quiet Mac: the turns alternate, so other work
+slows both. "faster": null means that nobody can tell, because this Mac was hot or busy. Do something else, then race them once
+more. If it is null again, keep nothing and tell the person.
 
 The sound is five minutes long, in nine parts of about 31 seconds. Where --neural-seconds differs, or --slots does and one is
 above 9, it is 9 minutes for try and 18 for keep, and ends in a short part. No race times a short recording by itself, so none

@@ -182,9 +182,8 @@ some parts go further than others.
 
 **`engine/tuning.blood` finds the cut on every Mac.** It begins with the settings that `engine/chips.blood` has for the chip
 ([how they came about](macs.md#what-vein-begins-with)) and works out the next cut from what a layer takes on each unit, until that is one it
-has tried. Each cut that comes near the best takes three turns, and the time from start to end decides. A turn is nine parts of 31 s, as many as a section
-has layers, because only over so many does every cut have exactly the layers that it says. How well that works is in
-[evidence.md](evidence.md#the-search-for-the-fastest-settings-2026-12-25).
+has tried. Each cut that comes near the best takes three turns, and the time from start to end decides. A turn is nine parts, as many as a section has
+layers, so that every cut has exactly the layers it says. How well it works: [evidence.md](evidence.md#the-search-for-the-fastest-settings-2026-12-25).
 
 - **A GPU that waits looks busy.** When the Neural Engine is the slower one, the decoder writes in 270 small rounds instead of 30. So the busy time
   of the GPU counts only where it is the longer one; a first version that always believed it chose 33 layers where 27 were best.

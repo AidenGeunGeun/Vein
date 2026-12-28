@@ -21,7 +21,7 @@ brew install --cask aidengeungeun/tap/vein
 
 On first launch it downloads the model, 3.8 to 4.2 GB. Then it measures how fast your Mac can be. You can record and add files all that time.
 
-Requires Apple Silicon, macOS 26 or newer and 7 GB of free disk. 8 GB Macs have not been tested yet.
+Requires Apple Silicon, macOS 26 or newer and 7 GB of free disk. On 8 GB it works, but other apps can get slow meanwhile.
 
 ## What it does
 

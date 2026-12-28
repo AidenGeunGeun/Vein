@@ -1,6 +1,6 @@
 # Helping Vein
 
-Vein was built and measured on one Mac, an M4 Pro. We do not know how fast it runs on others yet.
+Vein was built on one Mac, an M4 Pro. How fast it is on others we know only from [people who measured it](docs/macs.md).
 
 ## Everybody: how fast is your Mac?
 

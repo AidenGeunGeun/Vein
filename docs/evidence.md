@@ -102,7 +102,7 @@ clip, and `keep` its parts twice.
 
 - 29 layers cost 1.8% on the whole clip against the best cut there, 23 cost 2.1% (medians of five turns).
 - In the app `vein tune` takes 12 s instead of 18 to 20, `try` 9 instead of 13, and `keep` 14 instead of 38.
-- Nine parts gave 269x where the whole clip gave 283x to 304x, so compare speeds only over the same sound.
+- With 36 layers nine parts gave 272x and the whole clip 289x (medians of five turns), so compare speeds only over the same sound.
 - `try` checks the text of nine parts instead of 18, and `keep` of nine others, so a fault that shows only in some sound is likelier to be missed.
 - Where the seconds differ, or the slots do and one side has more than nine, races still take the whole clip and twice its parts.
 - Not measured: a Mac without a fan, which gets hot in long races and where the shorter ones should help most, and the kernels for M5 and later.

@@ -31,8 +31,7 @@ Requires Apple Silicon, macOS 26 or newer and 7 GB of free disk. On an [8 GB Mac
 - **Understands** Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and
   Vietnamese, and detects the language automatically.
 - **Tells your microphone from the Mac's sound** in the transcript, if you use headphones.
-- **Exports** subtitles (`.srt` or `.vtt`) or word and sentence times (`.json`) with the button at the top
-  of a transcript.
+- **Exports** subtitles (`.srt` or `.vtt`) or word and sentence times (`.json`). Click **Export** next to Copy or choose **File › Export**.
 - **Plays** from any timestamp you click, and **searches** across all your recordings.
 
 No live transcription, no speaker labels and no summaries.

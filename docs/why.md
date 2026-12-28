@@ -76,7 +76,7 @@ These are choices. Better evidence changes them.
   it, and in one mix short remarks were lost. The two are recorded apart, so that a fault of one never costs the other. The transcript says
   what came from the microphone, not who spoke: several people can sit before it.
 - **A transcript marks only what the microphone heard,** by a small sign beside its time, and by "Mic:" where text is copied or a file is read.
-  A subtitle is seen without the ones before it, so each says "Mac:" or "Mic:".
+  When the sides are separate, subtitles label both `Mac:` and `Mic:` so you can tell them apart even if you start watching halfway through.
 - **One of the two switches is always on, and the window never turns on a microphone that the person did not click.** So the only one that is
   on cannot be pressed. A side that is off is not missing, so nothing is said of it.
 - **Vein looks like the Mac until somebody clicks the button for light and dark,** and again once a click makes it look like the Mac. So there

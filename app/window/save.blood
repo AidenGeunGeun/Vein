@@ -35,11 +35,11 @@ pub fn tell(what: str, why: str) needs { Sys } {
 }
 
 /// Whether the person wants to go on. Return does nothing here, so nobody does by accident.
-pub fn agrees(what: str, why: str, yes: str) -> bool needs { Sys } {
+pub fn wants_original() -> bool needs { Sys } {
     let pool = Sys.pool_push()
     defer Pool.close(move pool)
-    let a = alert(what, why)
-    Sys.set_key(Sys.add_button(a, string(yes)), string(""))
+    let a = alert(WORDS.export_original, WORDS.was_changed)
+    Sys.set_key(Sys.add_button(a, string(WORDS.yes_export)), string(""))
     let _ = Sys.add_button(a, string(WORDS.cancel))
     Sys.run(a) == FIRST
 }

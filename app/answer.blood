@@ -144,12 +144,18 @@ fn Recording.unfinished(r: Recording) -> bool { r.state is .Recording | .Waiting
 /// until the new one is done, and has the state of its job.
 fn recordings(progress: schedule.Progress) -> Vec<Recording>
     needs { Desk, Readiness, record.Recorder, std.sys.Env, std.sys.Fs } fails { std.sys.IoError }
+{ recordings_with_files(progress)?.0 }
+
+/// Keep the same snapshot of the library when matching finished recordings to their originals.
+priv fn recordings_with_files(progress: schedule.Progress) -> (Vec<Recording>, Vec<Entry>)
+    needs { Desk, Readiness, record.Recorder, std.sys.Env, std.sys.Fs } fails { std.sys.IoError }
 {
     let desk = Desk.jobs()
     let jobs = [of_job(progress, j) for j in desk]
     estimate(mut jobs, desk)
     let all: Vec<Recording> = []
-    for e in entries()? {
+    let files = entries()?
+    for e in files {
         let r = of_entry(e)
         for j in jobs {
             if j.id != r.id { continue }
@@ -165,7 +171,7 @@ fn recordings(progress: schedule.Progress) -> Vec<Recording>
     // A recording that ended a moment ago is not on the desk yet, but its folder is there.
     for j in left_over() { if !all.any({ r => r.id == j.id }) { all.push(of_job(progress, j)) } }
     all.sort_by({ (a: Recording, b: Recording) -> Ordering => b.date.cmp(a.date) })
-    all
+    (all, files)
 }
 
 fn of_job(progress: schedule.Progress, job: Job) -> Recording needs { Readiness, record.Recorder } {
@@ -492,8 +498,7 @@ fn Recording.short(r: Recording) -> Recording { Recording { language: "", path: 
 fn named(progress: schedule.Progress, ids: [str]) -> Vec<Recording> needs { Desk, Readiness, record.Recorder, window.Sys, Machine } {
     let still = if Readiness.model() is .Missing { missing } { missing.text() } else { "" }
     try {
-        let all = recordings(progress)?
-        let library = entries()?
+        let (all, library) = recordings_with_files(progress)?
         [if all.find_index({ r => r.id == id }) is .Some(i) {
             let r = all[i].clone()
             if in_folder(r.source, id) { r.source = "" }
@@ -508,7 +513,7 @@ fn named(progress: schedule.Progress, ids: [str]) -> Vec<Recording> needs { Desk
 /// Names the original of a transcript, or says why not. Most from before Vein 0.2.0 have none, which is no news.
 priv fn Recording.tell_original(mut r: Recording, library: [Entry]) needs { window.Sys, Machine } {
     let why = try {
-        if (the_one(library, r.id)? ?? fail unknown(r.id)).for_export()?.edited { "The text was changed after the transcription. \"original\" is left out, because it still has the words from before, also those that somebody removed." }
+        if (the_one(library, r.id)? ?? fail unknown(r.id)).for_export()?.edited { "This transcript was edited. The original still contains removed words. Use the current Markdown." }
         else { r.original = original_at(r.id); "" }
     } catch {
         std.sys.IoError { kind, path } => Problem.io(kind, path, "").message
@@ -609,7 +614,7 @@ priv fn ask_for(progress: schedule.Progress, id: str, language: Option<Language>
     let job = if job_of_id(id) is .Some(j) && !(running() is .Some(r) && r.id == id) { ended(j) } else {
         let e = transcript(id)?
         // Folders and files get this name.
-        if !is_id(id) { fail Problem { code: "bad_id", message: "Somebody changed the ID in the header of ${e.path}. One of Vein has eight digits and small letters: put that back.", next: "vein list" } }
+        if !is_id(id) { fail Problem { code: "bad_id", message: "Restore the original eight-character ID in the header of ${e.path}.", next: "vein list" } }
         let before = Language { code: e.about.language.clone() }
         let does = language is .None || language == .Some(before.clone())
         if !force && does && (!keep || in_library(e.about.source, id, e.about.date)) { return }

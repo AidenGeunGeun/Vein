@@ -97,36 +97,22 @@ fn watch(mut w: window.Window, visible: bool, progress: schedule.Progress, reque
 
 /// Lets the person say where an export goes, and writes it there.
 priv fn export(id: str, format: window.Format) needs { Desk, Readiness, record.Recorder, window.Sys, Machine } {
-    let agreed = false
-    // Whether there is one shows before they choose a place, and it is read again after, because a text can change meanwhile.
-    let (title, _) = to_export(id, format, mut agreed) ?? return
-    let path = window.choose_place(title, format) ?? return
-    let (_, text) = to_export(id, format, mut agreed) ?? return
-    let failure: Option<str> = if is_among_originals(path) { .Some(window.WORDS.among_originals) } else { window.write_file(path, text) }
-    if failure is .Some(why) { window.tell(window.WORDS.not_exported, why) }
-}
-
-/// The title and what goes into the file. None where there is nothing to export, which they are told, or where they don't want the words from
-/// before a change.
-priv fn to_export(id: str, format: window.Format, mut agreed: bool) -> Option<(str, str)> needs { Desk, Readiness, record.Recorder, window.Sys, Machine } {
     let words = window.WORDS
-    loop {
-        let why = try {
-            let e = transcript(id)?
-            if e.exported(format, agreed)? is .File { text, .. } { return .Some((e.title(), text.clone())) }
-            ""
-        } catch {
-            Problem { code: "transcript_changed", .. } => {
-                if !window.agrees(words.export_original, words.was_changed, words.yes_export) { return .None }
-                agreed = true
-                continue
-            }
-            Problem { message, tell_person, .. } => if tell_person.is_empty() { message } else { tell_person }
-            std.sys.IoError { kind, path } => Problem.io(kind, path, "").message
-        }
-        window.tell(words.not_exported, why)
-        return .None
+    let why = try {
+        let e = transcript(id)?
+        let before = e.for_export()?
+        if before.edited && !window.wants_original() { return }
+        let path = window.choose_place(e.title(), format) ?? return
+        if is_among_originals(path) { return window.tell(words.not_exported, words.among_originals) }
+        // An editor or another transcription can change either file while the panel is open.
+        let source = transcript(id)?.for_export()?
+        if source.edited && (!before.edited || before.json != source.json) && !window.wants_original() { return }
+        window.write_file(path, source.render(format)) ?? return
+    } catch {
+        Problem { message, tell_person, .. } => if tell_person.is_empty() { message } else { tell_person }
+        std.sys.IoError { kind, path } => Problem.io(kind, path, "").message
     }
+    window.tell(words.not_exported, why)
 }
 
 /// What stands in the window with the settings.

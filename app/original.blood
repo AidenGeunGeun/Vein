@@ -128,14 +128,18 @@ priv fn still_says(now: [Paragraph], said: [Sentence], gaps: [Span]) -> bool nee
 }
 
 priv fn Entry.no_original(e: Entry) -> Problem {
-    Problem { code: "no_original", message: "There is no file with the words of ${e.about.id} and their times: Vein keeps one since 0.2.0, and somebody may have removed it.", next: "vein transcript ${e.about.id}", tell_person: e.can_be_made() }
+    Problem {
+        code: "no_original", message: "No original for ${e.about.id}. It may have been removed, or the transcript may predate Vein 0.2.0."
+        next: if is_id(e.about.id) { "vein transcript ${e.about.id}" } else { "vein list" }, tell_person: NO_TIMES
+    }
 }
 
-priv fn Entry.invalid_original(e: Entry) -> Problem needs { std.sys.Env } {
-    Problem { code: "invalid_original", message: "${original_at(e.about.id)} is damaged, belongs to another recording, or a newer Vein wrote it.", next: "vein transcript ${e.about.id}", tell_person: e.can_be_made() }
+priv fn Entry.invalid_original(e: Entry) -> Problem {
+    Problem {
+        code: "invalid_original", message: "The original for ${e.about.id} is unreadable, has an unsupported format or belongs to another recording."
+        next: "vein transcript ${e.about.id}", tell_person: NO_TIMES
+    }
 }
 
 /// Only the person knows whether their changes are worth more than the times.
-priv fn Entry.can_be_made(e: Entry) -> str {
-    "Vein has no usable word times of “${e.title()}”. Transcribing it again makes them, if its sound is still there. That replaces the text, also what was changed in it. The text from now goes to the Trash."
-}
+priv const NO_TIMES: str = "Word times are unavailable. Transcribing again requires the audio and moves the current text, including edits, to the Trash."

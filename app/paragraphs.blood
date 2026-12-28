@@ -10,6 +10,9 @@ struct Sentence { device: Option<record.Device>, words: Vec<vein.Word>, lost: Op
 fn Sentence.start(s: Sentence) -> u64 { s.words[0].start }
 fn Sentence.end(s: Sentence) -> u64 { s.words[s.words.len() - 1].end }
 
+/// The next whole second after what is missing.
+fn Sentence.lost_at(s: Sentence, until: u64) -> Lost { Lost { until: Time.of(until + audio.RATE - 1), side: s.device } }
+
 fn sentences(device: Option<record.Device>, words: [Placed]) -> Vec<Sentence> {
     let all: Vec<Sentence> = []
     let open = false
@@ -36,10 +39,9 @@ priv const PAUSE: u64 = 3 * audio.RATE
 priv const LONGEST_SENTENCE: u64 = 60 * audio.RATE
 
 /// The transcript of these sentences: a paragraph for each run of one side, that begins with its first word, and one for each gap.
-/// Where somebody speaks into a sentence, that stays whole.
-fn paragraphs(move said: Vec<Sentence>, gaps: [Span]) -> Vec<Paragraph> {
+/// Where somebody speaks into a sentence, that stays whole. Leaves both in the order in which they stand there.
+fn paragraphs(mut said: Vec<Sentence>, mut missing: Vec<Span>) -> Vec<Paragraph> {
     said.sort_by({ (a: Sentence, b: Sentence) -> Ordering => a.start().cmp(b.start()) })
-    let missing = gaps.to_vec()
     missing.sort_by({ (a: Span, b: Span) -> Ordering => a.from.cmp(b.from) })
     let all: Vec<Paragraph> = []
     let gap: u64 = 0
@@ -59,7 +61,7 @@ fn paragraphs(move said: Vec<Sentence>, gaps: [Span]) -> Vec<Paragraph> {
         let n = all.len() - 1
         for w in s.words { all[n].text.push(w.text) }
         if !goes_on { all[n].text = all[n].text.trim() }
-        if s.lost is .Some(until) { all[n].lost = .Some(Lost { until: Time.of(until + audio.RATE - 1), side: s.device }) }
+        if s.lost is .Some(until) { all[n].lost = .Some(s.lost_at(until)) }
         run = .Some((i, if goes_on && run is .Some((_, begun)) { begun } else { s.start() }))
     }
     all

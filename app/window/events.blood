@@ -21,6 +21,8 @@ pub enum Event {
     Changes { by_person: bool }
     /// The person looks for something in all recordings. Whoever has looked calls [[found]].
     Sought { phrase: Phrase }
+    /// What is selected on the page is to be copied, with the times or without.
+    CopySelected { times: bool }
 }
 
 priv const REOPENED: i16 = 1
@@ -172,8 +174,8 @@ fn Window.ours(mut w: Window, e: Obj) -> Option<Event> needs { Sys, std.sys.Fs }
             DAILY_COMMAND => { look_daily(!looks_daily()); .None }
             PROMPT_COMMAND => { w.copy_prompt(); .None }
             HERE_COMMAND => { w.come_back(); .None }
-            TIMES_COMMAND => { w.copy_selected(true); .None }
-            WORDS_COMMAND => { w.copy_selected(false); .None }
+            TIMES_COMMAND => .Some(w.copied(true))
+            WORDS_COMMAND => .Some(w.copied(false))
             WORD_COMMAND => { w.play_here(); .None }
             // A button on the page names no row. What one reads there is meant, also while a search leaves out its row.
             number => {

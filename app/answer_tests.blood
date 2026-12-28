@@ -248,7 +248,7 @@ test "what is taken back is saved, also after the next start, until somebody wan
                 // Of one that is transcribed once more, the transcript from before stays, and nothing else.
                 std.sys.write_text("${home.path()}/a.wav", WAVE)?
                 let done = Job { id: again.clone(), title: "Before", source: "${home.path()}/a.wav", ..job.clone() }
-                store(done, Text { take: Take { sound: done.source.clone() }, length: Time { seconds: 1 }, heard: .NoSpeech })?
+                store(done, Text { take: Take { sound: done.source.clone() }, samples: audio.RATE, heard: .NoSpeech })?
                 assert named(progress, [again.clone()])[0].state is .Done
                 let _ = carry_out(progress, wish(again, false))
                 assert named(progress, [again.clone()])[0].state is .Done
@@ -263,7 +263,7 @@ test "what is taken back is saved, also after the next start, until somebody wan
                 // Repeating a command changes nothing, also where the sound is in the library already.
                 let own = "dddddddd"
                 let sound = put_sound("${home.path()}/a.wav", own, job.date)?
-                store(Job { id: own.clone(), title: "Own", source: sound.clone(), ..job.clone() }, Text { take: Take { sound }, length: Time { seconds: 1 }, heard: .NoSpeech })?
+                store(Job { id: own.clone(), title: "Own", source: sound.clone(), ..job.clone() }, Text { take: Take { sound }, samples: audio.RATE, heard: .NoSpeech })?
                 assert import(progress, own, .None, .None, true, false).state is .Done
                 let _ = carry_out(progress, wish(again, true))
                 assert named(progress, [again.clone()])[0].state is .Waiting

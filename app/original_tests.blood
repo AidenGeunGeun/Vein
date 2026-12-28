@@ -1,0 +1,183 @@
+namespace app
+
+priv const ID: str = "7k2m9xqa"
+
+/// Words that follow each other from a sample on, a third of a second each.
+priv fn sentence(device: Option<record.Device>, from: u64, words: [str], lost: Option<u64> = .None) -> Sentence {
+    Sentence { device, lost, words: [vein.Word { text: words[i].clone(), start: from + i * 5333, end: from + (i + 1) * 5333 } for i in 0..words.len()] }
+}
+
+/// A call with a remark into a sentence, a gap of one side, a cut, a word that takes no time, and Korean in separate letters.
+priv fn call() -> Text {
+    let last = sentence(.Some(.Mac), 40 * audio.RATE + 7, ["Then", " \"stop.\""], .Some(47 * audio.RATE + 1))
+    last.words[0].end = last.words[0].start
+    Text {
+        take: Take { sound: "/a.m4a", gaps: [Span { from: Time { seconds: 12 }, until: Time { seconds: 20 }, side: .Some(.Microphone) }], ended: .DiskFull }
+        samples: 50 * audio.RATE + 3, heard: .Speech, sides: .Apart
+        // One side after the other, as the engine hears them.
+        said: [
+            sentence(.Some(.Mac), 1000, ["오늘은", " 3.5", " 버전입니다."]), sentence(.Some(.Mac), 40000, [" 다음", " 문장."]), last
+            sentence(.Some(.Microphone), 30401, ["\u{1112}\u{1161}\u{11ab}", " 번", " 더?"]), sentence(.Some(.Microphone), 21 * audio.RATE, ["네,", " 今日は。"])
+        ]
+    }
+}
+
+priv fn heard_job() -> Job { Job { id: ID.clone(), title: "Call", source: "/a.m4a", date: "2026-12-24 14:05:12", language: .None, stage: .Running } }
+
+priv fn found() -> Entry needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } { entries()?[0].clone() }
+
+test "the original has every word at its sample, in the order of the transcript, and what is missing" {
+    provide { std.sys.Host, window.Sys } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            store(heard_job(), call())?
+            let source = found()?.for_export()?
+            assert !source.edited && source.samples == 50 * audio.RATE + 3
+            assert source.json == std.sys.Fs.read_text(original_at(ID))?
+            assert [s.words[0].text.clone() for s in source.said] == ["오늘은", "\u{1112}\u{1161}\u{11ab}", " 다음", "네,", "Then"]
+            for s in source.said {
+                let same = call().said.filter { o => o.words[0].text == s.words[0].text }[0].clone()
+                assert s.device == same.device && s.lost == same.lost
+                for i in 0..s.words.len() { assert s.words[i].text == same.words[i].text && s.words[i].start == same.words[i].start && s.words[i].end == same.words[i].end }
+            }
+            assert source.note.contains("disk was full") && source.note.contains("microphone 0:00:12-0:00:20, mac 0:00:40-0:00:48")
+        }
+    }
+}
+
+test "any change of what a transcript says is known, and a new name is none" {
+    provide { std.sys.Host, window.Sys } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            store(heard_job(), call())?
+            rename(found()?, "Another name")?
+            let e = found()?
+            let text = std.sys.Fs.read_text(e.path)?
+            let harmless = [text.clone(), window.composed(text), "$text\n\n", text.replace("\ndate: 2026-12-24", "\ntags: work\ndate: 2026-12-23")]
+            for t in harmless { std.sys.write_text(e.path, t)?; assert !found()?.for_export()?.edited }
+            let edits: Vec<(str, str)> = [
+                ("오늘은 ", ""), ("3.5 버전", "3.5버전"), ("다음 문장.", ""), ("[0:00:21] Mic: 네, 今日は。\n", ""), ("Mic: 네", "네"), ("[0:00:21]", "[0:00:22]"), ("\n[0:00:40]", "")
+                (" [mac missing until 0:00:48]", ""), ("[0:00:12] [microphone missing until 0:00:20]\n", ""), ("until 0:00:20", "until 0:00:19"), ("sides: apart", "side: apart"), ("id: $ID", "id: 8k2m9xqa"), ("---\n\n", "---\n\nSeen by me.\n\n")
+            ]
+            for (was, is_now) in edits {
+                assert text.contains(was)
+                std.sys.write_text(e.path, text.replace(was, is_now))?
+                assert e.for_export()?.edited
+            }
+            // Also with nothing left.
+            std.sys.write_text(e.path, "${text[0..text.find(HEADER_END)? + HEADER_END.len()]}")?
+            assert e.for_export()?.edited
+        }
+    }
+}
+
+test "a recording without words has an original too, and what somebody writes there is a change" {
+    provide { std.sys.Host, window.Sys } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            store(heard_job(), Text { take: Take { sound: "/a.m4a" }, samples: 1, heard: .NoSound })?
+            let e = found()?
+            let source = e.for_export()?
+            assert !source.edited && source.said.is_empty() && source.note.contains("silent")
+            std.sys.write_text(e.path, std.sys.Fs.read_text(e.path)?.replace("(no sound)", "A name"))?
+            assert e.for_export()?.edited
+        }
+    }
+}
+
+priv fn refusal(e: Entry) -> str needs { window.Sys, Machine } { try { let _ = e.for_export()?; "" } catch { Problem { code, .. } => code, std.sys.IoError { .. } => "io" } }
+
+test "a file that is damaged, of a newer Vein or of another recording is never read as the original" {
+    provide { std.sys.Host, window.Sys } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            store(heard_job(), call())?
+            let e = found()?
+            let (path, json) = (original_at(ID), std.sys.Fs.read_text(original_at(ID))?)
+            for (was, is_now) in [("\"version\":1", "\"version\":2"), ("\n]}", ""), ("\"start\":0.0625,", "\"start\":-1.0,"), ("\"duration\":50", "\"duration\":4"), ("\"duration\":50", "\"duration\":-50"), ("\"mac\"", "\"left\""), ("\"missing_until\":47.0000625", "\"missing_until\":1e20"), ("\"heard\":\"speech\"", "\"heard\":\"no_speech\""), ("\"sides\":\"apart\"", "\"sides\":\"one\"")] {
+                assert json.contains(was)
+                std.sys.write_text(path, json.replace(was, is_now))?
+                assert refusal(e) == "invalid_original" && original_of(ID)? is .Some(_)
+            }
+            // Vein neither reads nor touches it, and does not write over it.
+            std.sys.write_text(path, json.replace(ID, "8k2m9xqa"))?
+            assert refusal(e) == "invalid_original" && original_of(ID)? is .None
+            assert (try { store(heard_job(), call())?; "" } catch { Problem { code, .. } => code, _ => ? }) == "in_the_way"
+            assert std.sys.Fs.read_text(path)?.contains("8k2m9xqa") && found()?.path == e.path
+            std.sys.Fs.remove(path)?
+            assert refusal(e) == "no_original"
+            // A folder of that name is somebody's own.
+            std.sys.Fs.make_dir_all(path)?
+            assert refusal(e) == "invalid_original" && original_of(ID)? is .None
+            // The header can name anything.
+            std.sys.write_text("${home.path()}/Vein/secret.json", "{}")?
+            for id in ["../secret", "", "/etc/hosts"] { assert original_of(id)? is .None }
+        }
+    }
+}
+
+test "a transcript goes to the Trash with its original and its sound and comes back with them, or all of it stays" {
+    provide { std.sys.Host, window.Sys } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            std.sys.write_text("${home.path()}/a.m4a", "sound")?
+            let sound = put_sound("${home.path()}/a.m4a", ID, heard_job().date)?
+            store(Job { source: sound.clone(), ..heard_job() }, Text { take: Take { sound: sound.clone(), ..call().take }, ..call() })?
+            let e = found()?
+            let all = [original_at(ID), sound.clone(), e.path.clone()]
+            let files = e.trash()?
+            assert [f.was.clone() for f in files] == all
+            for path in all { assert !std.sys.Fs.exists(path)? }
+            restore(mut files)?
+            for path in all { assert std.sys.Fs.exists(path)? }
+
+            // macOS moves no file that is locked: the last one, and in a second transcription the one from before.
+            lock(e.path, "uchg")?
+            defer lock(e.path, "nouchg") ?? ()
+            let gone: Option<Vec<Trashed>> = try e.trash()
+            assert gone is .None
+            let stored: Option<()> = try store(Job { source: sound.clone(), ..heard_job() }, Text { take: Take { sound: sound.clone() }, samples: audio.RATE, heard: .NoSpeech })
+            assert stored is .None
+            for path in all { assert std.sys.Fs.exists(path)? }
+            assert !e.for_export()?.edited && !std.sys.Fs.exists(unfinished_original())?
+
+            // Of two copies nobody knows which one the new text replaces.
+            std.sys.write_text("${home.path()}/Vein/copy.md", std.sys.Fs.read_text(e.path)?)?
+            assert (try { store(Job { source: sound.clone(), ..heard_job() }, call())?; "" } catch { Problem { code, .. } => code, _ => ? }) == "two_files"
+            for path in all { assert std.sys.Fs.exists(path)? }
+        }
+    }
+}
+
+test "a transcript that is there keeps its sound also where its original cannot be written, and the job stays" {
+    provide { std.sys.Host, window.Sys } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            let own = Job { id: "late", source: "${folder("late")}/recording.m4a", ..heard_job() }
+            std.sys.Fs.make_dir_all(folder("late"))?
+            std.sys.write_text(own.source, "sound")?
+            // No file can take the name of a folder.
+            std.sys.Fs.make_dir_all(original_at("late"))?
+            let stored: Option<()> = try store(own, Text { take: Take { sound: own.source.clone() }, samples: audio.RATE, heard: .NoSpeech })
+            assert stored is .None && std.sys.Fs.exists(found()?.about.source)? && std.sys.Fs.exists(own.source)?
+        }
+    }
+}
+
+priv fn lock(path: str, how: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command("/usr/bin/chflags")
+    c.args = [how.clone(), path.clone()]
+    let _ = std.sys.Process.run(c) catch { std.sys.Nonzero { .. } => fail std.sys.IoError { kind: .Denied, path: path.clone() }, _ => ? }
+}

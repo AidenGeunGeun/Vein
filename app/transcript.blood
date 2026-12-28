@@ -48,10 +48,10 @@ impl cli.Value for Time {
 pub struct Paragraph { pub at: Time, pub text: str, pub lost: Option<Lost> = .None, pub from_microphone: bool = false }
 
 /// Whether a transcript tells what the microphone heard from what the Mac played. `Together`: it does not, although both were on.
-@derive(Copy, Eq) pub enum Sides { One, Apart, Together }
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case") pub enum Sides { One, Apart, Together }
 
 /// What can be heard in a recording. `Unknown`: also speech in a language that the model does not know, where the text is wrong.
-@derive(Copy, Eq) pub enum Heard { Speech, Unknown, NoSpeech, NoSound }
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case") pub enum Heard { Speech, Unknown, NoSpeech, NoSound }
 
 /// In a language it does not know, the model often repeats itself until the decoder has no room left. In the others it never did, so
 /// a tenth of the parts is enough to tell (docs/evidence.md).

@@ -29,11 +29,13 @@ Vein turns recordings into Markdown transcripts with times, on this Mac.
 --keep copies the sound into Vein's folder. --force replaces a transcript. --ask lets macOS ask the person for permission.
 transcribe and wait return after 50 seconds at the latest, or --wait; the work goes on.
 Transcripts are Markdown, also as files at "path". "Mic:" begins what the microphone heard while the Mac played something else.
+To correct one, edit its file and keep the header, the times and "Mic:". The window shows it at once. --force would lose the corrections.
 Other answers are JSON with one recording on each line:
   {"next":"...","items":[
   {"id":"7k2m9xqa","title":"Operating Systems 14","state":"done","date":"2026-12-25 14:10:07","length":"0:52:10","path":"..."}
   ]}
   state        saved (nobody has asked for its transcript), waiting, transcribing, done, failed, recording
+  original     a JSON file with the time of each word. It still has what somebody later removed from the text, so ask before you share it
   next         the command that goes on from here
   error        what went wrong, with a code
   tell_person  only the person can help: pass this on

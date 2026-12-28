@@ -8,7 +8,7 @@ seconds of sound become text in a second, with the model loaded.
 | Apple M1 | 7 GPU cores | 8 GB | macOS 27.3.1 | Vein 0.1.5 | 30x on the GPU alone | 92x with 40 layers on the Neural Engine |
 | Apple M1 Pro | 14 GPU cores | 16 GB | macOS 27.3.1 | Vein 0.1.5 | 64x on the GPU alone | 147x with 36 layers on the Neural Engine |
 | Apple M4 Pro | 16 GPU cores | 48 GB | macOS 27.4 | Vein 0.1.0 | 107x on the GPU alone | 293x with 36 layers on the Neural Engine |
-| Apple M4 Pro | 16 GPU cores | 48 GB | macOS 27.4 | Vein 0.2.0 | 99x on the GPU alone | 268x with 36 layers on the Neural Engine |
+| Apple M4 Pro | 16 GPU cores | 48 GB | macOS 27.4 | Vein 0.2.0 | 100x on the GPU alone | 270x with 36 layers on the Neural Engine |
 
 - **On 8 GB:** the M1 took 38.7 s for 1:02:39 of sound, with loading. Vein grew to 2.8 GB, macOS reported critical memory pressure and swapped
   1.3 GB more, with everyday apps open ([issue 3](https://github.com/AidenGeunGeun/Vein/issues/3)).

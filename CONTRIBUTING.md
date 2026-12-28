@@ -13,7 +13,7 @@ Vein was built on an M4 Pro. [Measurements from other Macs](docs/macs.md) help u
 It waits for the model, runs a short benchmark (12 seconds on an M4 Pro), and prints a line:
 
 ```
-| Apple M4 Pro | 16 GPU cores | 48 GB | macOS 27.4 | Vein 0.2.0 | 99x on the GPU alone | 268x with 36 layers on the Neural Engine |
+| Apple M4 Pro | 16 GPU cores | 48 GB | macOS 27.4 | Vein 0.2.0 | 100x on the GPU alone | 270x with 36 layers on the Neural Engine |
 ```
 
 Paste it into the [discussion](https://github.com/AidenGeunGeun/Vein/discussions) so it can go into [the table](docs/macs.md). A line that

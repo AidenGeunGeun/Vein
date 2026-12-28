@@ -10,7 +10,7 @@ impl cli.Value for Destination {
     fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
         let path = texts[texts.len() - 1].clone()
         for format in window.FORMATS { if path.lower().ends_with(format.ending()) { return Destination { path, format } } }
-        fail cli.ValueError { text: path, expected: "must end in .srt, .vtt or .json" }
+        fail cli.ValueError { text: path, expected: "a name that ends in .srt, .vtt or .json" }
     }
 }
 

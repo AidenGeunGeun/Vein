@@ -82,6 +82,25 @@ What happens to it:
 - Transcribing again moves both to the Trash, with all corrections, and writes new ones. Never do this only to get word times:
   that is the person's choice. If the new ones cannot be written, those from before come back or are in the Trash, and the recording is still there.
 
+## Exports
+
+`vein export ID FILE` and File › Export write the original as another file. The ending says what it becomes: `.srt`, `.vtt`, or `.json`, which
+is the original as it is.
+
+- An edited transcript is refused with `transcript_changed`, because its corrections have no times. `--original` exports the words from
+  before, also removed ones. `next` never has it: the person has to say so. The window asks them, and looks again after they have chosen a
+  place, because the text can change meanwhile.
+- The app makes the content, and the command writes it with the rights of its caller. It replaces nothing, whatever gets there first. On a
+  volume without hard links, such as exFAT, it therefore refuses with `no_links`. The window's panel can save there, and asks before replacing.
+- Neither writes into `Originals`, where Vein would take the file for one of its own.
+- A cue has at most two lines of 42 columns, of which a Korean, Chinese or Japanese letter takes two, and lasts at most 7 s. It ends with a
+  sentence, a clause or a pause where it can. Only a word longer than a line goes over that.
+- Cues never overlap, because some video editors and players drop one of two that do. If both sides speak at once they share a cue with a line
+  each, so a remark can be on the screen a little before it is said. `Mic:` is the microphone, a line below it without a mark still is, and
+  no mark at all is the Mac.
+- Missing passages have no cue. The answer has a `note` about them.
+- SubRip cannot escape anything, so `<`, `{` and `-->` have an invisible sign (U+2060) in them there.
+
 ## Files from other programs
 
 Vein transcribes what a player would play of a file. AVFoundation reads it, as in QuickTime, so a time in the text is the time in the

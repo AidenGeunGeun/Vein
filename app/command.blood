@@ -25,7 +25,7 @@ priv fn answer(args: [str]) -> Answer needs { Machine, std.os.Libc } fails { Hel
             let a = exchange(request)?
             if request is .Export { file, .. } && a is .File { text, note } {
                 save_new(file.path, text)?
-                .Text { text: std.json.encode(Exported { file: std.sys.Fs.resolve(file.path)?, note: note.clone() }) }
+                .Text { text: std.json.encode(Exported { file: std.sys.Fs.resolve(file.path) ?? file.path, note: note.clone() }) }
             } else { a }
         }
         else if runs()? { ask(.Status)? }

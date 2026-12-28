@@ -5,6 +5,14 @@ priv fn saving(path: str, content: str) -> str needs { std.sys.Env, std.sys.Fs, 
     try { save_new(path, content)?; "" } catch { Problem { code, .. } => code }
 }
 
+/// Why a transcript is not exported without a yes, if so.
+priv fn objection(e: Entry, format: window.Format) -> Option<Problem> needs { window.Sys, Machine } fails { std.sys.IoError } {
+    try { let _ = e.exported(format, false)?; .None } catch {
+        Problem { code, message, next, tell_person } => .Some(Problem { code, message, next, tell_person })
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+    }
+}
+
 test "an export replaces no file, and leaves nothing unfinished" {
     provide { std.sys.Host } {
         let folder = std.r#test.TempDir.with_prefix("vein")?
@@ -51,8 +59,7 @@ test "an edited transcript is only exported with the words from before where som
             assert e.exported(.Srt, false)? is .File { text, .. } && text == subtitles
             std.sys.write_text(e.path, std.sys.Fs.read_text(e.path)?.replace(" secret", ""))?
             for format in window.FORMATS {
-                let refused: Option<Problem> = .None
-                try { let _ = e.exported(format, false)? } catch { Problem { code, message, next, tell_person } => refused = .Some(Problem { code, message, next, tell_person }), std.sys.IoError { .. } => {} }
+                let refused = objection(e, format)?
                 // Whoever runs what next says must not get these words by that.
                 assert refused is .Some(p) && p.code == "transcript_changed" && p.exit() == 3 && !p.next.contains("--original")
             }

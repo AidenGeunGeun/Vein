@@ -10,7 +10,7 @@ Vein was built and measured on one Mac, an M4 Pro. We do not know how fast it ru
 /Applications/Vein.app/Contents/Helpers/vein tune
 ```
 
-It waits for the model, runs a short benchmark (20 seconds on an M4 Pro), and prints a line:
+It waits for the model, runs a short benchmark (12 seconds on an M4 Pro), and prints a line:
 
 ```
 | Apple M4 Pro | 16 GPU cores | 48 GB | macOS 27.4 | Vein 0.1.0 | 107x on the GPU alone | 293x with 36 layers on the Neural Engine |
@@ -25,7 +25,7 @@ Vein begins on every chip with settings from [`engine/chips.blood`](engine/chips
 ([how](docs/macs.md#what-vein-begins-with)). A coding agent on such a Mac can find better ones without building anything: `vein tune --help` says
 how to race settings against those in use (`try`) and how to put better ones to use (`keep`). `keep` writes the row for the table to a file and
 names it as `entry`. Put it in the place of your chip's row and open a pull request with the output of `keep`. The Mac need not be at rest,
-because the two take turns. Only when the turns of one side differ by more than a tenth, race again later.
+because the two take turns. `"faster": null` means that it was too hot or busy to tell: race them once more later.
 
 ## Reporting a fault
 

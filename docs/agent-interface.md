@@ -109,7 +109,7 @@ player. How each kind of file fared is in [evidence.md](evidence.md).
 - A download that breaks off goes on where it was, by itself. There is nothing to retry, so an answer has only a `note` about it. Whole
   files are known by their size alone; the tuning compares text, so a broken model shows there.
 - An empty window shows all this as it happens, until the speed of this Mac stands there. Nothing in it is played or guessed: the numbers
-  are those of the turns that still count, and the text is the clip while it is transcribed.
+  are those of the turns that still count, and the text is what is transcribed in them.
 - The tuning runs only while no recording waits, and a recording that comes ends it. The next start tunes once more, and the faster of the two
   stays, because other apps can only make Vein slower. `tuning.json` keeps it for this version of macOS. A new
   version of Vein goes on with it until it has tuned itself, and then its own result counts. If Vein ends three times in

@@ -7,6 +7,8 @@ seconds of sound become text in a second, with the model loaded.
 |---|---|---|---|---|---|---|
 | Apple M4 Pro | 16 GPU cores | 48 GB | macOS 27.4 | Vein 0.1.0 | 107x on the GPU alone | 293x with 36 layers on the Neural Engine |
 
+- Up to 0.1.5 `vein tune` transcribed nine minutes, since then five. That gives lower numbers for the same speed, because the beginning
+  and the end, where one unit waits for the other, count for more. Compare only lines from the same side of that.
 - Vein's kernels were shaped on this one chip, so others may be further from what their hardware can do.
 - `vein tune` also compares the text with what is said in its clip. "Wrong text" in a line is a fault: Vein then leaves the Neural Engine
   alone, or, where the GPU's text is wrong too, says so over every transcript.

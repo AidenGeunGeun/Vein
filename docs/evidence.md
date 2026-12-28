@@ -84,12 +84,28 @@ used the GPU during most of these six runs.
 - The Korean class took 11.2 s with 36 layers, 11.5 with 35, 11.9 with 34 and 13.2 with 32, the English call 11.1, 11.2, 11.5 and 12.4 (medians of
   four turns, busy GPU). With the slowed Neural Engine half an hour of the class took 8.2 to 8.4 s with 26 to 28 layers.
 - **Two equal settings:** in 1 of 8 races of three turns each, one won all three. Settings are therefore kept only after five turns each on
-  another and longer sound; two such races of equal settings kept nothing.
+  other sound; three such races of equal settings kept nothing.
 - A short recording is worth the Neural Engine from 15 s on: 139 ms on the GPU alone against 155 for 12 s, 168 against 171 for 14, 202 against 187
   for 17 (Korean, medians of five turns). Of six tunings four said 15 and two 10.
 - **What counts as wrong text:** more than half of a part's letters. Right texts of the clip differ from what was said in at most 19% of them, and a
   text put in the place of another in the same language in at least 74%.
 - Noise over some weights was called wrong each time, once with 17 of 18 parts right, so the search also transcribes one part by itself.
+
+**Nine parts of the clip find the same cut as all eighteen** (2026-12-28, M4 Pro, both in turns in one command). Before that every turn took the whole
+clip, and `keep` its parts twice.
+
+| Neural Engine | Fastest of up to 15 cuts, whole clip | Parts 1 to 9 | Parts 9 to 17 | Tunings from 9, 28 and 36, whole clip | Nine parts |
+|---|---|---|---|---|---|
+| as it is | 36 | 36 | 36 | 36 six times | 36 six times |
+| half as fast | 27 | 27 | 27 | 27, 27, 28, 28, 28, 28 | 27, 27, 28, 28, 29, 29 |
+| a third as fast | 22 | 22 | 22 | 22, 22, 23, 23, 23, 23 | 22, 22, 23, 23, 23, 23 |
+
+- 29 layers cost 1.8% on the whole clip against the best cut there, 23 cost 2.1% (medians of five turns).
+- In the app `vein tune` takes 12 s instead of 18 to 20, `try` 9 instead of 13, and `keep` 14 instead of 38.
+- Nine parts gave 269x where the whole clip gave 283x to 304x, so compare speeds only over the same sound.
+- `try` checks the text of nine parts instead of 18, and `keep` of nine others, so a fault that shows only in some sound is likelier to be missed.
+- Where the seconds differ, or the slots do and one side has more than nine, races still take the whole clip and twice its parts.
+- Not measured: a Mac without a fan, which gets hot in long races and where the shorter ones should help most, and the kernels for M5 and later.
 
 ### What 8-bit and 4-bit do to the words
 

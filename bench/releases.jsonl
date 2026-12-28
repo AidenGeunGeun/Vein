@@ -4,3 +4,4 @@
 {"version": "0.1.4", "fleurs-ko-test, CER %": 3.25, "fleurs-en-test, WER %": 5.29, "hike, MER %": 14.81, "hike, PIER %": 26.56, "lecture-test, CER %": 20.59, "times real time": 270}
 {"version": "0.1.5", "fleurs-ko-test, CER %": 3.25, "fleurs-en-test, WER %": 5.29, "hike, MER %": 14.81, "hike, PIER %": 26.56, "lecture-test, CER %": 20.59, "times real time": 303}
 {"version": "0.2.0", "fleurs-ko-test, CER %": 3.25, "fleurs-en-test, WER %": 5.29, "hike, MER %": 14.81, "hike, PIER %": 26.56, "lecture-test, CER %": 20.59, "times real time": 284}
+{"version": "0.2.1", "fleurs-ko-test, CER %": 3.25, "fleurs-en-test, WER %": 5.29, "hike, MER %": 14.81, "hike, PIER %": 26.56, "lecture-test, CER %": 20.59, "times real time": 299}

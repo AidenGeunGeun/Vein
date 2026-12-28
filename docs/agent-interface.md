@@ -99,8 +99,7 @@ path as `file`, plus a `note` if the transcript has warnings.
 - A cue has at most two lines of 42 columns, of which a Korean, Chinese or Japanese letter takes two, and lasts at most 7 s. It ends with a
   sentence, a clause or a pause where it can. Only a word longer than a line goes over that.
 - Some editors drop overlapping cues. Vein puts simultaneous speech on separate lines of one cue instead, so a remark can appear early.
-  For separate sides, `Mic:` marks the microphone. A second line continues the first unless it has its own `Mic:` or `Mac:` label.
-  A cue with no label is the Mac's sound only when the sides are separate.
+  For separate sides, every cue begins with `Mac:` or `Mic:`. A second line continues the first unless it has its own label.
 - A cue can linger briefly for readability, but never joins words across a `missing_until` break. SubRip readers can interpret text as
   formatting, so Vein inserts an invisible word joiner (U+2060) after `<` and `{` and inside `-->`.
 

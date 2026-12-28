@@ -12,7 +12,7 @@ Vein turns recordings into Markdown transcripts with times, on this Mac.
   vein list [--limit N]                newest first
   vein search WORDS [--limit N]        where something was said, in all recordings
   vein transcript ID [--from TIME] [--to TIME]
-  vein export ID FILE [--original]     the words with their times: subtitles as FILE.srt or FILE.vtt, or all that Vein has as FILE.json
+  vein export ID FILE [--original]     subtitles (.srt or .vtt) or word and sentence times in seconds (.json)
   vein open [ID] [--at TIME]           shows it to the person at this Mac
   vein rename ID TITLE
   vein delete ID                       moves it to the Trash
@@ -27,18 +27,18 @@ Vein turns recordings into Markdown transcripts with times, on this Mac.
   vein update [--check]                puts a newer Vein in place of this one, or only looks for one
   vein quit
 
---keep copies the sound into Vein's folder. --force replaces a transcript. --ask lets macOS ask the person for permission.
+--keep copies audio into Vein. --ask lets macOS ask for permission. --force or a different --language replaces the transcript and its edits.
 transcribe and wait return after 50 seconds at the latest, or --wait; the work goes on.
 Transcripts are Markdown, also as files at "path". "Mic:" begins what the microphone heard while the Mac played something else.
-To correct one, edit its file and keep the header, the times and "Mic:". The window shows it at once. --force would lose the corrections.
-export replaces no file. It has the words from before any correction, also removed ones, so it refuses an edited transcript. --original
-exports it all the same: only if the person has said so. Transcripts from before Vein 0.2.0 have no word times, and none are added.
+Edit the Markdown to correct a transcript. Keep the header, times and "Mic:". The open window follows your changes.
+export writes a new file from the original, not the edits. After an edit it refuses: use --original only if the person explicitly wants
+the original words, including any they removed. Transcripts from before 0.2.0 have no word times. Don't transcribe again without asking.
 Other answers are JSON with one recording on each line:
   {"next":"...","items":[
   {"id":"7k2m9xqa","title":"Operating Systems 14","state":"done","date":"2026-12-25 14:10:07","length":"0:52:10","path":"..."}
   ]}
   state        saved (nobody has asked for its transcript), waiting, transcribing, done, failed, recording
-  original     a JSON file with the time of each word. It still has what somebody later removed from the text, so ask before you share it
+  original     path to the word times on transcribe and wait, only if the current text matches. Use the Markdown for reading and sharing
   next         the command that goes on from here
   error        what went wrong, with a code
   tell_person  only the person can help: pass this on
@@ -94,9 +94,11 @@ fn understood(args: [str]) -> Request needs { std.sys.Fs } fails { Problem, Help
     checked(cli.parse<Request>(args.to_vec()) catch { cli.Usage { message, kind, .. } => {
         if kind is .Version { fail Help { text: message.trim() } }
         let .Error { err } = kind else { fail Help { text: if args[0] == "tune" { "${message.trim_end()}\n\n${TUNING.trim()}" } else { PAGE.trim() } } }
+        if args[0] == "again" || args[0] == "retranscribe" || args[0] == "redo" {
+            fail bad_usage("transcribe", "Transcribing again replaces the current text, including corrections. Ask the person first")
+        }
         let (meant, unknown) = meaning(args)
-        // Vein never hands somebody a command with --original: each time a person has to say so.
-        if !unknown.is_empty() && !meant.contains("--original") && is_whole(meant) {
+        if !unknown.is_empty() && can_suggest(meant) {
             let known = std.text.join([shell(m) for m in meant], " ")
             fail Problem { code: "bad_usage", message: "Vein does not know ${std.text.join(unknown, " and ")}. You probably mean what next says.", next: "vein $known" }
         }
@@ -108,9 +110,14 @@ fn understood(args: [str]) -> Request needs { std.sys.Fs } fails { Problem, Help
     } })?
 }
 
-/// Whether the arguments make a request that Vein takes.
-priv fn is_whole(args: [str]) -> bool needs { std.sys.Fs } {
-    try { let _ = checked(cli.parse<Request>(args.to_vec())?)?; true } catch { cli.Usage { .. } | Problem { .. } => false }
+/// Agents follow `next`. Correcting an option must not put deleted words back or overwrite edits.
+priv fn can_suggest(args: [str]) -> bool needs { std.sys.Fs } {
+    let request = try { checked(cli.parse<Request>(args.to_vec())?)? } catch { cli.Usage { .. } | Problem { .. } => return false }
+    match request {
+        .Transcribe { language, force, .. } => !force && language is .None
+        .Export { original, .. } => !original
+        _ => true
+    }
 }
 
 /// Not a request: what is to be read instead.
@@ -167,7 +174,7 @@ priv fn meaning(args: [str]) -> (Vec<str>, Vec<str>) {
         "find" | "grep" => "search"
         "rm" | "remove" | "trash" => "delete"
         "start" | "setup" | "listen" => "record"
-        "again" | "retranscribe" | "redo" | "retry" | "import" | "add" => "transcribe"
+        "retry" | "import" | "add" => "transcribe"
         "state" | "info" | "ps" | "version" | "--version" | "-V" => "status"
         "settings" | "set" | "microphones" | "microphone" | "mics" | "devices" | "inputs" => "config"
         "benchmark" | "bench" | "speed" => "tune"
@@ -214,7 +221,6 @@ priv fn meaning(args: [str]) -> (Vec<str>, Vec<str>) {
             if !value.is_empty() { meant.push(value.clone()) }
         }
     }
-    if (args[0] == "again" || args[0] == "retranscribe" || args[0] == "redo") && !meant.contains("--language") { meant.push("--force") }
     if args[0] == "setup" { meant.push("--ask") }
     (meant, unknown)
 }

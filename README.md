@@ -68,7 +68,14 @@ Vein's model is the most accurate single open one there, and [second of 40 in Ko
 - **Vein updates itself.** Once a day it looks on GitHub for a newer version and says nothing about you. It changes while its window is closed or
   when you press **Update**, and never during a recording. The settings (⌘,) have a switch that turns this off.
 - **An interrupted download goes on by itself,** also after you quit Vein and open it again.
-- **Your transcripts are in `~/Vein`.** The model is in `~/Library/Application Support/Vein`, in the folders `model` and `encoder`
+- **Your transcripts are in `~/Vein`.** Correct one in any editor, or let your agent do it: the open window follows. Leave the lines between
+  the two `---`, the times and `Mic:` as they are. Renaming the file renames the recording.
+- **What you remove from a transcript stays in its original.** `~/Vein/Originals` has a JSON file for each, with every word as Vein first heard
+  it and its time. Before you share your library, [read what that means](docs/agent-interface.md#the-original).
+- **Delete a recording in Vein, not in the Finder.** Vein moves the transcript, its original and the sound it recorded to the Trash together,
+  and ⌘Z brings them back. In the Finder only the file you delete goes.
+- **Transcribing again replaces the text,** with your corrections. The one from before goes to the Trash.
+- **Vein's own data is elsewhere.** The model is in `~/Library/Application Support/Vein`, in the folders `model` and `encoder`
   (`encoder-fp16` on an M1 to M3). Leave `recordings` beside them alone: it holds recordings that have no transcript yet.
 
 ## For agents

@@ -26,9 +26,9 @@ What the rules rest on is in [evidence.md](evidence.md#agents-and-command-lines)
 
 ## The library
 
-`~/Vein` holds one Markdown file per recording, `2026-12-22 Title.md`, or `Recording-2026-Dec-22-1405.md` as long as nobody has named it. In
-`Audio` lies the sound that is nowhere else, named by day and ID: what Vein recorded itself, and what another app handed over. Folders inside it are fine. It does not lie in Documents, which macOS
-may upload to iCloud and does not open without asking.
+`~/Vein` holds a Markdown file per transcript: `2026-12-22 Title.md`, or `Recording-2026-Dec-22-1405.md` until someone names it.
+The library is outside Documents, which macOS can sync to iCloud. `Audio` holds recordings made in Vein, files handed over by another app
+and copies requested with `--keep`. Files opened from Finder normally stay in place.
 
 - The header has the ID, date, length, language and source. The title is the file's name, not in the header: whoever renames the
   file has renamed the recording. The ID stays the same wherever the file moves.
@@ -46,15 +46,15 @@ may upload to iCloud and does not open without asking.
   support the language ([measured](evidence.md#languages-that-the-model-does-not-know-2026-12-24)). Don't trust the text. Those places
   are not listed as missing.
 - Files without this header are left alone and not listed.
-- This file alone is what the window shows, copies and searches, and what `vein transcript` prints. Any program may correct it, and keeps the
-  header, the times and `Mic:`. While the window is open, Vein looks at the file on its page twice a second, and shows a change where one was
-  reading. A file that is gone or empty stays on the page for 2 s, because some programs save like that.
+- The window, search, copy and `vein transcript` use the **current Markdown**. Correct it in place or replace the file, preserving the
+  header, times and `Mic:`. The open window checks the displayed file twice a second. It allows 2 s for an editor to replace an empty or
+  missing file before removing the row. If a file returns later, bring the window to the front to refresh the list.
 
 ## The original
 
-`Originals/ID.json` in the library has every word that went into the transcript, and when it was said. Vein writes it with each transcription
-since 0.2.0 and never changes it. **It still has the words that somebody later removed from the transcript**, so it is not the text to read,
-quote or share.
+Since 0.2.0 each successful transcription also writes `~/Vein/Originals/ID.json`. This is the app's text after processing, including
+echo removal and a second listen to uncertain passages, not the raw decoder output. Editing the Markdown does not update this file.
+**It can contain words the person has removed.** Read and quote the current Markdown instead.
 
 ```json
 {"version":1,"id":"7k2m9xqa","language":"auto","duration":50.25,"heard":"speech","sides":"apart","ended":"stopped","gaps":[{"start":12.0,"end":20.0,"side":"microphone"}],"sentences":[
@@ -63,9 +63,10 @@ quote or share.
 ]}
 ```
 
-- Times are seconds from the beginning, as in a player. Those of words are the model's estimate and can be off; one may even take no time.
-- `sentences` stand in the order of the transcript, one on each line. The `text` of their words, put together, is what it says, with spaces
-  and punctuation. Two sides can overlap.
+- This is one UTF-8 JSON object. Times are in seconds from the start of playback. Word boundaries are
+  [estimates](evidence.md#when-a-word-is-said-2026-12-26), sometimes off by seconds. A word can have the same start and end.
+- `sentences` are in reading order. Join each sentence's `words[].text` without inserting spaces: the words include spacing and punctuation.
+  The two sides of a call can overlap.
 - `side` is `mac` or `microphone`, only where `sides` is `apart`. `one` and `together` mean the same as in the header above.
 - `gaps` lists where the recording itself has no sound, in whole seconds. `missing_until`: the model lost the words from the end of this
   sentence to there. `ended` is `stopped`, `disk_full` or `interrupted`.
@@ -74,32 +75,34 @@ quote or share.
 
 What happens to it:
 
-- `transcribe` and `wait` name it as `original` only while the transcript still says exactly the same, with the same times and sides. After an
-  edit they leave it out and `note` says why. A new title is no edit. A transcript from an older Vein has none, and nothing makes one afterwards.
-- Vein's own delete moves it to the Trash with the transcript, and undoing brings both back. Whoever deletes or moves a transcript in the
-  Finder leaves the original where it is, and has to delete `Originals/ID.json` too if nobody should read it. Vein never makes a transcript
-  out of an original.
-- Transcribing again moves both to the Trash, with all corrections, and writes new ones. Never do this only to get word times:
-  that is the person's choice. If the new ones cannot be written, those from before come back or are in the Trash, and the recording is still there.
+- For a finished recording, `vein wait ID` and `vein transcribe` return `path` for the Markdown and `original` for the JSON. If the words,
+  paragraph times or sides no longer match, or the original is missing or invalid, `note` explains why `original` is absent. A new title
+  alone is fine. Use `wait ID` to check availability without starting a transcription.
+- Deleting in Vein moves the Markdown, original and any audio Vein keeps to the Trash. Undo in the window restores files deleted there.
+  Deleting the Markdown in Finder leaves the original and audio intact. Vein never recreates a deleted transcript from the original.
+- There is no automatic backfill for older transcripts. Transcribing again needs the audio. It moves the previous Markdown and original
+  to the Trash, including all corrections. Ask the person before doing this. If saving fails, look for the previous files in the library
+  or Trash. The recording remains available for another attempt.
 
 ## Exports
 
-`vein export ID FILE` and File › Export write the original as another file. The ending says what it becomes: `.srt`, `.vtt`, or `.json`, which
-is the original as it is.
+`vein export ID FILE` writes a new file without opening the audio or running the model. For example, `vein export 7k2m9xqa lecture.vtt`
+writes WebVTT in the current directory. Use `.srt` for SubRip or `.json` for an exact copy of the original. The reply gives the output
+path as `file`, plus a `note` if the transcript has warnings.
 
-- An edited transcript is refused with `transcript_changed`, because its corrections have no times. `--original` exports the words from
-  before, also removed ones. `next` never has it: the person has to say so. The window asks them, and looks again after they have chosen a
-  place, because the text can change meanwhile.
-- The app makes the content, and the command writes it with the rights of its caller. It replaces nothing, whatever gets there first. On a
-  volume without hard links, such as exFAT, it therefore refuses with `no_links`. The window's panel can save there, and asks before replacing.
-- Neither writes into `Originals`, where Vein would take the file for one of its own.
+- `transcript_changed` means the Markdown has changed. Vein cannot time the edits. Only use `--original` if the person explicitly wants
+  the unedited words, including any they removed. `next` never grants permission. File › Export asks the person and checks again after
+  they choose a destination. `no_original` and `invalid_original` cannot be overridden. All three errors exit 3.
+- The command writes with the caller's permissions. `file_exists` means nothing was replaced. On volumes without hard links such as
+  exFAT, `no_links` means to export to the Mac first and copy the file. The window can save there and asks before replacing a file.
+  Neither interface writes exports to `Originals`.
 - A cue has at most two lines of 42 columns, of which a Korean, Chinese or Japanese letter takes two, and lasts at most 7 s. It ends with a
   sentence, a clause or a pause where it can. Only a word longer than a line goes over that.
-- Cues never overlap, because some video editors and players drop one of two that do. If both sides speak at once they share a cue with a line
-  each, so a remark can be on the screen a little before it is said. `Mic:` is the microphone, a line below it without a mark still is, and
-  no mark at all is the Mac.
-- No cue joins the words before and after a missing passage. The answer has a `note` about it.
-- SubRip cannot escape anything, so `<`, `{` and `-->` have an invisible sign (U+2060) in them there.
+- Some editors drop overlapping cues. Vein puts simultaneous speech on separate lines of one cue instead, so a remark can appear early.
+  For separate sides, `Mic:` marks the microphone. A second line continues the first unless it has its own `Mic:` or `Mac:` label.
+  A cue with no label is the Mac's sound only when the sides are separate.
+- A cue can linger briefly for readability, but never joins words across a `missing_until` break. SubRip readers can interpret text as
+  formatting, so Vein inserts an invisible word joiner (U+2060) after `<` and `{` and inside `-->`.
 
 ## Files from other programs
 
@@ -173,12 +176,14 @@ player. How each kind of file fared is in [evidence.md](evidence.md).
 - `vein tune try` and `keep` are for agents and answer in JSON. A chip nobody has tuned gives the person a prompt for their agent in the window;
   the agent needs only `vein tune --help`. Settings that were kept stay until a tuning finds better ones: after an update of Vein or macOS it
   begins with them. The person sees the gain once in the window.
+- `faster` means every turn beat every turn of the current settings. If `inconclusive` is true, neither side won and speeds varied by more
+  than 10% on at least one side. If `text_right` is true, try once more later. Never repeat a race until it wins.
 - Where even the GPU's text was wrong, Vein goes on. A note in `status` and `transcript` says so, and a line over every text in the window.
 
 ## Rules
 
-- The names are those that twelve agents typed before they had seen any help. A name or flag they may bring from elsewhere is refused, with the
-  exact command in `next`: by meaning, because the name with the most similar letters to `show` was `stop`.
+- The names came from what twelve agents typed before seeing any help. Suggestions in `next` use meaning, not spelling: the closest
+  spelling to `show` was `stop`. Vein never suggests `--force` or `--original` to correct a command.
 - One page has every command with its options, because agents given such a page did better than those that had to ask for help. Every line of it
   costs all of them, so add one only for what they turn out to miss. A test compares it with the parser. Only `tune` has a help of its own.
 - `vein transcript ID --from TIME` begins with whoever is still speaking then, which may be the paragraph before a remark.

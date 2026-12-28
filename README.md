@@ -21,7 +21,7 @@ brew install --cask aidengeungeun/tap/vein
 
 On first launch it downloads the model, 3.8 to 4.2 GB. Then it measures how fast your Mac can be. You can record and add files all that time.
 
-Requires Apple Silicon, macOS 26 or newer and 7 GB of free disk. On 8 GB it works, but other apps can get slow meanwhile.
+Requires Apple Silicon, macOS 26 or newer and 7 GB of free disk. On an [8 GB Mac](docs/macs.md), other apps may slow down during transcription.
 
 ## What it does
 
@@ -31,7 +31,7 @@ Requires Apple Silicon, macOS 26 or newer and 7 GB of free disk. On 8 GB it work
 - **Understands** Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and
   Vietnamese, and detects the language automatically.
 - **Tells your microphone from the Mac's sound** in the transcript, if you use headphones.
-- **Exports** subtitles for a video (`.srt`, `.vtt`), or every word with its time (`.json`): File › Export.
+- **Exports** subtitles (`.srt` or `.vtt`) or word and sentence times (`.json`) from **File › Export**.
 - **Plays** from any timestamp you click, and **searches** across all your recordings.
 
 No live transcription, no speaker labels and no summaries.
@@ -69,17 +69,22 @@ Vein's model is the most accurate single open one there, and [second of 40 in Ko
 - **Vein updates itself.** Once a day it looks on GitHub for a newer version and says nothing about you. It changes while its window is closed or
   when you press **Update**, and never during a recording. The settings (⌘,) have a switch that turns this off.
 - **An interrupted download goes on by itself,** also after you quit Vein and open it again.
-- **Your transcripts are in `~/Vein`.** Correct one in any editor, or let your agent do it: the open window follows. Leave the lines between
-  the two `---`, the times and `Mic:` as they are. Renaming the file renames the recording.
-- **What you remove from a transcript stays in its original.** `~/Vein/Originals` has a JSON file for each, with every word as Vein first heard
-  it and its time. Before you share your library, [read what that means](docs/agent-interface.md#the-original).
-- **Subtitles have the words from before your corrections,** also those you removed. Vein asks before it exports them, so correct the subtitle
-  file as well. Transcripts from before Vein 0.2.0 have no word times to export.
-- **Delete a recording in Vein, not in the Finder.** Vein moves the transcript, its original and the sound it recorded to the Trash together,
-  and ⌘Z brings them back. In the Finder only the file you delete goes.
-- **Transcribing again replaces the text,** with your corrections. The one from before goes to the Trash.
-- **Vein's own data is elsewhere.** The model is in `~/Library/Application Support/Vein`, in the folders `model` and `encoder`
+- **The model** is in `~/Library/Application Support/Vein`, in the folders `model` and `encoder`
   (`encoder-fp16` on an M1 to M3). Leave `recordings` beside them alone: it holds recordings that have no transcript yet.
+
+## Your transcripts
+
+Edit the Markdown files in `~/Vein` with any editor, or ask your agent to do it. Keep the header between the two `---` lines, the times and
+`Mic:`. Save and the open window updates. Rename a file to change the title in Vein.
+
+**Words you remove stay in the original.** Each new transcription also saves [a JSON file](docs/agent-interface.md#the-original) in
+`~/Vein/Originals` with estimated word times. Exports use those words, not your edits. Vein asks first if the text has changed.
+To share a corrected passage, copy it from the window instead.
+
+- **Delete in Vein** to move the Markdown, original and any audio Vein keeps in `Audio` to the Trash together. Undo with ⌘Z.
+  Audio you opened from Finder stays where it was. Deleting just the Markdown in Finder leaves both the original and audio in place.
+- **Transcripts from before 0.2.0** have no word times. Transcribing again adds them if you still have the audio, but moves the
+  previous transcript, including your corrections, to the Trash.
 
 ## For agents
 
@@ -92,6 +97,8 @@ sudo mkdir -p /usr/local/bin
 sudo ln -s /Applications/Vein.app/Contents/Helpers/vein /usr/local/bin/vein
 vein transcribe lecture.mp4
 ```
+
+To [export](docs/agent-interface.md#exports), use the ID in the reply: `vein export ID lecture.srt`.
 
 ## Build it
 

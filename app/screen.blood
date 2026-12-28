@@ -140,7 +140,7 @@ priv fn next(mut w: window.Window, progress: schedule.Progress, mut desired: Des
         wait = std.num.min(wait, change_unseen(mut w, progress))
         if reading is .Some(_) && w.visible() { wait = std.num.min(wait, BETWEEN_LOOKS) }
         if window.Window.next(mut w, wait) is .Some(event) { return event }
-        if reading is .Some(r) && w.visible() && r.is_over() { return .Changed }
+        if reading is .Some(r) && w.visible() && r.is_stale() { return .Changed }
     }
 }
 
@@ -151,7 +151,7 @@ priv struct Reading { priv recording: Recording, priv file: Option<std.sys.Stat>
 priv fn file_at(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } { try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) }
 
 /// Whether the page has to be read again. People and other programs write in the file, and macOS says nothing of that.
-priv fn Reading.is_over(r: Reading) -> bool needs { std.sys.Fs, std.sys.Clock } { file_at(r.recording.path) != r.file || r.gone is .Some(_) && !r.may_return() }
+priv fn Reading.is_stale(r: Reading) -> bool needs { std.sys.Fs, std.sys.Clock } { file_at(r.recording.path) != r.file || r.gone is .Some(_) && !r.may_return() }
 
 /// Some programs take a file away, or empty it, before they write it anew. For so long the page and its row stay.
 priv fn Reading.may_return(r: Reading) -> bool needs { std.sys.Clock } { std.sys.Clock.now() - (r.gone ?? std.sys.Clock.now()) < 2_000_000_000 }
@@ -206,8 +206,12 @@ fn handle_requests(progress: schedule.Progress, requests: std.sync.Channel<Erran
                 let gone = delete(id) catch { std.sys.IoError { .. } | Problem { .. } => { window.refuse(); continue } }
                 // Whoever has it back has it as it was, also with the transcript that it was waiting for.
                 if was is .Some(j) { gone.job = .Some(Job { stage: if j.unfinished() { .Waiting } else { j.stage.clone() }, ..j.clone() }) }
-                // One from before could not be put back.
-                deleted.retain { d => d.id != id }
+                // What could not be put back the last time comes back with the rest.
+                if deleted.find_index({ d => d.id == id }) is .Some(i) && deleted.try_remove(i) is .Some(last) {
+                    let left = [f.clone() for f in last.files if std.sys.Fs.exists(f.there) ?? false]
+                    left.append_move(gone.files.clone())
+                    gone.files = left
+                }
                 deleted.push(gone)
                 if !again { window.deleted(id) }
             }

@@ -326,12 +326,10 @@ priv struct Chosen { priv at: Option<u64>, priv after: u64, priv words: str }
 priv fn Reader.choice(r: Reader) -> Option<Chosen> needs { Sys } {
     let range = Sys.selection(r.text)
     if range.len == 0 { return .None }
-    let choice: Option<Chosen> = .None
-    for i in 0..r.shown.paragraphs.len() {
-        let start = Sys.tag(r.times[i]).to_u64()
-        if start <= range.at { choice = .Some(Chosen { at: r.shown.paragraphs[i].at, after: range.at - start, words: Sys.utf8(Sys.part(Sys.string_in(r.text), range)) ?? "" }) }
-    }
-    choice
+    let last: u64 = 0
+    for i in 0..r.shown.paragraphs.len() { if Sys.tag(r.times[i]).to_u64() <= range.at { last = i } }
+    let words = Sys.utf8(Sys.part(Sys.string_in(r.text), range)) ?? ""
+    .Some(Chosen { at: r.shown.paragraphs[last].at, after: range.at - Sys.tag(r.times[last]).to_u64(), words })
 }
 
 /// Selects these words where they still stand, and else nothing.

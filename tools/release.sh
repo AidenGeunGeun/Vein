@@ -1,5 +1,5 @@
 #!/bin/zsh
-# tools/release.sh          makes and checks what a release of the last commit consists of, in build/release. Uploads nothing.
+# tools/release.sh          builds and checks the last commit in build/release. Submits to Apple with a Developer ID, not to GitHub.
 # tools/release.sh draft    puts that onto GitHub as a draft, and makes it first where it is not there.
 # tools/release.sh publish  sends the draft to people: every Vein finds it within a day, and Homebrew installs it.
 #

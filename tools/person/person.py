@@ -97,7 +97,7 @@ COMMANDS: dict[str, tuple[str, int | str | None, str]] = {
     "watch": ("look on for so many seconds", 1, "SECONDS"),
     "wait": ("do something else for so many seconds", 1, "SECONDS"),
     "resize": ("give the window another size", 2, "WIDTH HEIGHT"),
-    "release": ("let a newer Vein come out, with a number such as 0.2.0", 1, "VERSION"),
+    "release": ("simulate a release with a higher version number", 1, "VERSION"),
     "open": ("open Vein, as with a click on its icon", None, ""),
     "clipboard": ("read what was copied last", None, ""),
     "voiceover": ("hear what VoiceOver says of the windows, for whoever cannot see them", None, ""),

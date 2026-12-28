@@ -161,7 +161,7 @@ Tests don't tell you what it is like to use Vein. With `person` you, or a coding
 make person
 build/bin/person start --new --network 100   # `--help` has all that a person can do
 build/bin/person watch 10                    # each answer has the path of a picture
-build/bin/person release 0.2.0               # a newer Vein comes out
+build/bin/person release 1.0.0               # simulate a newer Vein
 build/bin/person stop
 PERSON=2 build/bin/person start              # a second one beside it
 ```
@@ -181,10 +181,12 @@ then the sandbox lets it fail.
 ## Releasing
 
 Raise `CFBundleShortVersionString` in `app/Info.plist` and run `make full`. If its numbers are as good as those of the release before, keep them
-(`python -m eval.full speech --keep`, as in the `Makefile`), push main, and run `tools/release.sh draft`. It builds, signs, notarizes and checks the
-image and the signed feed `appcast.xml`, and makes a draft of the release with both. Without `draft` it uploads nothing, so you can try the image
-first. `tools/release.sh publish` sends the draft to people: every Vein looks into the latest release once a day, so no release may be without its
-`appcast.xml`, and the [Homebrew tap](https://github.com/AidenGeunGeun/homebrew-tap) gets the new version and its checksum.
+(`python -m eval.full speech --keep`, as in the `Makefile`), push main, and run `tools/release.sh draft`. It builds and signs the image, sends it
+to Apple for notarization, checks it and the signed feed `appcast.xml`, and attaches both to a GitHub draft. Without `draft` it skips GitHub,
+but still submits the image to Apple with a Developer ID. For a local image without notarization, run `make dmg UPDATES=app/Updates.plist`.
+
+`tools/release.sh publish` publishes the draft and updates the [Homebrew tap](https://github.com/AidenGeunGeun/homebrew-tap) with the version
+and checksum. Keep `appcast.xml` on every release: installed copies of Vein check the latest release once a day.
 
 The private key for updates exists once and must have a copy elsewhere: without it, no installed Vein takes another update.
 

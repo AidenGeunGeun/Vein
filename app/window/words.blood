@@ -100,6 +100,13 @@ pub struct Words {
     priv rename: str = "Rename"
     priv reveal: str = "Show in Finder"
     priv again: str = "Transcribe Again"
+    /// What it can be exported as, why it is not, and what Vein asks where its text was changed.
+    priv export: str = "Export", priv subrip: str = "Subtitles (.srt)…", priv webvtt: str = "Subtitles (.vtt)…", priv word_times: str = "Word Times (.json)…"
+    pub not_exported: str = "Not exported"
+    pub export_original: str = "Export the original words?"
+    pub was_changed: str = "This text was changed. An export has every word from before, also those that were removed."
+    pub yes_export: str = "Export Original"
+    pub among_originals: str = "Vein keeps its originals in this folder. Choose another one."
     priv cancel: str = "Cancel"
     priv stop_transcribing: str = "Stop Transcribing"
     priv delete: str = "Move to Trash"

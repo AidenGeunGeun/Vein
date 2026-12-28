@@ -14,22 +14,49 @@ impl cli.Value for Destination {
     }
 }
 
-/// Writes a file that is not there yet. Nobody ever sees a part of it.
-fn save_new(path: str, content: str) needs { std.sys.Fs, std.sys.Random } fails { Problem } {
-    let folder = std.path.parent(path) ?? "."
-    if folder.is_empty() { folder = "." }
-    let unfinished = std.path.join(folder, ".${new_id() ?? "vein"}.unfinished")
+/// What goes into the file, and what a reader must know before taking it for all that was said. Only the person can say whether an edited
+/// transcript may leave with the words from before: `original`.
+fn Entry.exported(e: Entry, format: window.Format, original: bool) -> Answer needs { window.Sys, Machine } fails { std.sys.IoError, Problem } {
+    let source = e.for_export()?
+    if source.edited && !original { fail Problem {
+        code: "transcript_changed", next: "vein transcript ${e.about.id}"
+        message: "The text of ${e.about.id} was changed, and exports only have the words from before, also those that somebody removed. --original exports these, once the person has said that they want them."
+        tell_person: "“${e.title()}” was changed after its transcription. Subtitles and word times can only be made from the words before that, also from those that were removed. Do you want these? Then correct the exported file as well."
+    } }
+    .File {
+        note: source.note.clone()
+        text: match format { .Json => source.json.clone(), .Srt => subrip(cues(source.said, source.samples)), .Vtt => webvtt(cues(source.said, source.samples)) }
+    }
+}
+
+/// Whether a file there would lie among the originals of the library, where Vein would take it for one of them. A link can lead there too, also
+/// to a file that is not there yet.
+fn is_among_originals(path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let link = std.sys.Fs.read_link(path) ?? ""
+    let leads_to = if link.is_empty() { path } else { std.path.join(folder_of(path), link) }
+    is_one_file(folder_of(std.sys.Fs.resolve(path) ?? leads_to), folder_of(unfinished_original()))
+}
+
+priv fn folder_of(path: str) -> str { let parent = std.path.parent(path) ?? ""; if parent.is_empty() { "." } else { parent.clone() } }
+
+/// Writes a file that is not there yet. Nobody ever sees a part of it, and where something gets there first that stays.
+fn save_new(path: str, text: str) needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Problem } {
+    if is_among_originals(path) { fail Problem { code: "not_there", message: "Vein keeps its originals in ${folder_of(path)}. Name a file in another folder.", next: "" } }
+    let folder = folder_of(path)
     try {
-        errdefer std.sys.Fs.remove(unfinished) ?? ()
-        std.sys.Fs.write(unfinished, std.bytes.of_str(content))?
-        // Not every volume has links, so an empty file takes the name first. It fails where there is something already.
-        std.sys.Fs.close(std.sys.Fs.open(path, .ReadWriteCreateNew)?)?
-        errdefer std.sys.Fs.remove(path) ?? ()
-        std.sys.Fs.rename(unfinished, path)?
+        let unfinished = std.path.join(folder, ".vein-${new_id()?}")
+        let file = std.sys.Fs.open(unfinished, .ReadWriteCreateNew)?
+        defer std.sys.Fs.remove(unfinished) ?? ()
+        {
+            defer std.sys.Fs.close_quiet(move file)
+            std.sys.Fs.write_all(file, std.bytes.of_str(text))?
+        }
+        std.sys.Fs.link_os(std.path.OsPath.from_str(unfinished), std.path.OsPath.from_str(path))?
     } catch { std.sys.IoError { kind, .. } => fail match kind {
-        .Exists => Problem { code: "file_exists", message: "There is a file $path already, and vein export replaces none. Name another.", next: "" }
+        .Exists => Problem { code: "file_exists", message: "There is something at $path already, and vein export replaces nothing. Name another file.", next: "" }
         .NotFound | .NotDir => Problem { code: "no_such_folder", message: "There is no folder $folder.", next: "" }
         .Denied | .NotPermitted => Problem { code: "not_allowed", message: "The program that runs this command may not write in $folder. Name a file in another folder.", next: "" }
+        .Other { code } if code == std.os.ENOTSUP => Problem { code: "no_links", message: "The volume of $folder, such as one in exFAT, cannot take a file without the risk of replacing one. Export to this Mac's own disk and copy the file.", next: "" }
         _ => Problem { code: "system", message: "$path: ${kind.message()}.", next: "" }
     } }
 }

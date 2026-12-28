@@ -283,7 +283,7 @@ priv fn row_of(r: Recording, today: str, yesterday: str) -> window.Row {
     window.Row { id: r.id.clone(), title: r.title.clone(), mark, can }
 }
 
-priv fn page_of(r: Recording, others: u64) -> window.Page needs { Desk, Readiness, record.Recorder, window.Sys, Machine } {
+fn page_of(r: Recording, others: u64) -> window.Page needs { Desk, Readiness, record.Recorder, window.Sys, Machine } {
     let words = window.WORDS
     if r.path.is_empty() { return window.Page { id: r.id.clone(), pending: .Some(pending(r, others)) } }
     let paragraphs: Vec<window.Paragraph> = []

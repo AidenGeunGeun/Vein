@@ -70,6 +70,22 @@ fn Page.heard_at(p: Page, seconds: f64) -> Option<u64> {
     heard
 }
 
+/// The note as it stands under the words. A line separator starts a line, but no paragraph.
+priv fn Paragraph.under(q: Paragraph) -> str { if q.note.is_empty() || q.text.is_empty() { q.note.clone() } else { "\u{2028}${q.note}" } }
+
+/// Whether words that somebody selected still stand on the page, from the paragraph of that time on.
+pub fn Page.has(p: Page, time: u64, words: str) -> bool {
+    let whole = std.text.join(["${q.text}${q.under()}\n" for q in p.paragraphs], "")
+    let (start, now): (u64, u64) = (0, 0)
+    for q in p.paragraphs {
+        let end = start + q.text.len() + q.under().len() + 1
+        now = q.at ?? now
+        if now == time && start + (whole[start..].find(words) ?? whole.len()) < end { return true }
+        start = end
+    }
+    false
+}
+
 priv fn Paragraph.said(q: Paragraph) -> str {
     let text = if q.microphone && !q.text.is_empty() { "$MIC${q.text}" } else { q.text.clone() }
     if q.note.is_empty() { text } else if text.is_empty() { "[${q.note}]" } else { "$text [${q.note}]" }
@@ -214,11 +230,7 @@ fn Reader.show(mut r: Reader, page: Page, spots: [Spot], at: Option<f64>, place:
         Sys.set_image_place(r.times[i], if p.microphone { BEFORE_TITLE } else { NO_IMAGE })
         Sys.set_tag(r.times[i], Sys.length(styled).to_i64())
         Sys.append(styled, Sys.autorelease(Sys.init_styled(Sys.alloc(Sys.styled_class()), string(p.text), words)))
-        if !p.note.is_empty() {
-            // A line separator starts a line, but no paragraph.
-            let note = if p.text.is_empty() { p.note.clone() } else { "\u{2028}${p.note}" }
-            Sys.append(styled, Sys.autorelease(Sys.init_styled(Sys.alloc(Sys.styled_class()), string(note), notes)))
-        }
+        if !p.note.is_empty() { Sys.append(styled, Sys.autorelease(Sys.init_styled(Sys.alloc(Sys.styled_class()), string(p.under()), notes))) }
         Sys.append(styled, Sys.autorelease(Sys.init_styled(Sys.alloc(Sys.styled_class()), string("\n"), words)))
     }
     Sys.set_text(Sys.storage(r.text), styled)

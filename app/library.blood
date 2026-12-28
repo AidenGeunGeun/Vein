@@ -23,6 +23,15 @@ fn entries() -> Vec<Entry> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoE
     found
 }
 
+/// The transcript with this ID, if there is one. A person may have copied its file, and then nobody knows which one is meant.
+fn the_one(all: [Entry], id: str) -> Option<Entry> fails { Problem } {
+    let found = [e.clone() for e in all if e.about.id == id]
+    if found.len() > 1 { fail Problem {
+        code: "two_files", message: "Two files have the ID $id: ${found[0].path} and ${found[1].path}. Delete one, or change its ID.", next: "vein list"
+    } }
+    if found.is_empty() { .None } else { .Some(found[0].clone()) }
+}
+
 priv fn start_of(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close_quiet(move file)
@@ -66,16 +75,15 @@ fn put(about: About, title: str, text: str) needs { window.Sys, Machine } fails 
     std.sys.write_text(unfinished, text)?
     errdefer std.sys.Fs.remove(unfinished) ?? ()
     // Somebody may have copied one while this was transcribed.
-    let old = entries()?.filter { e => e.about.id == about.id }
-    if old.len() > 1 { fail two_files(old) }
+    let old = the_one(entries()?, about.id)?
     let again = "vein transcribe ${about.id}"
     let retired: Vec<Trashed> = []
     errdefer restore(mut retired) ?? ()
     if original_of(about.id)? is .Some(path) { retired.push(trash(path, again)?) }
     let name = std.path.join(library(), file_name(about.date, title))
-    if !old.is_empty() {
-        retired.push(trash(old[0].path, again)?)
-        name = old[0].path[0..old[0].path.len() - 3].clone()
+    if old is .Some(e) {
+        retired.push(trash(e.path, again)?)
+        name = e.path[0..e.path.len() - 3].clone()
     }
     place(unfinished, name)?
 }

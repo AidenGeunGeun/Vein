@@ -255,11 +255,13 @@ priv fn wrong_text_note() -> str needs { Readiness } {
 }
 @derive(std.Json) priv struct Selected { priv at: str, priv text: str }
 
-priv fn displays(move shown: Option<window.Displayed>, all: [Recording]) -> Option<Displays> {
+priv fn displays(move shown: Option<window.Displayed>, all: [Recording]) -> Option<Displays> needs { Desk, Readiness, record.Recorder, window.Sys, Machine } {
     let d = shown ?? return .None
-    let title = all[all.find_index({ r => r.id == d.id }) ?? return .None].title.clone()
+    let r = all[all.find_index({ r => r.id == d.id }) ?? return .None]
+    // The window may not have seen yet that somebody took them out of the file.
+    if d.selected is .Some((at, text)) && !page_of(r, 0).has(at, text) { d.selected = .None }
     .Some(Displays {
-        id: d.id, title, selected: if d.selected is .Some((at, text)) { .Some(Selected { at: Time { seconds: at }.text(), text }) } else { .None }
+        id: d.id, title: r.title.clone(), selected: if d.selected is .Some((at, text)) { .Some(Selected { at: Time { seconds: at }.text(), text }) } else { .None }
         reads: as_time(d.reads)
         at: as_time(d.at), playing: if d.playing { .Some(true) } else { .None }
     })
@@ -487,21 +489,22 @@ fn named(progress: schedule.Progress, ids: [str]) -> Vec<Recording> needs { Desk
     let still = if Readiness.model() is .Missing { missing } { missing.text() } else { "" }
     try {
         let all = recordings(progress)?
+        let library = entries()?
         [if all.find_index({ r => r.id == id }) is .Some(i) {
             let r = all[i].clone()
             if in_folder(r.source, id) { r.source = "" }
             if r.language == "auto" { r.language = "" }
             if r.state is .Waiting { r.note = "${r.note} $still".trim() }
-            if r.state is .Done { r.tell_original() }
+            if r.state is .Done { r.tell_original(library) }
             r
         } else { failed(id, unknown(id)) } for id in ids]
     } catch { std.sys.IoError { kind, path } => [failed(id, Problem.io(kind, path, "vein status")) for id in ids] }
 }
 
 /// Names the original of a transcript, or says why not. Most from before Vein 0.2.0 have none, which is no news.
-priv fn Recording.tell_original(mut r: Recording) needs { Desk, Readiness, record.Recorder, window.Sys, Machine } {
+priv fn Recording.tell_original(mut r: Recording, library: [Entry]) needs { window.Sys, Machine } {
     let why = try {
-        if transcript(r.id)?.for_export()?.edited { "The text was changed after the transcription. \"original\" is left out, because it still has the words from before, also those that somebody removed." }
+        if (the_one(library, r.id)? ?? fail unknown(r.id)).for_export()?.edited { "The text was changed after the transcription. \"original\" is left out, because it still has the words from before, also those that somebody removed." }
         else { r.original = original_at(r.id); "" }
     } catch {
         std.sys.IoError { kind, path } => Problem.io(kind, path, "").message
@@ -538,16 +541,10 @@ priv fn job_of_id(id: str) -> Option<Job> needs { Desk, std.sys.Env, std.sys.Fs 
 
 priv fn still_recorded(id: str) -> Problem { Problem { code: "recording", message: "Vein still records $id. Its transcript comes when that has ended.", next: "vein wait $id" } }
 
-fn two_files(found: [Entry]) -> Problem {
-    Problem { code: "two_files", message: "Two files have the ID ${found[0].about.id}: ${found[0].path} and ${found[1].path}. Delete one, or change its ID.", next: "vein list" }
-}
-
 /// The transcript of `id`, where there is one.
 priv fn transcript(id: str) -> Entry needs { Desk, Readiness, record.Recorder, Machine } fails { std.sys.IoError, Problem } {
     let job = job_of_id(id)
-    let found = entries()?.filter { e => e.about.id == id }
-    if found.len() > 1 { fail two_files(found) }
-    if !found.is_empty() { return found[0].clone() }
+    if the_one(entries()?, id)? is .Some(e) { return e }
     if running() is .Some(r) && r.id == id { fail still_recorded(id) }
     match ended(job ?? fail unknown(id)).stage {
         .Failed { problem } => fail problem.clone()

@@ -49,17 +49,19 @@ priv fn exchange(request: Request) -> Answer
         std.sys.Clock.sleep(std.time.seconds(1))
         a = if request is .Update { check, .. } { ask_through_change(check, a, before)? } else { ask_again(request)? }
     }
+    let last: Vec<str> = []
     while a is .Recordings { items } && seconds > 0 {
         let open = unfinished(items)
         if open.is_empty() { break }
         std.sys.Clock.sleep(std.time.millis(std.num.clamp(start.elapsed_ms().to_i64() / 5, 20, 50)))
         let wait = if start.elapsed_ms() >= seconds * 1000 { 0u64 } else { seconds }
-        if ask_again(.Wait { ids: open, wait })? is .Recordings { items: now } { a = .Recordings { items: updated(items, now) } }
+        if ask_again(.Wait { ids: open.clone(), wait })? is .Recordings { items: now } { a = .Recordings { items: updated(items, now) } }
+        last = open
         if wait == 0 { break }
     }
     // Somebody may have changed the text of those that were done long before the last.
-    if a is .Recordings { items } && seconds > 0 {
-        let done = [r.id.clone() for r in items if r.state is .Done]
+    if a is .Recordings { items } && !last.is_empty() {
+        let done = [r.id.clone() for r in items if r.state is .Done && !last.contains(r.id)]
         if !done.is_empty() && ask_again(.Wait { ids: done, wait: 0 })? is .Recordings { items: now } { a = .Recordings { items: updated(items, now) } }
     }
     a
@@ -84,8 +86,8 @@ priv fn ask_through_change(only_check: bool, last: Answer, before: str) -> Answe
     now ?? fail ended ?? other_version()
 }
 
-/// `items` with those that are in `now` as they are there.
+/// `items` with those that are in `now` as they are there. One that was refused stays so, also where another names the same recording.
 priv fn updated(items: [Recording], now: [Recording]) -> Vec<Recording> {
-    [if now.find_index({ n => n.id == r.id }) is .Some(i) { now[i].clone() } else { r.clone() } for r in items]
+    [if !(r.state is .Failed) && now.find_index({ n => n.id == r.id }) is .Some(i) { now[i].clone() } else { r.clone() } for r in items]
 }
 

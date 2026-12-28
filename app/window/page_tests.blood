@@ -56,3 +56,14 @@ test "the red time is that of whoever speaks: a remark has it for as long as it 
 test "what one copies says what came from the microphone" {
     assert Page { paragraphs: lecture().paragraphs[2..4].to_vec() }.text() == "[5 s missing]\n\nMic: 네, 들립니다."
 }
+
+test "selected words are on a page only where they still stand, over paragraphs and notes too" {
+    let page = Page { paragraphs: [
+        Paragraph { note: "Contains a language Vein does not know" }, Paragraph { at: .Some(5), text: "First, hold it.", note: "missing" }
+        Paragraph { at: .Some(13), text: "네, 들립니다.", microphone: true }, Paragraph { at: .Some(13), text: "Then stop." }
+    ] }
+    assert page.has(5, "First") && page.has(5, "hold it.\u{2028}missing\n네, 들") && page.has(13, "네, 들립니다.\nThen stop.\n") && page.has(13, "stop") && page.has(0, "a language")
+    page.paragraphs[1].text = "Later, hold it."
+    page.paragraphs[3].text = "First, stop."
+    assert !page.has(5, "First") && !page.has(5, "First, hold it.\u{2028}missing\n네") && page.has(5, "hold it.") && !page.has(99, "hold")
+}

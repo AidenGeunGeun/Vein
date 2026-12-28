@@ -41,7 +41,8 @@ Open Xcode once, then follow [Build it](README.md#build-it) in the README. If `x
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 
-Blood moves fast and breaks compatibility, so `workspace.blood` pins its version. `blood` fetches that one automatically.
+Blood moves fast and breaks compatibility, so `workspace.blood` pins its version. If it's missing, `blood` asks before downloading it.
+For a non-interactive build, install it first with `blood toolchain install` and the pinned version.
 
 | Command | Purpose |
 |---|---|

@@ -165,7 +165,7 @@ def label(name: str) -> str:
         return name
     cores = os.environ.get("CORES", "2")
     subprocess.run(["make", f"-j{cores}", "-C", ROOT], stdout=subprocess.DEVNULL, check=True)
-    sources = ["--", "engine", "Makefile", "workspace.blood"]
+    sources = ["--", "engine", "Makefile", "package.blood", "workspace.blood"]
 
     def git(*args: str) -> str:
         return subprocess.run(["git", "-C", ROOT, *args, *sources], capture_output=True, text=True, check=True).stdout

@@ -1,0 +1,5 @@
+/// The standalone engine is a program as well as a dependency of the app.
+Package {
+    name: "vein"
+    entry: "vein.main"
+}

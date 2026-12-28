@@ -75,7 +75,7 @@ priv fn Labels.spell(l: Labels, text: str) -> Vec<Label> {
     // A word begins with a label of its own, which is the blank unless it becomes one with the first letter.
     let all: Vec<Label> = [Label { number: BLANK, at: 0 }]
     for (at, letter) in plain(text) {
-        if l.letters.get_view(letter) is .Some(number) { all.push(Label { number: number.to_owned(), at }) } else if !decoder.is_unspaced(letter) {
+        if l.letters.get_view(letter) is .Some(number) { all.push(Label { number, at }) } else if !decoder.is_unspaced(letter) {
             let bytes: [u8] = std.text.from_scalar(letter)
             for b in bytes { all.push(Label { number: BYTES + b.to_u32(), at }) }
         }

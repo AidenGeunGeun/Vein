@@ -2,7 +2,6 @@
 Package {
     name: "vein"
     src: "."
-    entry: "vein.main"
     ffi: Ffi {
         symbols: [
             "memcpy", "mmap", "munmap",

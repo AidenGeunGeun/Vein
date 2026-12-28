@@ -168,13 +168,17 @@ fn Reader.open(delegate: Obj) -> Reader needs { Sys } {
 }
 
 /// Shows a page: at the first of the `spots` in it, or else at the `place` where one has read it, or at the paragraph that one hears `at` seconds.
+/// Where only its text has changed, one goes on reading at the same place, with the same words selected if they still stand there.
 fn Reader.show(mut r: Reader, page: Page, spots: [Spot], at: Option<f64>, place: Option<Place>) needs { Sys } {
     if r.shown == page { return }
     let other = r.shown.id != page.id
     Sys.remove(r.leaving)
     // The page of a recording that has just begun is not there yet, and of nothing there is no picture.
     let anew = other || r.shown.paragraphs != page.paragraphs
-    let condenses = anew && !Sys.is_still(Sys.transaction_class()) && Sys.visible(r.text).size.h > 0.0
+    let reads = if other || r.shown.paragraphs.is_empty() { Option<Place>.None } else { r.place() }
+    let chosen = if other { Option<Chosen>.None } else { r.choice() }
+    // Whoever reads does not want to see it go because a word was corrected.
+    let condenses = anew && (other || r.shown.paragraphs.is_empty()) && !Sys.is_still(Sys.transaction_class()) && Sys.visible(r.text).size.h > 0.0
     if condenses { r.cover(other) }
     r.hear(.None, false)
     let used = page.paragraphs.len()
@@ -217,10 +221,7 @@ fn Reader.show(mut r: Reader, page: Page, spots: [Spot], at: Option<f64>, place:
         }
         Sys.append(styled, Sys.autorelease(Sys.init_styled(Sys.alloc(Sys.styled_class()), string("\n"), words)))
     }
-    let selected = Sys.selection(r.text)
     Sys.set_text(Sys.storage(r.text), styled)
-    // A new title leaves the words selected.
-    Sys.select(r.text, if anew { Range { at: 0, len: 0 } } else { selected })
     let beside = r.labels.clone()
     // VoiceOver looks for nothing that lies in a text.
     let heard = r.labels.clone()
@@ -234,6 +235,8 @@ fn Reader.show(mut r: Reader, page: Page, spots: [Spot], at: Option<f64>, place:
     arrange(r.text)
     if other { r.go_to_top() }
     r.shown = page.clone()
+    r.choose(chosen)
+    if anew && reads is .Some(_) { r.go_back(reads) }
     r.hear(at, false)
     r.light(spots, if other { 0 } else { r.bright })
     if other {
@@ -299,21 +302,49 @@ fn Reader.place(r: Reader) -> Option<Place> needs { Sys } {
     let top = Sys.visible(r.text).at.y + TOP
     if top <= TOP { return .None }
     let first = Sys.character_at(r.text, Point { x: 0.0, y: top }).to_i64()
-    let place: Option<Place> = .None
-    for i in 0..r.shown.paragraphs.len() {
-        if Sys.tag(r.times[i]) <= first && r.shown.paragraphs[i].at is .Some(at) { place = .Some(Place { at, below: top - r.span(i).0 }) }
-    }
-    place
+    let time: Option<u64> = .None
+    for i in 0..r.shown.paragraphs.len() { if Sys.tag(r.times[i]) <= first && r.shown.paragraphs[i].at is .Some(_) { time = r.shown.paragraphs[i].at } }
+    if time is .Some(at) { .Some(Place { at, below: top - r.top_at(at) }) } else { .None }
+}
+
+/// Where the last paragraph starts that has begun by then. Both sides can begin one in the same second.
+priv fn Reader.top_at(r: Reader, time: u64) -> f64 needs { Sys } {
+    let last: Option<u64> = .None
+    for i in 0..r.shown.paragraphs.len() { if r.shown.paragraphs[i].at is .Some(at) && at <= time { last = .Some(i) } }
+    if last is .Some(i) { r.span(i).0 } else { 0.0 }
 }
 
 /// Goes to where the person has read the page that is there.
 fn Reader.go_back(r: Reader, place: Option<Place>) needs { Sys } {
     let .Some(p) = place else { return r.go_to_top() }
-    let y = 0.0
+    r.go_to(r.top_at(p.at) + p.below + EDGE, AT_ONCE)
+}
+
+/// The words that are selected: so many letters after the start of the paragraph `at` that time.
+priv struct Chosen { priv at: Option<u64>, priv after: u64, priv words: str }
+
+priv fn Reader.choice(r: Reader) -> Option<Chosen> needs { Sys } {
+    let range = Sys.selection(r.text)
+    if range.len == 0 { return .None }
+    let choice: Option<Chosen> = .None
     for i in 0..r.shown.paragraphs.len() {
-        if r.shown.paragraphs[i].at is .Some(at) && at <= p.at { y = r.span(i).0 + p.below + EDGE }
+        let start = Sys.tag(r.times[i]).to_u64()
+        if start <= range.at { choice = .Some(Chosen { at: r.shown.paragraphs[i].at, after: range.at - start, words: Sys.utf8(Sys.part(Sys.string_in(r.text), range)) ?? "" }) }
     }
-    r.go_to(y, AT_ONCE)
+    choice
+}
+
+/// Selects these words where they still stand, and else nothing.
+priv fn Reader.choose(r: Reader, choice: Option<Chosen>) needs { Sys } {
+    let range = Range { at: 0, len: 0 }
+    if choice is .Some(c) {
+        let whole = Sys.string_in(r.text)
+        for i in 0..r.shown.paragraphs.len() {
+            let there = Range { at: Sys.tag(r.times[i]).to_u64() + c.after, len: letters(c.words) }
+            if r.shown.paragraphs[i].at == c.at && there.at + there.len <= Sys.length(whole) && (Sys.utf8(Sys.part(whole, there)) ?? "") == c.words { range = there; break }
+        }
+    }
+    Sys.select(r.text, range)
 }
 
 /// As far up as macOS lets it.

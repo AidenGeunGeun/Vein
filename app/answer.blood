@@ -125,6 +125,8 @@ pub struct Recording {
     @std.Json(omit_empty) pub places: Vec<Place> = []
     @std.Json(omit_empty) pub note: str = ""
     @std.Json(omit_empty) pub path: str = ""
+    /// The file with the words and their times, as long as the transcript still says the same.
+    @std.Json(omit_empty) pub original: str = ""
     /// The file it was made from. While Vein records, what it hears now.
     @std.Json(omit_empty) pub source: str = ""
     /// The one that is heard, while Vein records it.
@@ -224,6 +226,9 @@ priv fn note(a: About) -> str {
     if a.ended != .Stopped { notes.push(a.ended.note()) }
     std.text.join(notes, " ")
 }
+
+/// The same with the times at which something is missing.
+fn About.warning(a: About) -> str { "${note(a)}${if a.missing.is_empty() { "" } else { " missing: ${std.text.join(texts(a.missing), ", ")}" }}".trim() }
 
 /// Why a recording ended before anybody stopped it.
 priv fn record.End.note(e: record.End) -> str {
@@ -478,7 +483,7 @@ priv fn Preparation.told(p: Preparation) -> GettingReady needs { Readiness } {
 fn Recording.short(r: Recording) -> Recording { Recording { language: "", path: "", source: if r.state is .Recording { r.source.clone() } else { "" }, ..r.clone() } }
 
 /// The recordings with these IDs, each in its place, or there what is wrong. Where Vein keeps the sound that has no transcript yet is nobody's.
-fn named(progress: schedule.Progress, ids: [str]) -> Vec<Recording> needs { Desk, Readiness, record.Recorder, Machine } {
+fn named(progress: schedule.Progress, ids: [str]) -> Vec<Recording> needs { Desk, Readiness, record.Recorder, window.Sys, Machine } {
     let still = if Readiness.model() is .Missing { missing } { missing.text() } else { "" }
     try {
         let all = recordings(progress)?
@@ -487,10 +492,24 @@ fn named(progress: schedule.Progress, ids: [str]) -> Vec<Recording> needs { Desk
             if in_folder(r.source, id) { r.source = "" }
             if r.language == "auto" { r.language = "" }
             if r.state is .Waiting { r.note = "${r.note} $still".trim() }
+            if r.state is .Done { r.tell_original() }
             r
         } else { failed(id, unknown(id)) } for id in ids]
     } catch { std.sys.IoError { kind, path } => [failed(id, Problem.io(kind, path, "vein status")) for id in ids] }
 }
+
+/// Names the original of a transcript, or says why not. Most from before Vein 0.2.0 have none, which is no news.
+priv fn Recording.tell_original(mut r: Recording) needs { Desk, Readiness, record.Recorder, window.Sys, Machine } {
+    let why = try {
+        if transcript(r.id)?.for_export()?.edited { "The text was changed after the transcription. \"original\" is left out, because it still has the words from before, also those that somebody removed." }
+        else { r.original = original_at(r.id); "" }
+    } catch {
+        std.sys.IoError { kind, path } => Problem.io(kind, path, "").message
+        Problem { code, message, .. } => if code == "no_original" { "" } else { message }
+    }
+    r.note = "${r.note} $why".trim()
+}
+
 fn failed(id: str, why: Problem) -> Recording { Recording { id: id.clone(), state: .Failed, error: .Some(why.clone()) } }
 
 priv const LETTERS: str = "0123456789abcdefghjkmnpqrstvwxyz"
@@ -541,8 +560,7 @@ priv const PAGE_ROOM: u64 = 20000
 /// The text as it stands in the file, below what a reader has to know first.
 priv fn read(e: Entry, from: Time, to: Option<Time>) -> Answer needs { window.Sys, Readiness, Machine } fails { std.sys.IoError } {
     let p = page(written(e.path)?, from, to, PAGE_ROOM)
-    let lacks = if e.about.missing.is_empty() { "" } else { "missing: ${std.text.join(texts(e.about.missing), ", ")}" }
-    let notes = std.text.join([n.clone() for n in ["${note(e.about)} $lacks ${wrong_text_note()}".trim(), e.about.sides.line()] if !n.is_empty()], "\n")
+    let notes = std.text.join([n.clone() for n in ["${e.about.warning()} ${wrong_text_note()}".trim(), e.about.sides.line()] if !n.is_empty()], "\n")
     let head = "# ${e.title()}\n${e.about.date}, ${e.about.length.text()}, ${e.path}${if notes.is_empty() { "" } else { "\n\n$notes" }}"
     .Transcript {
         text: "$head\n\n${p.text}"
@@ -561,22 +579,20 @@ struct Deleted { id: str, files: Vec<Trashed>, job: Option<Job> }
 
 fn delete(id: str) -> Deleted needs { Desk, Readiness, record.Recorder, window.Sys, Machine } fails { std.sys.IoError, Problem } {
     let deleted = Deleted { id: id.clone(), files: [], job: job(id) }
-    if deleted.job is .Some(job) {
-        if job.unfinished() { fail Problem { code: "not_ready", message: "The recording $id is still being transcribed.", next: "vein cancel $id" } }
-        deleted.files = forget(job)?
-        if !entries()?.any({ e => e.about.id == id }) { return deleted }
-    }
-    for file in transcript(id)?.trash()? { deleted.files.push(file.clone()) }
+    if deleted.job is .Some(job) && job.unfinished() { fail Problem { code: "not_ready", message: "The recording $id is still being transcribed.", next: "vein cancel $id" } }
+    if deleted.job is .None || entries()?.any({ e => e.about.id == id }) { deleted.files = transcript(id)?.trash()? }
+    errdefer restore(mut deleted.files) ?? ()
+    if deleted.job is .Some(job) { for file in forget(job)? { deleted.files.push(file.clone()) } }
     window.notify()
     deleted
 }
 
 /// Puts everything back where it was. False where the Trash has not all of it any more, or something else is there now.
-fn Deleted.put_back(d: Deleted, progress: schedule.Progress) -> bool needs { Desk, window.Sys, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+fn Deleted.put_back(mut d: Deleted, progress: schedule.Progress) -> bool needs { Desk, window.Sys, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     Desk.enter()
     defer Desk.leave()
     for f in d.files { if !std.sys.Fs.exists(f.there)? || std.sys.Fs.exists(f.was)? { return false } }
-    for f in d.files { std.sys.Fs.rename(f.there, f.was)? }
+    restore(mut d.files)?
     if d.job is .Some(job) { queue(job, progress)? }
     window.notify()
     true

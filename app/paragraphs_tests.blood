@@ -18,7 +18,8 @@ priv fn microphone(from: f64, text: str) -> Vec<Sentence> { sentences(.Some(.Mic
 priv fn written_down(said: Vec<Vec<Sentence>>, gaps: Vec<Span> = []) -> str {
     let all: Vec<Sentence> = []
     for side in said { for s in side { all.push(s.clone()) } }
-    std.text.join(["${p.at.seconds} ${p.words()}${if p.lost is .Some(lost) { "<${lost.until.seconds}" } else { "" }}" for p in paragraphs(move all, gaps)], "\n")
+    let missing = gaps.clone()
+    std.text.join(["${p.at.seconds} ${p.words()}${if p.lost is .Some(lost) { "<${lost.until.seconds}" } else { "" }}" for p in paragraphs(mut all, mut missing)], "\n")
 }
 
 test "a remark into a lecture stands between two sentences of it, and cuts none" {

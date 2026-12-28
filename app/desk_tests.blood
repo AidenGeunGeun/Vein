@@ -28,12 +28,12 @@ test "what Vein could not finish is there after the next start, until its transc
             // A folder where the unfinished transcript would be written.
             let obstacle = std.path.join(library(), ".unfinished")
             std.sys.Fs.make_dir_all(obstacle)?
-            for job in left { assert (try { store(job, Text { take: taken(job), length: Time { seconds: 1 }, heard: .NoSound })?; false } catch { std.sys.IoError { .. } => true, _ => ? }) }
+            for job in left { assert (try { store(job, Text { take: taken(job), samples: audio.RATE, heard: .NoSound })?; false } catch { std.sys.IoError { .. } => true, _ => ? }) }
             assert left_over().len() == 4
             assert std.sys.Fs.list(std.path.join(library(), "Audio"))?.is_empty()
             std.sys.Fs.remove_tree(obstacle)?
 
-            for job in left { store(job, Text { take: taken(job), length: Time { seconds: 1 }, heard: .NoSound })? }
+            for job in left { store(job, Text { take: taken(job), samples: audio.RATE, heard: .NoSound })? }
             assert left_over().is_empty()
             let done = entries()?
             assert done.len() == 4

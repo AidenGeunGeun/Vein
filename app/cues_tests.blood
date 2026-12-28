@@ -60,11 +60,13 @@ test "What both sides say at once is on the screen at once, and an answer never 
     let mac = read_out(.Some(.Mac), 0, "I hope that you can hear me. Then we begin.", 250)
     let lines = [c.lines.clone() for c in cues(in_order(mac, said_by(.Some(.Microphone), [("네.", 1300, 1500)])), 0)]
     assert lines == [["I hope that you can hear me.", "Mic: 네."], ["Then we begin."]]
+    let quick = in_order(said_by(.Some(.Mac), [("Ready?", 0, 300), (" Now.", 700, 900)]), said_by(.Some(.Microphone), [("Yes.", 400, 600)]))
+    assert [c.lines.clone() for c in cues(quick, 0)] == [["Ready?", "Mic: Yes."], ["Now."]]
 }
 
 test "Nothing is on the screen in a silence" {
-    let said = said_by(.None, [("So", 0, 300), (" I", 400, 500), (" think", 4000, 4300), (" so.", 4400, 4700)])
-    assert [(c.from / 16, c.until / 16, c.lines[0].clone()) for c in cues(said, 10_000 * 16)] == [(0, 1000, "So I"), (4000, 5000, "think so.")]
+    let said = said_by(.None, [("So", 0, 300), (" yes.", 1800, 2100)])
+    assert [(c.from / 16, c.until / 16, c.lines[0].clone()) for c in cues(said, 10_000 * 16)] == [(0, 1000, "So"), (1800, 2800, "yes.")]
 }
 
 test "A word longer than a line stays whole" {

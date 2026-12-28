@@ -74,6 +74,8 @@ priv const HERE_COMMAND: i64 = 43
 priv const TIMES_COMMAND: i64 = 44
 /// The arrow beside the microphone.
 priv const MICROPHONES_COMMAND: i64 = 46
+/// The button beside the one that copies.
+priv const EXPORT_COMMAND: i64 = 49
 /// In the menu of the text, and what of it is selected.
 priv const WORD_COMMAND: i64 = 45
 priv const WORDS_COMMAND: i64 = 48
@@ -152,11 +154,16 @@ priv fn add_recording(m: Obj, languages: [str], delete: str) needs { Sys } {
     let _ = add(m, Item { title: w.stop_transcribing.clone(), call: CHOOSE, tag: Command.StopTranscribing.number() })
     let _ = add(m, Item { title: w.rename.clone(), call: CHOOSE, tag: Command.Rename.number() })
     let _ = add(m, Item { title: w.reveal.clone(), call: CHOOSE, tag: Command.Reveal.number() })
-    let formats = [Item { title: title.clone(), call: CHOOSE, tag: Command.Export { format }.number() } for (title, format) in [(w.subrip, Format.Srt), (w.webvtt, .Vtt), (w.word_times, .Json)]]
-    Sys.set_tag(hang(m, menu(w.export, formats)), Command.Export { format: .Srt }.number())
+    Sys.set_tag(hang(m, export_menu()), Command.Export { format: .Srt }.number())
     let items: Vec<Item> = [Item { title: languages[i].clone(), call: CHOOSE, tag: AGAIN + i.to_i64() } for i in 0..languages.len()]
     Sys.set_tag(hang(m, menu(w.again, items)), AGAIN)
     let _ = add(m, Item { title: w.delete.clone(), call: CHOOSE, key: delete.clone(), tag: Command.Delete.number() })
+}
+
+/// What a recording can be exported as.
+priv fn export_menu() -> Obj needs { Sys } {
+    let w = WORDS
+    menu(w.export, [Item { title: title.clone(), call: CHOOSE, tag: Command.Export { format }.number() } for (title, format) in [(w.subrip, Format.Srt), (w.webvtt, .Vtt), (w.word_times, .Json)]])
 }
 
 priv fn menu(title: str, items: [Item]) -> Obj needs { Sys } {

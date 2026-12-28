@@ -146,6 +146,7 @@ pub shareable extern service Sys {
     @objc("preferredLanguages") priv fn preferred_languages(c: Class) -> Obj
     @objc("itemArray") priv fn items_of(menu: Obj) -> Obj
     @objc("isSeparatorItem") priv fn separates(item: Obj) -> bool
+    @objc("size") priv fn menu_size(menu: Obj) -> Size
     @objc("removeItem:") priv fn remove_item(menu: Obj, item: Obj)
     @objc("popUpMenuPositioningItem:atLocation:inView:") priv fn pop_up(menu: Obj, item: Option<Obj>, move at: Point, view: Obj) -> bool
     @objc("setAutoenablesItems:") priv fn set_enabling(menu: Obj, by_itself: bool)

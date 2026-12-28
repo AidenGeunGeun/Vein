@@ -8,7 +8,7 @@ namespace app
 struct Cue { from: u64, until: u64, lines: Vec<str> }
 
 /// A word, by which sentence it belongs to. `word.text` has no spaces around it, `gap` counts the one before it, and after a `last` one words are missing.
-priv struct Timed { priv word: vein.Word, priv sentence: u64, priv microphone: bool, priv width: u64, priv gap: u64, priv last: bool }
+priv struct Timed { priv word: vein.Word, priv sentence: u64, priv device: Option<record.Device>, priv width: u64, priv gap: u64, priv last: bool }
 
 /// Columns of a line. A Korean, Chinese or Japanese letter takes two.
 priv const COLUMNS: u64 = 42
@@ -39,7 +39,7 @@ fn cues(said: [Sentence], samples: u64) -> Vec<Cue> {
             if microphone { mic = start } else { mac = start }
             words.push(Timed {
                 width: std.text.str_width(text), gap: if spaced || line.starts_with(" ") { 1 } else { 0 }
-                word: vein.Word { text, start, end: std.num.max(start, w.end) }, sentence: i, microphone
+                word: vein.Word { text, start, end: std.num.max(start, w.end) }, sentence: i, device: said[i].device
                 last: j + 1 == said[i].words.len() && said[i].lost is .Some(_)
             })
             spaced = line.ends_with(" ")
@@ -116,10 +116,10 @@ priv fn ends(words: [Timed], samples: u64) -> Vec<u64> {
 /// What it costs to end a cue before each word: something only inside of a sentence, on each side.
 priv fn cuts(words: [Timed]) -> Vec<f64> {
     let all = Vec.filled(words.len() + 1, 0.0)
-    for microphone in [false, true] {
+    for device in [Option<record.Device>.None, .Some(.Mac), .Some(.Microphone)] {
         let before: Option<u64> = .None
         for i in 0..words.len() {
-            if words[i].microphone != microphone { continue }
+            if words[i].device != device { continue }
             if before is .Some(b) { for at in b + 1..=i { all[at] += cut(words[b], words[i]) } }
             before = .Some(i)
         }
@@ -172,23 +172,23 @@ priv fn cost(own: [Timed], next: u64) -> Option<f64> {
 /// Whether one side goes on with a new sentence after the other has spoken, which would then stand below what was said after it.
 priv fn answered(own: [Timed]) -> bool {
     for i in 1..own.len() {
-        if own[i].microphone == own[i - 1].microphone { continue }
-        for j in 1..=i { if own[i - j].microphone == own[i].microphone { if own[i - j].sentence != own[i].sentence { return true }; break } }
+        if own[i].device == own[i - 1].device { continue }
+        for j in 1..=i { if own[i - j].device == own[i].device { if own[i - j].sentence != own[i].sentence { return true }; break } }
     }
     false
 }
 
-/// What one side says in a cue, and what stands before it. Without a mark it is the Mac, or nobody knows. A line without one below the
-/// microphone's is still the microphone, so there the Mac has one too.
+/// What one side says in a cue, and what stands before it. Each cue is read by itself, so there both sides have a mark in every one. A line
+/// without a mark goes on with the one above. In a recording that was not heard apart nothing has one.
 priv struct Turn { priv mark: str, priv words: Vec<Timed> }
 
 /// First whoever begins.
 priv fn sides(own: [Timed]) -> Vec<Turn> {
-    let all: Vec<Turn> = [Turn { mark: if own[0].microphone { window.MIC } else { "" }, words: [] }]
+    let all: Vec<Turn> = []
     for w in own {
-        if own[0].microphone == w.microphone { all[0].words.push(w.clone()); continue }
-        if all.len() == 1 { all.push(Turn { mark: if w.microphone { window.MIC } else { "Mac: " }, words: [] }) }
-        all[1].words.push(w.clone())
+        let i = if w.device == own[0].device { 0 } else { 1 }
+        if i == all.len() { all.push(Turn { mark: match w.device { .None => "", .Some(.Mac) => "Mac: ", .Some(.Microphone) => window.MIC }, words: [] }) }
+        all[i].words.push(w.clone())
     }
     all
 }

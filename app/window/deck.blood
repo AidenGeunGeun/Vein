@@ -1,12 +1,13 @@
 /// The foot of the page one reads: play or pause, how far one is and how long it all is, and how fast. The line over it is the position.
-/// The button that copies the text stands at the top of the page.
+/// The buttons that copy and export the text stand at the top of the page.
 namespace window
 
 /// What the foot says: the place and how long it all is, or why nothing can be heard.
 @derive(Eq) priv struct Said { plays: bool = false, speed: u64 = 0, words: str = "", length: str = "" }
 
-/// `track` is where the mouse takes hold of the line, and `held` the place under the finger. `told` is what the foot says already.
-struct Deck { room: Obj, play: Button, clock: Obj, length: Obj, speed: Obj, line: Vein, track: Obj, copy: Button, held: Option<f64> = .None, told: Said = Said {} }
+/// `track` is where the mouse takes hold of the line, and `held` the place under the finger. `told` is what the foot says already. `formats` is the menu
+/// of the `export` button.
+struct Deck { room: Obj, play: Button, clock: Obj, length: Obj, speed: Obj, line: Vein, track: Obj, copy: Button, export: Button, formats: Obj, held: Option<f64> = .None, told: Said = Said {} }
 
 priv const COPY_SYMBOL: str = "doc.on.doc"
 
@@ -15,15 +16,18 @@ fn Deck.open(room: Obj, delegate: Obj) -> Deck needs { Sys } {
     let d = Deck {
         room, play: Button.symbol(PLAY_COMMAND, delegate), clock: written(delegate, CHOOSE, "Medium"), length: label("Regular", QUIET)
         speed: written(delegate, CHOOSE, "Medium"), line: Vein.open(), track: track(delegate, w.position), copy: Button.symbol(Command.Copy.number(), delegate)
+        export: Button.symbol(EXPORT_COMMAND, delegate), formats: export_menu()
     }
     Sys.set_tint(d.play.inside, color(INK))
     d.copy.name(COPY_SYMBOL, w.copy)
+    d.export.name("square.and.arrow.up", w.export)
+    let _ = Sys.retain(d.formats)
     rest(d.clock, INK)
     Sys.set_tag(d.clock, HERE_COMMAND)
     Sys.set_tag(d.speed, SPEED_COMMAND)
     Sys.set_tip(d.speed, string(w.speed))
     Sys.add(room, d.line.room)
-    for view in [d.track, d.play.view, d.clock, d.length, d.speed, d.copy.view] {
+    for view in [d.track, d.play.view, d.clock, d.length, d.speed, d.export.view, d.copy.view] {
         unseen(view)
         Sys.add(room, view)
     }
@@ -49,11 +53,22 @@ fn Deck.arrange(mut d: Deck, p: Player, form: Form, there: bool) needs { Sys } {
 /// Where the room beside it begins.
 fn Deck.end(d: Deck) -> f64 needs { Sys } { let last = Sys.frame(d.length); last.at.x + last.size.w + INSET }
 
-/// Offers to copy the text, where there is one.
+/// Offers to copy and export the text, where there is one.
 fn Deck.offer(d: Deck, there: bool) needs { Sys } {
     let all = Sys.frame(d.room).size
-    stand(d.copy.view, if there { .Some(square(all.w - INSET - ICON + AROUND, all.h - (TOP + ICON) / 2.0, ICON)) } else { .None }, LEFT + BELOW)
+    let (x, y) = (all.w - INSET - ICON + AROUND, all.h - (TOP + ICON) / 2.0)
+    for (button, at) in [(d.copy, x), (d.export, x - AROUND - ICON)] { stand(button.view, if there { .Some(square(at, y, ICON)) } else { .None }, LEFT + BELOW) }
 }
+
+/// Whether the text can be exported now. It can still be read where a search has left out its row.
+fn Deck.allow_export(d: Deck, on: bool) needs { Sys } {
+    if !on { shade(d.export.view, 0.0) }
+    Sys.set_enabled(d.export.view, on)
+    fade(d.export.inside, if on { 1.0 } else { FAINT }, APPEAR)
+}
+
+/// Opens the menu below its button. It ends where the button does, because that stands near the edge of the window.
+fn Deck.choose_format(d: Deck) needs { Sys } { let _ = Sys.pop_up(d.formats, .None, Point { x: ICON - Sys.menu_size(d.formats).w, y: ICON + 4.0 }, d.export.view) }
 
 /// Shows how far the sound is.
 fn Deck.tell(mut d: Deck, p: Player, feel: Feel) needs { Sys } {

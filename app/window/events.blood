@@ -169,6 +169,7 @@ fn Window.ours(mut w: Window, e: Obj) -> Option<Event> needs { Sys, std.sys.Fs }
             // Looking for something once more begins to edit the field anew.
             STAY_COMMAND => { if Sys.editor(w.find.field) is .None { w.stay() }; .None }
             MICROPHONES_COMMAND => { w.buttons.choose_microphone(w.foot.microphones); .None }
+            EXPORT_COMMAND => { w.deck.choose_format(); .None }
             LANGUAGE_COMMAND => { w.choose_language(); .None }
             INTRODUCE_COMMAND => { w.copy_introduction(); .None }
             DAILY_COMMAND => { look_daily(!looks_daily()); .None }

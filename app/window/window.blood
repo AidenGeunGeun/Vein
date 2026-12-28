@@ -211,7 +211,11 @@ pub fn Window.visible(w: Window) -> bool needs { Sys } { Sys.is_visible(w.frame)
 pub fn Window.seen(w: Window) -> bool needs { Sys } { Sys.seen(w.frame) & VISIBLE != 0 }
 priv const VISIBLE: u64 = 2
 
-fn Window.mark(w: Window) needs { Sys } { w.list.mark(w.by_key && Sys.focused(w.frame).raw == w.list.table.raw) }
+/// Shows which recording is selected, and whether there is one to export.
+fn Window.mark(w: Window) needs { Sys } {
+    w.list.mark(w.by_key && Sys.focused(w.frame).raw == w.list.table.raw)
+    w.deck.allow_export(w.list.selected() is .Some(_))
+}
 
 /// The ID of the recording that is selected. Where a search leaves that out, it is the one that one still reads, or has come from.
 pub fn Window.selected(w: Window) -> Option<str> needs { Sys } {

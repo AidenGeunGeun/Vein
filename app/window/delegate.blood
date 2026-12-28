@@ -240,8 +240,8 @@ priv fn can_choose(this: Obj, item: Obj) -> bool needs { Sys } {
     if !from_row {
         let typing = Sys.focused(Sys.window(table))
         if wanted == Command.Copy.number() && words_chosen(typing) { return true }
-        // In a field ⌘⌫ deletes what was typed, not the recording.
-        if Sys.is_a(typing, Sys.text_view_class()) && Sys.is_editable(typing) { return false }
+        // In a field ⌘⌫ deletes what was typed, not the recording. What only shows or exports that one is safe there.
+        if !(Command.of(Sys.tag(item)) is .Export { .. } | .Reveal) && Sys.is_a(typing, Sys.text_view_class()) && Sys.is_editable(typing) { return false }
     }
     let .Some(row) = meant(table) else { return wanted == Command.Copy.number() && Sys.length(Sys.string_in(parts(this).text)) > 0 }
     Sys.is_visible(Sys.window(table)) && kept(row)[1..].any({ c => Sys.integer(c) == wanted })

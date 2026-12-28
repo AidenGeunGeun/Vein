@@ -106,8 +106,9 @@ fn Buttons.arrange(b: Buttons, foot: Foot, form: Form, finding: bool, beside: f6
         haze(name, empty)
     }
     stand(b.sidebar.view, if empty || finding { .None } else { .Some(square(LIGHTS, top, ICON)) }, BELOW)
-    // Beside the button that copies, or that closes the stage.
-    let update = Rect { at: Point { x: all.w - INSET - ICON - EDGE - UPDATE_ROOM.w, y: all.h - (TOP + UPDATE_ROOM.h) / 2.0 }, size: UPDATE_ROOM }
+    // Beside the buttons that copy and export, or the one that closes the stage.
+    let others = if empty { ICON } else { 2.0 * ICON + AROUND }
+    let update = Rect { at: Point { x: all.w - INSET - others - EDGE - UPDATE_ROOM.w, y: all.h - (TOP + UPDATE_ROOM.h) / 2.0 }, size: UPDATE_ROOM }
     stand(b.update.button.view, if foot.update { .Some(update) } else { .None }, LEFT + BELOW)
 
     let clock = size_of(b.clock, foot.clock ?? "")

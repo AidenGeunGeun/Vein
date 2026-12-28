@@ -27,15 +27,18 @@ test "A subtitle file has the numbers, times and signs that its players expect" 
     assert webvtt(cues([], 16_000)) == "WEBVTT\n\n"
 }
 
-/// What each side says in the cues: the line below a marked one goes on with its side, unless it has another mark.
+/// What each side says in the cues, read one by one: the first line of each has a mark, and one without goes on with it.
 priv fn sides_in(cues: [Cue]) -> (str, str) {
     let (mac, mic) = ("", "")
     for c in cues {
-        let microphone = false
-        for line in c.lines {
-            if line.starts_with("Mic: ") { microphone = true } else if line.starts_with("Mac: ") { microphone = false }
+        let mark = c.lines[0][0..5]
+        for i in 0..c.lines.len() {
+            let line = c.lines[i]
+            let marked = line.starts_with("Mic: ") || line.starts_with("Mac: ")
+            assert if i == 0 { marked } else { !line.starts_with(mark) }
+            if marked { mark = line[0..5] }
             let text = line.replace("Mic: ", "").replace("Mac: ", "").replace(" ", "")
-            if microphone { mic.push(text) } else { mac.push(text) }
+            if mark == "Mic: " { mic.push(text) } else { mac.push(text) }
         }
     }
     (mac, mic)
@@ -79,12 +82,29 @@ test "A cue neither outlasts its limit to meet the next one, nor the recording" 
 test "What both sides say at once is on the screen at once, and an answer never stands after what followed it" {
     let mac = read_out(.Some(.Mac), 0, "I hope that you can hear me. Then we begin.", 250)
     let lines = [c.lines.clone() for c in cues(in_order(mac, said_by(.Some(.Microphone), [("네.", 1300, 1500)])), 60_000 * 16)]
-    assert lines == [["I hope that you can hear me.", "Mic: 네."], ["Then we begin."]]
+    assert lines == [["Mac: I hope that you can hear me.", "Mic: 네."], ["Mac: Then we begin."]]
     let quick = in_order(said_by(.Some(.Mac), [("Ready?", 0, 300), (" Now.", 700, 900)]), said_by(.Some(.Microphone), [("Yes.", 400, 600)]))
-    assert [c.lines.clone() for c in cues(quick, 60_000 * 16)] == [["Ready?", "Mic: Yes."], ["Now."]]
-    // Without its mark the second line would be the microphone's.
+    assert [c.lines.clone() for c in cues(quick, 60_000 * 16)] == [["Mac: Ready?", "Mic: Yes."], ["Mac: Now."]]
     let asked = in_order(said_by(.Some(.Mac), [("Yes.", 400, 600)]), said_by(.Some(.Microphone), [("Ready?", 0, 300)]))
     assert [c.lines.clone() for c in cues(asked, 60_000 * 16)] == [["Mic: Ready?", "Mac: Yes."]]
+}
+
+test "Every cue says which side it is, once for each, and says nothing where that is not known" {
+    let text = "We compare the measured speed with the 표에 있는 값 and correct it for the wind before the next run."
+    for (device, mark) in [(Option<record.Device>.None, ""), (.Some(.Mac), "Mac: "), (.Some(.Microphone), "Mic: ")] {
+        let all = cues(read_out(device, 0, text, 200), 60_000 * 16)
+        assert all.len() == 2 && all.any({ c => c.lines.len() == 2 })
+        for c in all { for i in 0..c.lines.len() {
+            assert std.text.str_width(c.lines[i]) <= 42
+            assert c.lines[i].starts_with(mark) == (i == 0 || mark.is_empty())
+            assert !mark.is_empty() || !c.lines[i].contains(": ")
+        } }
+    }
+    // 38 columns have room for a line, but not together with their mark.
+    let full = "Nobody expected the glider to land so."
+    assert [c.lines.clone() for c in cues(read_out(.None, 0, full, 200), 60_000 * 16)] == [[full.clone()]]
+    let marked = cues(read_out(.Some(.Mac), 0, full, 200), 60_000 * 16)
+    assert marked.len() == 1 && marked[0].lines.len() == 2 && marked[0].lines[0].starts_with("Mac: Nobody")
 }
 
 test "Nothing is on the screen in a silence" {

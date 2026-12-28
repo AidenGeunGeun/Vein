@@ -15,7 +15,7 @@ Package {
             "vein_height", "vein_mark", "vein_displayed", "NSRectFillListUsingOperation", "isHiddenOrHasHiddenAncestor", "rectOfRow:",
             "replaceLayoutManager:", "addTemporaryAttribute:value:forCharacterRange:", "removeTemporaryAttribute:forCharacterRange:",
             "bezierPathWithRoundedRect:xRadius:yRadius:", "setFill", "NSLayoutManager", "trashItemAtURL:resultingItemURL:error:", "localizedDescription", "undoManager",
-            "registerUndoWithTarget:selector:object:", "setActionName:", "vein_put_back", "vein_delete_again", "vein_retitle", "NSBeep", "itemArray", "setContentSize:", "isSeparatorItem", "removeItem:", "popUpMenuPositioningItem:atLocation:inView:", "close",
+            "registerUndoWithTarget:selector:object:", "setActionName:", "vein_put_back", "vein_delete_again", "vein_retitle", "NSBeep", "itemArray", "setContentSize:", "isSeparatorItem", "removeItem:", "popUpMenuPositioningItem:atLocation:inView:", "size", "close",
             "keyWindow", "setDoubleAction:", "vein_clicked_twice", "dictionaryForKey:", "allKeys", "objectForKey:", "abortEditing", "vein_opens",
             "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "sel_registerName", "objc_allocateClassPair",
             "class_addMethod", "objc_registerClassPair", "objc_getClass", "objc_setAssociatedObject", "objc_getAssociatedObject",

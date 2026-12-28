@@ -258,11 +258,14 @@ test "what is taken back is saved, also after the next start, until somebody wan
                 let _ = carry_out(progress, wish(again, false))
                 assert named(progress, [again.clone()])[0].state is .Done
                 // A copy that is taken in for this would go when it is taken back.
-                assert import(progress, again, .None, .None, true, true).error is .Some(p) && p.code == "not_kept"
+                assert import(progress, again, .None, .None, true, true).error is .Some(p) && p.code == "not_kept" && !p.next.contains("transcribe")
                 let _ = carry_out(progress, .Cancel { id: .Some(again.clone()) })
                 std.sys.Fs.rename("${home.path()}/a.wav", "${home.path()}/b.wav")?
-                let _ = carry_out(progress, wish(again, true))
+                let failed = import(progress, again, .None, .None, false, true)
+                assert failed.error is .Some(p) && p.code == "no_such_file" && p.next == "vein transcript $again"
                 std.sys.Fs.rename("${home.path()}/b.wav", "${home.path()}/a.wav")?
+                // Repeating a read after a failed replacement must not schedule another replacement.
+                assert !import(progress, again, .None, .None, false, false).unfinished()
                 assert import(progress, again, .None, .None, true, true).error is .Some(p) && p.code == "not_kept"
                 let _ = carry_out(progress, .Cancel { id: .Some(again.clone()) })
                 // Repeating a command changes nothing, also where the sound is in the library already.

@@ -162,7 +162,10 @@ priv fn recordings_with_files(progress: schedule.Progress) -> (Vec<Recording>, V
             r.state = j.state
             r.progress = j.progress
             r.ready_in = j.ready_in.clone()
-            r.error = j.error.clone()
+            // A failed replacement still has a readable transcript. Don't suggest starting over.
+            if j.error is .Some(problem) {
+                r.error = .Some(Problem { message: "The last attempt to transcribe again failed. ${problem.message}", next: "vein transcript ${r.id}", ..problem.clone() })
+            }
         }
         all.push(r)
     }
@@ -611,8 +614,11 @@ fn Deleted.put_back(mut d: Deleted, progress: schedule.Progress) -> bool needs {
 priv fn ask_for(progress: schedule.Progress, id: str, language: Option<Language>, force: bool, keep: bool)
     needs { Desk, Readiness, record.Recorder, window.Sys, audio.Sys, Machine } fails { std.sys.IoError, Problem }
 {
-    let job = if job_of_id(id) is .Some(j) && !(running() is .Some(r) && r.id == id) { ended(j) } else {
-        let e = transcript(id)?
+    if running() is .Some(r) && r.id == id { fail still_recorded(id) }
+    let prior = job_of_id(id)
+    // An earlier attempt to replace a transcript can have failed. Its job is not permission to overwrite edits.
+    let current = the_one(entries()?, id)?
+    let job = if current is .Some(e) {
         // Folders and files get this name.
         if !is_id(id) { fail Problem { code: "bad_id", message: "Restore the original eight-character ID in the header of ${e.path}.", next: "vein list" } }
         let before = Language { code: e.about.language.clone() }
@@ -622,11 +628,14 @@ priv fn ask_for(progress: schedule.Progress, id: str, language: Option<Language>
             id: id.clone(), title: e.title(), source: e.about.source.clone(), date: e.about.date.clone(), language: if before.code == "auto" { .None } else { .Some(before) }, stage: .Saved
             length: .Some(e.about.length), gaps: e.about.gaps.clone(), ended: e.about.ended
         }
-    }
+    } else { ended(prior ?? fail unknown(id)) }
     let ours = job.kept() || in_library(job.source, id, job.date)
     // What Vein takes in belongs to a recording that waits for its first transcript. Any other could lose it when that is taken back.
-    if keep && !ours && (job.unfinished() || has_transcript(id)) {
-        fail Problem { code: "not_kept", message: "Vein takes in the sound only of what has no transcript and does not wait for one.", next: "vein transcribe ${shell(job.source)} --keep" }
+    if keep && !ours && (job.unfinished() || current is .Some(_)) {
+        fail Problem {
+            code: "not_kept", message: "Use --keep before the first transcription starts."
+            next: if current is .Some(_) { "vein transcript $id" } else { "vein wait $id" }
+        }
     }
     if job.unfinished() { return }
     // This may wait until the person has let Vein into a folder, and holds up nobody else.

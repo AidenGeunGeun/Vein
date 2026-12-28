@@ -199,6 +199,8 @@ player. How each kind of file fared is in [evidence.md](evidence.md).
 - Repeating a command is safe: what has a transcript keeps it, unless `--force` or another `--language` is given. `source` says what a
   recording shall hear from now on, not what to switch. The old side goes only when the new one is heard. If that takes longer than 3 s both
   go on, and `next` is the same command.
+- If a second transcription failed, `state` reports that failure. `vein transcript ID` still reads the saved text.
+  A plain `vein transcribe ID` won't retry the replacement. `--keep` is for bringing in audio before the first transcription.
 - What changes, ends or deletes something needs an ID. `quit` refuses while there is work. Deleting moves to the Trash.
 - A command that waits for transcripts returns after 50 s, or what `--wait` says, and `next` waits on (opinion, set below common timeouts).
 - `status` says under `displays` what the person has open, has selected and reads, or null, and never names the newest recording instead.

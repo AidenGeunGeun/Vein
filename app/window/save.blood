@@ -1,0 +1,54 @@
+/// The panel and the questions around a file that the person exports.
+namespace window
+
+/// What a transcript can be exported as.
+@derive(Copy, Eq, std.Json) pub enum Format { Srt, Vtt, Json }
+pub const FORMATS: [Format; 3] = [.Srt, .Vtt, .Json]
+/// How the name of such a file ends.
+pub fn Format.ending(f: Format) -> str { match f { .Srt => ".srt", .Vtt => ".vtt", .Json => ".json" } }
+
+/// Where the person wants a file, or none where they cancel. The panel itself asks before it gives the place of another file.
+pub fn choose_place(title: str, format: Format) -> Option<str> needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let panel = Sys.save_panel(Sys.save_panel_class())
+    let ending = format.ending()
+    Sys.allow_types(panel, array([Sys.type_of_ending(Sys.type_class(), string(ending[1..].clone()))]))
+    Sys.suggest(panel, string("$title$ending"))
+    if Sys.run(panel) == OK { .Some(place_of(Sys.place(panel))) } else { .None }
+}
+
+/// Writes a file where the person has chosen, all of it or nothing. Says why where macOS refuses.
+pub fn write_file(path: str, content: str) -> Option<str> needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let why: Option<Obj> = .None
+    if Sys.write(string(content), string(path), true, UTF8, mut why) { return .None }
+    .Some(if why is .Some(e) { Sys.utf8(Sys.words_of(e)) ?? "" } else { "" })
+}
+
+/// Tells the person why something did not work.
+pub fn tell(what: str, why: str) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let _ = Sys.run(alert(what, why))
+}
+
+/// Whether the person wants to go on. Return does nothing here, so nobody does by accident.
+pub fn agrees(what: str, why: str, yes: str) -> bool needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    let a = alert(what, why)
+    Sys.set_key(Sys.add_button(a, string(yes)), string(""))
+    let _ = Sys.add_button(a, string(WORDS.cancel))
+    Sys.run(a) == FIRST
+}
+/// The first button of an alert.
+priv const FIRST: i64 = 1000
+
+priv fn alert(what: str, why: str) -> Obj needs { Sys } {
+    let a = Sys.autorelease(Sys.new(Sys.alert_class()))
+    Sys.set_message(a, string(what))
+    Sys.set_reason(a, string(why))
+    a
+}

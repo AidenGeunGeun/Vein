@@ -532,6 +532,16 @@ pub shareable extern service Sys {
     @objc("URLs") priv fn urls(p: Obj) -> Obj
     @objc_class("UTType") priv fn type_class() -> Class
     @objc("typeWithIdentifier:") priv fn file_type(c: Class, name: Obj) -> Obj
+    @objc("typeWithFilenameExtension:") priv fn type_of_ending(c: Class, ending: Obj) -> Obj
+    @objc_class("NSSavePanel") priv fn save_panel_class() -> Class
+    @objc("savePanel") priv fn save_panel(c: Class) -> Obj
+    @objc("setNameFieldStringValue:") priv fn suggest(p: Obj, name: Obj)
+    @objc("URL") priv fn place(p: Obj) -> Obj
+    @objc("writeToFile:atomically:encoding:error:") priv fn write(text: Obj, path: Obj, whole: bool, encoding: u64, mut why: Option<Obj>) -> bool
+    @objc_class("NSAlert") priv fn alert_class() -> Class
+    @objc("setMessageText:") priv fn set_message(a: Obj, text: Obj)
+    @objc("setInformativeText:") priv fn set_reason(a: Obj, text: Obj)
+    @objc("addButtonWithTitle:") priv fn add_button(a: Obj, title: Obj) -> Obj
 
     @c_symbol("vein_arrived") priv fn arrived_code() -> std.ffi.CFn<fn(u64, Option<Obj>, Option<Obj>)>
     @c_symbol("vein_reopened") priv fn reopened_code() -> std.ffi.CFn<fn(Obj, Selector, Obj, bool) -> bool>

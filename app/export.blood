@@ -1,0 +1,35 @@
+/// A transcript as a file for other programs. The app makes what is in it, and the command writes it where its caller may write.
+namespace app
+
+/// The file that somebody named. Its ending says what they want.
+@derive(std.Json) pub struct Destination { pub path: str, pub format: window.Format }
+
+impl cli.Value for Destination {
+    fn kind() -> cli.Kind { .One }
+    fn choices() -> Vec<str> { [] }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
+        let path = texts[texts.len() - 1].clone()
+        for format in window.FORMATS { if path.lower().ends_with(format.ending()) { return Destination { path, format } } }
+        fail cli.ValueError { text: path, expected: "must end in .srt, .vtt or .json" }
+    }
+}
+
+/// Writes a file that is not there yet. Nobody ever sees a part of it.
+fn save_new(path: str, content: str) needs { std.sys.Fs, std.sys.Random } fails { Problem } {
+    let folder = std.path.parent(path) ?? "."
+    if folder.is_empty() { folder = "." }
+    let unfinished = std.path.join(folder, ".${new_id() ?? "vein"}.unfinished")
+    try {
+        errdefer std.sys.Fs.remove(unfinished) ?? ()
+        std.sys.Fs.write(unfinished, std.bytes.of_str(content))?
+        // Not every volume has links, so an empty file takes the name first. It fails where there is something already.
+        std.sys.Fs.close(std.sys.Fs.open(path, .ReadWriteCreateNew)?)?
+        errdefer std.sys.Fs.remove(path) ?? ()
+        std.sys.Fs.rename(unfinished, path)?
+    } catch { std.sys.IoError { kind, .. } => fail match kind {
+        .Exists => Problem { code: "file_exists", message: "There is a file $path already, and vein export replaces none. Name another.", next: "" }
+        .NotFound | .NotDir => Problem { code: "no_such_folder", message: "There is no folder $folder.", next: "" }
+        .Denied | .NotPermitted => Problem { code: "not_allowed", message: "The program that runs this command may not write in $folder. Name a file in another folder.", next: "" }
+        _ => Problem { code: "system", message: "$path: ${kind.message()}.", next: "" }
+    } }
+}

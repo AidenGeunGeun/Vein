@@ -1,0 +1,235 @@
+/// Subtitles: the words of a transcript, cut into cues that one can read while they are said, and written as SubRip or WebVTT.
+///
+/// No cue overlaps another one, because video editors and some players then drop one of the two. So what both sides say at the same time
+/// shares a cue, with a line for each.
+namespace app
+
+/// What is on the screen from one moment to another, in samples.
+struct Cue { from: u64, until: u64, lines: Vec<str> }
+
+/// A word, by which sentence it belongs to. `word.text` has no line breaks, and `gap` says whether a space stands before it.
+priv struct Spoken { priv word: vein.Word, priv sentence: u64, priv microphone: bool, priv width: u64, priv gap: u64 }
+
+/// Columns of a line. A Korean, Chinese or Japanese letter takes two.
+priv const COLUMNS: u64 = 42
+/// How long a cue is there at most, and at least where nothing follows sooner.
+priv const LONGEST_CUE: u64 = 7 * audio.RATE
+priv const SHORTEST_CUE: u64 = audio.RATE
+/// Even where the words of several cues have one time, each of them is there for a moment.
+priv const MOMENT: u64 = audio.RATE / 10
+/// Columns that one reads in a second.
+priv const READ: u64 = 20
+/// After such a silence of both sides a new cue begins.
+priv const BREATH: u64 = audio.RATE
+
+/// The cues of what is said, in its order, in a recording of so many samples.
+fn cues(said: [Sentence], samples: u64) -> Vec<Cue> {
+    let words: Vec<Spoken> = []
+    for i in 0..said.len() {
+        for w in said[i].words {
+            let text = one_line(w.text)
+            if text.trim().is_empty() { continue }
+            words.push(Spoken {
+                width: std.text.str_width(text.trim()), gap: if text.starts_with(" ") { 1 } else { 0 }
+                word: vein.Word { text, start: w.start, end: std.num.max(w.start, w.end) }, sentence: i, microphone: said[i].device == .Some(.Microphone)
+            })
+        }
+    }
+    // Words of one moment stay as they are.
+    words.sort_by({ (a: Spoken, b: Spoken) -> Ordering => a.word.start.cmp(b.word.start) })
+    let ends = ends(words)
+    let all: Vec<Cue> = []
+    let free: u64 = 0
+    for i in 0..ends.len() {
+        let own = words[if i > 0 { ends[i - 1] } else { 0 }..ends[i]]
+        let from = std.num.max(own[0].word.start, free)
+        let (end, columns) = (from, 0u64)
+        for w in own { end = std.num.max(end, w.word.end); columns += w.width + w.gap }
+        let next = if ends[i] < words.len() { words[ends[i]].word.start } else { std.num.max(samples, end) }
+        let read = from + std.num.max(SHORTEST_CUE, columns * audio.RATE / READ)
+        let until = std.num.min(from + LONGEST_CUE, std.num.max(end, read))
+        // A shorter gap would only flicker.
+        if next < until + audio.RATE / 4 { until = std.num.max(from + MOMENT, next) }
+        all.push(Cue { from, until, lines: laid_out(own) })
+        free = until
+    }
+    all
+}
+
+priv fn one_line(text: str) -> str {
+    let out = ""
+    for c in text.chars() { out.push_char(if c < 32 || std.text.is_whitespace(c) { std.text.Char(32) } else { c }) }
+    out
+}
+
+/// Where each cue ends, so that all of them together cost least.
+priv fn ends(words: [Spoken]) -> Vec<u64> {
+    let cuts = cuts(words)
+    // For the words before each place: what they cost, and where their last cue begins.
+    let best: Vec<(f64, u64)> = Vec.filled(words.len() + 1, (f64.INFINITY, 0u64))
+    best[0] = (0.0, 0)
+    for from in 0..words.len() {
+        let said_until = words[from].word.end
+        for to in from + 1..=words.len() {
+            let own = words[from..to]
+            let last = own[own.len() - 1].word
+            if last.start > said_until + BREATH { break }
+            said_until = std.num.max(said_until, last.end)
+            if own.len() > 1 && said_until > own[0].word.start + LONGEST_CUE { break }
+            let cost = best[from].0 + cuts[to] + (cost(own, if to < words.len() { words[to].word.start } else { u64.MAX }) ?? break)
+            if cost < best[to].0 { best[to] = (cost, from) }
+        }
+    }
+    let ends: Vec<u64> = []
+    let at = words.len()
+    while at > 0 { ends.push(at); at = best[at].1 }
+    ends.reverse()
+    ends
+}
+
+/// What it costs to end a cue before each word: something only inside of a sentence, on each side.
+priv fn cuts(words: [Spoken]) -> Vec<f64> {
+    let all = Vec.filled(words.len() + 1, 0.0)
+    for microphone in [false, true] {
+        let before: Option<u64> = .None
+        for i in 0..words.len() {
+            if words[i].microphone != microphone { continue }
+            if before is .Some(b) { for at in b + 1..=i { all[at] += cut(words[b], words[i]) } }
+            before = .Some(i)
+        }
+    }
+    all
+}
+
+/// How bad it is to part two words that follow each other.
+priv fn cut(a: Spoken, b: Spoken) -> f64 {
+    if a.sentence != b.sentence { return 0.0 }
+    let (text, next) = (a.word.text.trim(), b.word.text.trim())
+    let (last, first) = (char_at(text, text.floor_char_boundary(text.len() - 1)), char_at(next, 0))
+    if CLAUSE.contains(last) { return 3.0 }
+    if b.gap == 0 && (CLINGING.contains(first) || OPENING.contains(last)) { return 40.0 }
+    // Between Japanese letters of one kind there is probably a word, and hiragana after others is its ending or a particle.
+    if b.gap == 0 && first >= "ァ" && first <= "ヿ" && last >= "ァ" && last <= "ヿ" { return 40.0 }
+    if b.gap == 0 && first >= "ぁ" && first < "ァ" { return 20.0 }
+    if b.word.start > a.word.end + audio.RATE / 3 { 5.0 } else { 10.0 }
+}
+priv const CLAUSE: str = ",;:،؛、，；：…—–"
+priv const OPENING: str = "(「『（《〈【“‘"
+/// What cannot begin a line, because it only ends a syllable.
+priv const CLINGING: str = "ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮー々"
+
+/// What a cue costs by itself, where the next one begins at `next`. None where it has no room for these words: two lines for one side, or one
+/// for each.
+priv fn cost(own: [Spoken], next: u64) -> Option<f64> {
+    let first = own[0].word.start
+    let (columns, more, cost): (u64, u64, f64) = (0, 0, 0.0)
+    let sides = sides(own)
+    for side in sides {
+        for i in 0..side.len() {
+            columns += side[i].width + side[i].gap
+            if i > 0 && side[i].sentence != side[i - 1].sentence { more += 1 }
+        }
+        let (second, uneven) = split(side) ?? return .None
+        if sides.len() > 1 && second < side.len() { return .None }
+        cost += uneven / 2.0
+    }
+    if sides.len() > 1 {
+        if answered(own) { return .None }
+        // The second side is read before it speaks.
+        cost += 7.0 + 2.0 * in_seconds(sides[1][0].word.start - first)
+    }
+    let empty = 1.0 - std.num.min(columns, 2 * COLUMNS).to_f64() / (2 * COLUMNS).to_f64()
+    let hurry = std.num.max(0.0, 1.5 - in_seconds(next - first))
+    .Some(cost + 4.0 + 3.0 * empty * empty + 7.0 * more.to_f64() + 8.0 * hurry)
+}
+
+/// Whether one side goes on with a new sentence after the other has spoken, which would then stand below what was said after it.
+priv fn answered(own: [Spoken]) -> bool {
+    for i in 1..own.len() {
+        if own[i].microphone == own[i - 1].microphone { continue }
+        for j in 1..=i { if own[i - j].microphone == own[i].microphone { if own[i - j].sentence != own[i].sentence { return true }; break } }
+    }
+    false
+}
+
+/// The words of each side, first those of whoever begins.
+priv fn sides(own: [Spoken]) -> Vec<Vec<Spoken>> {
+    let all: Vec<Vec<Spoken>> = [[]]
+    for w in own {
+        if all[0].is_empty() || all[0][0].microphone == w.microphone { all[0].push(w.clone()); continue }
+        if all.len() == 1 { all.push([]) }
+        all[1].push(w.clone())
+    }
+    all
+}
+
+/// Columns that words take as one line, with the mark of the microphone.
+priv fn width(line: [Spoken]) -> u64 {
+    let columns = if line[0].microphone { window.MIC.len() } else { 0 }
+    for i in 0..line.len() { columns += line[i].width + if i > 0 { line[i].gap } else { 0 } }
+    columns
+}
+
+/// Before which word the second line begins, or how many there are where one line has room for them, and how bad that looks. None where two
+/// lines have no room either. One word can be longer than a line, and stays whole.
+priv fn split(side: [Spoken]) -> Option<(u64, f64)> {
+    let whole = width(side)
+    if whole <= COLUMNS || side.len() == 1 { return .Some((side.len(), 0.0)) }
+    let best: Option<(u64, f64)> = .None
+    let first = width(side[..1])
+    for i in 1..side.len() {
+        let second = whole - first - side[i].gap
+        if first <= COLUMNS && second <= COLUMNS {
+            let cost = cut(side[i - 1], side[i]) + 8.0 * (std.num.max(first, second) - std.num.min(first, second)).to_f64() / COLUMNS.to_f64()
+            if !(best is .Some((_, least)) && least <= cost) { best = .Some((i, cost)) }
+        }
+        first += side[i].width + side[i].gap
+    }
+    best
+}
+
+priv fn laid_out(own: [Spoken]) -> Vec<str> {
+    let all: Vec<str> = []
+    for side in sides(own) {
+        let (second, _) = split(side) ?? (side.len(), 0.0)
+        for (from, to) in [(0u64, second), (second, side.len())] {
+            if from == to { continue }
+            let line = std.text.join([w.word.text.clone() for w in side[from..to]], "").trim()
+            all.push(if from == 0 && side[0].microphone { "${window.MIC}$line" } else { line })
+        }
+    }
+    all
+}
+
+priv fn in_seconds(samples: u64) -> f64 { samples.to_f64() / audio.RATE.to_f64() }
+
+/// The cues as a SubRip file. It has no way to write a sign that means something in it, so such a sign gets one after it that nobody sees.
+fn subrip(cues: [Cue]) -> str {
+    let out = ""
+    for i in 0..cues.len() {
+        let text = std.text.join(cues[i].lines, "\n").replace("<", "<\u{2060}").replace("{", "{\u{2060}").replace("-->", "--\u{2060}>")
+        out.push("${i + 1}\n${stamp(cues[i].from, ",")} --> ${stamp(cues[i].until, ",")}\n$text\n\n")
+    }
+    out
+}
+
+/// The cues as a WebVTT file.
+fn webvtt(cues: [Cue]) -> str {
+    let out = "WEBVTT\n\n"
+    for c in cues {
+        let text = std.text.join(c.lines, "\n").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        out.push("${stamp(c.from, ".")} --> ${stamp(c.until, ".")}\n$text\n\n")
+    }
+    out
+}
+
+/// A time as 01:02:35,250.
+priv fn stamp(sample: u64, point: str) -> str {
+    let ms = sample * 1000 / audio.RATE
+    "${digits(ms / 3_600_000, 2)}:${digits(ms / 60_000 % 60, 2)}:${digits(ms / 1000 % 60, 2)}$point${digits(ms % 1000, 3)}"
+}
+priv fn digits(n: u64, count: u64) -> str {
+    let out = ""
+    std.text.push_u64_pad_start(mut out, n, count, std.text.Char(48))
+    out
+}

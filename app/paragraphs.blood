@@ -75,4 +75,4 @@ priv fn space_after(before: str) -> str {
     if last >= "、" && !(last >= "가" && last <= "힣") { "" } else { " " }
 }
 
-priv fn char_at(text: str, at: u64) -> str { text[at..at + std.text.decode_char(text, at).len].clone() }
+fn char_at(text: str, at: u64) -> str { text[at..at + std.text.decode_char(text, at).len].clone() }

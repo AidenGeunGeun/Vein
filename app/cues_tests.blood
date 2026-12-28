@@ -1,0 +1,73 @@
+namespace app
+
+/// Sentences of one side. Every word has its start and its end in milliseconds.
+priv fn said_by(device: Option<record.Device>, words: [(str, u64, u64)]) -> Vec<Sentence> {
+    sentences(device, [Placed { word: vein.Word { text: w.0.clone(), start: w.1 * 16, end: w.2 * 16 }, lost: .None } for w in words])
+}
+
+/// A text said from a moment on, with so many milliseconds for each word.
+priv fn read_out(device: Option<record.Device>, from: u64, text: str, each: u64) -> Vec<Sentence> {
+    let words = decoder.words(text)
+    let timed: Vec<(str, u64, u64)> = []
+    for i in 0..words.len() { timed.push((words[i].clone(), from + i * each, from + i * each + each * 9 / 10)) }
+    said_by(device, timed)
+}
+
+priv fn in_order(mac: Vec<Sentence>, mic: Vec<Sentence>) -> Vec<Sentence> {
+    let all = mac.clone()
+    all.append_move(mic.clone())
+    all.sort_by({ (a: Sentence, b: Sentence) -> Ordering => a.start().cmp(b.start()) })
+    all
+}
+
+test "A subtitle file has the numbers, times and signs that its players expect" {
+    let said = said_by(.None, [("a <b>", 1000, 1400), (" & b.", 1500, 2200), (" R", 3_725_250, 3_725_500), (" --> D {x}.", 3_725_600, 3_726_250)])
+    assert subrip(cues(said, 3_800_000 * 16)) == "1\n00:00:01,000 --> 00:00:02,200\na <\u{2060}b> & b.\n\n2\n01:02:05,250 --> 01:02:06,250\nR --\u{2060}> D {\u{2060}x}.\n\n"
+    assert webvtt(cues(said, 3_800_000 * 16)) == "WEBVTT\n\n00:00:01.000 --> 00:00:02.200\na &lt;b&gt; &amp; b.\n\n01:02:05.250 --> 01:02:06.250\nR --&gt; D {x}.\n\n"
+    assert webvtt(cues([], 16_000)) == "WEBVTT\n\n"
+}
+
+test "Cues have every word once, go forward and are short enough to read" {
+    let korean = "페이지 테이블은 가상 주소를 물리 주소로 바꾸는 표인데, 프로세스마다 하나씩 있고, 운영체제가 이걸 관리합니다. 질문 있나요? 좋아요."
+    let japanese = "データベースのトランザクションがどのように実装されているのか、ちょっと「ログ」という考え方を使って説明していきたいと思います。"
+    let english = "It turns out, and this surprised me too, that most of the work is not in parsing at all but in deciding what to throw away. Right? Okay."
+    // No time at all for a word is what the engine gives where it could not hear when it was said.
+    for each in [0u64, 30, 120, 400, 2500, 9000] {
+        for (mac, mic) in [(korean.clone(), ""), (japanese.clone(), english.clone()), (english.clone(), korean.clone())] {
+            let said = in_order(read_out(.Some(.Mac), 0, mac, each), read_out(.Some(.Microphone), 700, mic, each))
+            let (free, text, spoken): (u64, str, str) = (0, "", "")
+            for c in cues(said, 0) {
+                assert c.from >= free
+                assert c.until * 1000 / 16_000 > c.from * 1000 / 16_000
+                assert c.until - c.from <= 7 * 16_000
+                assert c.lines.len() <= 2
+                for line in c.lines { assert std.text.str_width(line) <= 42; text.push(line.replace("Mic: ", "")) }
+                free = c.until
+            }
+            for s in said { for w in s.words { spoken.push(w.text) } }
+            assert signs(text) == signs(spoken)
+        }
+    }
+}
+/// How often each byte is there, but for spaces.
+priv fn signs(text: str) -> Vec<u8> {
+    let all = [b for b in std.bytes.of_str(text) if b > 32]
+    all.sort()
+    all
+}
+
+test "What both sides say at once is on the screen at once, and an answer never stands after what followed it" {
+    let mac = read_out(.Some(.Mac), 0, "I hope that you can hear me. Then we begin.", 250)
+    let lines = [c.lines.clone() for c in cues(in_order(mac, said_by(.Some(.Microphone), [("네.", 1300, 1500)])), 0)]
+    assert lines == [["I hope that you can hear me.", "Mic: 네."], ["Then we begin."]]
+}
+
+test "Nothing is on the screen in a silence" {
+    let said = said_by(.None, [("So", 0, 300), (" I", 400, 500), (" think", 4000, 4300), (" so.", 4400, 4700)])
+    assert [(c.from / 16, c.until / 16, c.lines[0].clone()) for c in cues(said, 10_000 * 16)] == [(0, 1000, "So I"), (4000, 5000, "think so.")]
+}
+
+test "A word longer than a line stays whole" {
+    let long = "Donaudampfschifffahrtselektrizitätenhauptbetriebswerkbauunterbeamtengesellschaft"
+    assert [c.lines.clone() for c in cues(read_out(.None, 0, "Die $long zahlt.", 1000), 0)] == [["Die"], [long], ["zahlt."]]
+}

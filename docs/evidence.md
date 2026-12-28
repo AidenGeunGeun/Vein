@@ -70,21 +70,21 @@ through the Neural Engine of the M4 Pro. Cohere's original in fp32 has 4.00, 4.3
 | Time for a part of 35 s | 90 ms | 112 ms | 118 ms | 146 ms |
 
 - **On the M4 Pro more than 36 layers gain nothing.** Korean and English recordings of an hour took 10.7 and 10.2 s with 36, 10.6 and
-  11.3 with 38, 12.8 and 12.8 with 45 (medians of three turns, busy Mac). The fifth section is for weaker GPUs: on a [cool M1](https://github.com/AidenGeunGeun/Vein/issues/3) 43 beat 40 by 9%.
+  11.3 with 38, 12.8 and 12.8 with 45 (medians of three turns, busy Mac). On a [cool M1](https://github.com/AidenGeunGeun/Vein/issues/3) 43 beat 40 by 9.5% on average.
 - Neural Engines before the M4's multiply int8 by int8 no faster than fp16: both 18.6 trillion operations a second on an M3, 35.2 and 18.6
   on an M4 ([Hoxton Macs](https://www.hoxtonmacs.co.uk/blogs/news/your-mac-has-a-hidden-ai-chip-developers-are-finally-unlocking-it)).
 
 ### The search for the fastest settings, 2026-12-25
 
-**A turn takes nine parts of the clip. They have the same fastest cut as all 18, which it took up to 0.1.5:** 36 layers on this Mac, 27 with the
-Neural Engine made half as fast and 22 at a third, for parts 1-9 and 9-17 (M4 Pro, 2026-12-28, in turns in one command, medians of five).
+**36 layers won on both 55-minute recordings.** With 36, 35, 34 and 32 the Korean class took 11.2, 11.5, 11.9 and 13.2 s, the English call
+11.1, 11.2, 11.5 and 12.4 (medians of four, busy GPU). At half Neural Engine speed, 26 to 28 layers took 8.2 to 8.4 s for half an hour of the class.
 
-- Tunings from 9, 28 and 36 layers, twice each, ended at 36 with either sound. At half speed they ended at 27, 28 and 28 with all parts and at 27,
-  28 and 29 with nine, at a third at 23, 23 and 22 and at 22, 23 and 23. On the whole clip 29 were 1.5% slower than 28 there, and 23 were 2.1% slower than 22.
-- In the app `vein tune` takes 12 s instead of 18 to 20, `try --layers` 9 instead of 13, `keep --layers` 14 instead of 38. Not measured without a fan.
-- With 36 layers nine parts gave 272x and the whole clip 289x, so compare speeds only over the same sound.
-- Text is checked in the parts that are transcribed. With half as many, a fault that shows only in some sound is likelier to be missed.
-- **Two equal settings:** one won all three turns in 1 of 8 races. So `keep` takes five turns on other sound; three races of equal settings kept nothing.
+- **Shorter tuning, 2026-12-28.** Parts 1–9, 9–17 and all 18 had the same fastest split: 36 layers, 27 at half Neural Engine speed, 22 at a third
+  (simulated slowdowns, medians of five alternating turns). At 36 layers they gave 272x, 274x and 289x. Fewer parts also check less of the text.
+- From 9, 28 and 36 layers (twice each), both tuners chose 36. At half speed the old chose 27/28/28 and the new 27/28/29; at a third,
+  23/23/22 and 22/23/23. On the full clip 29 was 1.5% slower than 28 at half speed, 23 was 2.1% slower than 22 at a third.
+- In the app `vein tune` took 12 s instead of 18 to 20, `try --layers 34` 9 instead of 13, `keep --layers 34` 14 instead of 38. Not tested on a fanless Mac.
+- **Two equal settings:** one won all three turns in 1 of 8 races. So `keep` takes five turns on different sound; three races of equal settings kept nothing.
 - A short recording is worth the Neural Engine from 15 s on: 139 ms on the GPU alone against 155 for 12 s, 168 against 171 for 14, 202 against 187
   for 17 (Korean, medians of five turns). Of six tunings four said 15 and two 10.
 - **What counts as wrong text:** more than half of a part's letters. Right texts of the clip differ from what was said in at most 19% of them, and a

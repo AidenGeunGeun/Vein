@@ -11,8 +11,9 @@ seconds of sound become text in a second, with the model loaded.
 
 - **On 8 GB:** the M1 took 38.7 s for 1:02:39 of sound, with loading. Vein grew to 2.8 GB, macOS reported critical memory pressure and swapped
   1.3 GB more, with everyday apps open ([issue 3](https://github.com/AidenGeunGeun/Vein/issues/3)).
-- Up to 0.1.5 `vein tune` transcribed nine minutes of sound, since then five, which gives [lower numbers](evidence.md#the-search-for-the-fastest-settings-2026-12-25)
-  for the same speed. Lines from before and after are not comparable.
+- The M1 Pro result comes from [discussion 9](https://github.com/AidenGeunGeun/Vein/discussions/9). Both M1 results used the longer benchmark.
+- **Don't compare speeds across 0.2.0.** `vein tune` now uses just under five minutes of audio instead of nine. The same engine
+  [scored lower on the shorter clip](evidence.md#the-search-for-the-fastest-settings-2026-12-25) on the M4 Pro.
 - Vein's kernels were shaped on this one chip, so others may be further from what their hardware can do.
 - `vein tune` also compares the text with what is said in its clip. "Wrong text" in a line is a fault: Vein then leaves the Neural Engine
   alone, or, where the GPU's text is wrong too, says so over every transcript.

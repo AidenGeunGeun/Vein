@@ -53,6 +53,10 @@ These are choices. Better evidence changes them.
   ends the page has nothing to play it with.
 - **Finding a word reads every transcript each time.** An index would have to be kept right, and reading is fast enough
   ([evidence.md](evidence.md)).
+- **The Markdown is the text to read, search and copy.** People and their agents can correct it in any editor. Word times belong to
+  [the original](agent-interface.md#the-original) from that same transcription. A second pass might hear different words, or the sound might be gone.
+- **Export never guesses how an edit fits the audio.** A removed name might be a correction or a redaction. Vein asks before using the original,
+  rather than putting the name back or assigning its time to another word.
 - **Looking at what a search finds moves nothing.** The page shows the first place while one types, what plays goes on, and Escape leads back to where
   the person was. Return, a click or ⌘G means that they want to be there, and Space then plays from that point.
 - **In Korean words of four syllables or more a search ignores spaces,** because the model writes 중간고사 and 중간 고사 as it likes. Shorter ones stay
@@ -64,7 +68,7 @@ These are choices. Better evidence changes them.
   traffic, so 4-bit pays in the decoder and hardly in the encoder. See [metal-kernels.md](metal-kernels.md).
 - **Vein writes its own matrix multiply** instead of handing int8 to Metal's `matmul2d`, which has no int8 speed
   advantage on an M4 Pro. A second one goes through `matmul2d`, because nothing else reaches the matrix hardware of M5 and M6.
-- **The app owns the microphone, the model and every write; the command line is a thin client.** macOS charges a
+- **The app owns the microphone, the model and every write to the library.** The command writes its exports with the caller's permissions. macOS charges a
   recording to the app responsible for the process, so a tool that records by itself would depend on the terminal's
   permission and could record silence.
 - **System audio comes from a Core Audio process tap, not ScreenCaptureKit.** It needs a narrower permission.

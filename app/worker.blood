@@ -283,6 +283,7 @@ fn store(job: Job, move text: Text) needs { window.Sys, Machine } fails { std.sy
     let written = paragraphs(mut said, mut take.gaps)
     let about = About.of(job, take, Time.of(samples), written, heard, sides)
     prepare_original(about, samples, said)?
+    errdefer std.sys.Fs.remove(unfinished_original()) ?? ()
     put(about, job.title, about.markdown(written))?
     // The transcript that is there now has this sound, whatever fails after it.
     copied = false

@@ -64,14 +64,18 @@ fn put(about: About, title: str, text: str) needs { window.Sys, Machine } fails 
     std.sys.Fs.make_dir_all(library())?
     let unfinished = std.path.join(library(), ".unfinished")
     std.sys.write_text(unfinished, text)?
-    let all = entries()?
+    errdefer std.sys.Fs.remove(unfinished) ?? ()
+    // Somebody may have copied one while this was transcribed.
+    let old = entries()?.filter { e => e.about.id == about.id }
+    if old.len() > 1 { fail two_files(old) }
+    let again = "vein transcribe ${about.id}"
     let retired: Vec<Trashed> = []
     errdefer restore(mut retired) ?? ()
-    if original_of(about.id)? is .Some(path) { retired.push(trash(path, about.id)?) }
+    if original_of(about.id)? is .Some(path) { retired.push(trash(path, again)?) }
     let name = std.path.join(library(), file_name(about.date, title))
-    if all.find_index({ e => e.about.id == about.id }) is .Some(i) {
-        retired.push(trash(all[i].path, about.id)?)
-        name = all[i].path[0..all[i].path.len() - 3].clone()
+    if !old.is_empty() {
+        retired.push(trash(old[0].path, again)?)
+        name = old[0].path[0..old[0].path.len() - 3].clone()
     }
     place(unfinished, name)?
 }
@@ -142,12 +146,12 @@ struct Trashed { there: str, was: str }
 /// Moves a transcript to the Trash with its original, and with the sound where the library keeps it. The transcript goes last, and where one
 /// of them cannot go all are back, so that it can be tried again.
 fn Entry.trash(e: Entry) -> Vec<Trashed> needs { window.Sys, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, Problem } {
-    let id = e.about.id
+    let (id, again) = (e.about.id.clone(), "vein delete ${e.about.id}")
     let all: Vec<Trashed> = []
     errdefer restore(mut all) ?? ()
-    if original_of(id)? is .Some(path) { all.push(app.trash(path, id)?) }
-    if in_library(e.about.source, id, e.about.date) && std.sys.Fs.exists(e.about.source)? { all.push(app.trash(e.about.source, id)?) }
-    all.push(app.trash(e.path, id)?)
+    if original_of(id)? is .Some(path) { all.push(app.trash(path, again)?) }
+    if in_library(e.about.source, id, e.about.date) && std.sys.Fs.exists(e.about.source)? { all.push(app.trash(e.about.source, again)?) }
+    all.push(app.trash(e.path, again)?)
     all
 }
 
@@ -161,8 +165,8 @@ fn restore(mut files: Vec<Trashed>) needs { std.sys.Fs } fails { std.sys.IoError
     }
 }
 
-/// Moves what belongs to the recording `id` to the Trash.
-fn trash(path: str, id: str) -> Trashed needs { window.Sys } fails { Problem } {
-    let there = window.trash(path) catch { window.NotTrashed { why } => fail Problem { code: "not_trashed", message: "macOS could not move $path to the Trash: $why", next: "vein delete $id" } }
+/// Moves a file to the Trash. `next` is the command that tries it again.
+fn trash(path: str, next: str) -> Trashed needs { window.Sys } fails { Problem } {
+    let there = window.trash(path) catch { window.NotTrashed { why } => fail Problem { code: "not_trashed", message: "macOS could not move $path to the Trash: $why", next: next.clone() } }
     Trashed { there, was: path.clone() }
 }

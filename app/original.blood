@@ -29,16 +29,16 @@ priv fn seconds(samples: u64) -> f64 { samples.to_f64() / audio.RATE.to_f64() }
 priv fn samples(seconds: f64) -> u64 { (seconds * audio.RATE.to_f64()).round().to_u64() }
 
 fn original_at(id: str) -> str needs { std.sys.Env } { std.path.join(library(), "Originals/$id.json") }
-priv fn unfinished_original() -> str needs { std.sys.Env } { std.path.join(library(), "Originals/.unfinished") }
+fn unfinished_original() -> str needs { std.sys.Env } { std.path.join(library(), "Originals/.unfinished") }
 
 @derive(std.Json) priv struct Named { priv id: str }
 
-/// Where the original of a recording lies, if there is one. A person may have edited the ID in a header, so it can be anything, and a file that
-/// names another recording is not ours to touch. A damaged one still has the words of this one.
+/// Where the original of a recording lies, if there is one that Vein may move. A person may have edited the ID in a header, so it can be
+/// anything, and neither a folder nor a file that names another recording is ours. A damaged file still has the words of this one.
 fn original_of(id: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let path = original_at(id)
     if !is_id(id) || !std.sys.Fs.exists(path)? { return .None }
-    let named = try { std.json.decode<Named>(std.sys.Fs.read_text(path)?)?.id } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => id.clone() }
+    let named = try { std.json.decode<Named>(std.sys.Fs.read_text(path)?)?.id } catch { std.Malformed { .. } | std.json.Bad { .. } => id.clone(), std.sys.IoError { .. } => return .None }
     if named == id { .Some(path) } else { .None }
 }
 
@@ -46,7 +46,7 @@ fn original_of(id: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } fails {
 fn prepare_original(about: About, length: u64, said: [Sentence]) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, Problem } {
     let path = original_at(about.id)
     if is_id(about.id) && std.sys.Fs.exists(path)? && original_of(about.id)? is .None {
-        fail Problem { code: "in_the_way", message: "$path belongs to another recording than its name says: move it elsewhere.", next: "vein transcribe ${about.id}" }
+        fail Problem { code: "in_the_way", message: "$path is not the original of ${about.id}: move it elsewhere.", next: "vein transcribe ${about.id}" }
     }
     let head = std.json.encode(Original {
         version: VERSION, id: about.id.clone(), language: about.language.clone(), duration: seconds(length), heard: about.heard, sides: about.sides
@@ -70,9 +70,14 @@ struct ExportSource { json: str, said: Vec<Sentence>, samples: u64, edited: bool
 
 /// Reads the original of a transcript, and the transcript as it is at this moment.
 fn Entry.for_export(e: Entry) -> ExportSource needs { window.Sys, Machine } fails { std.sys.IoError, Problem } {
-    let json = try { std.sys.Fs.read_text(original_of(e.about.id)? ?? fail e.no_original())? } catch { std.Malformed { .. } => fail e.invalid_original(), _ => ? }
+    let id = e.about.id
+    if !is_id(id) { fail e.no_original() }
+    let json = try { std.sys.Fs.read_text(original_at(id))? } catch {
+        std.Malformed { .. } => fail e.invalid_original()
+        std.sys.IoError { kind, .. } => fail if kind is .NotFound { e.no_original() } else { e.invalid_original() }
+    }
     let o = std.json.decode<Original>(json) catch { std.json.Bad { .. } => fail e.invalid_original() }
-    if !o.is_valid(e.about.id) { fail e.invalid_original() }
+    if !o.is_valid(id) { fail e.invalid_original() }
     let said = [Sentence {
         device: device(s.side), lost: if s.missing_until is .Some(until) { .Some(samples(until)) } else { .None }
         words: [vein.Word { text: w.text.clone(), start: samples(w.start), end: samples(w.end) } for w in s.words]
@@ -86,15 +91,17 @@ fn Entry.for_export(e: Entry) -> ExportSource needs { window.Sys, Machine } fail
         ended: match o.ended { .Stopped => .Stopped, .DiskFull => .DiskFull, .Interrupted => .Interrupted }, ..e.about.clone()
     }
     let text = written(e.path)?
-    let same = About.read(text) is .Some(now) && now.id == e.about.id && still_says(spoken(text), said, gaps)
+    let same = About.read(text) is .Some(now) && now.id == id && now.sides == o.sides && still_says(spoken(text), said, gaps)
     ExportSource { json, said, samples: samples(o.duration), edited: !same, note: first.warning() }
 }
 
-/// Whether the times make sense and a sentence has words, on which everything relies that reads it.
+/// Whether it is a file as Vein writes it, on which everything relies that reads it.
 priv fn Original.is_valid(o: Original, id: str) -> bool {
-    o.version == VERSION && o.id == id && o.sentences.all({ s =>
-        !s.words.is_empty() && s.start == s.words[0].start && s.end == s.words[s.words.len() - 1].end && s.words.all({ w => 0.0 <= w.start && w.start <= w.end && w.end <= o.duration }) && (s.missing_until ?? s.end) >= s.end
-    })
+    let has_words = o.heard is .Speech | .Unknown
+    // No recording lasts for 30 years. A gap can go on after the last sound.
+    o.version == VERSION && o.id == id && o.duration < 1e9 && o.gaps.all({ g => 0.0 <= g.start && g.start <= g.end && g.end < 1e9 }) && (has_words || o.sentences.is_empty())
+        && o.sentences.all({ s => !s.words.is_empty() && s.side is .Some(_) == (o.sides is .Apart) && s.start == s.words[0].start && s.end == s.words[s.words.len() - 1].end
+            && s.words.all({ w => 0.0 <= w.start && w.start <= w.end && w.end <= o.duration }) && s.end <= (s.missing_until ?? s.end) && (s.missing_until ?? s.end) <= o.duration })
 }
 
 /// Whether the paragraphs of a transcript are these sentences and gaps, in this order and with nothing else. Each paragraph takes the next whole
@@ -125,7 +132,7 @@ priv fn Entry.no_original(e: Entry) -> Problem {
 }
 
 priv fn Entry.invalid_original(e: Entry) -> Problem needs { std.sys.Env } {
-    Problem { code: "invalid_original", message: "${original_at(e.about.id)} is damaged, or a newer Vein wrote it.", next: "vein transcript ${e.about.id}", tell_person: e.can_be_made() }
+    Problem { code: "invalid_original", message: "${original_at(e.about.id)} is damaged, belongs to another recording, or a newer Vein wrote it.", next: "vein transcript ${e.about.id}", tell_person: e.can_be_made() }
 }
 
 /// Only the person knows whether their changes are worth more than the times.

@@ -383,13 +383,13 @@ pub fn Window.copy_text(w: Window, page: Page, times: bool) needs { Sys } {
     if page.id == w.reader.shown.id { w.deck.copied() }
 }
 
-/// Copies the paragraphs that are selected, or what is selected of them, or else all.
-fn Window.copy_selected(w: Window, times: bool) needs { Sys } {
-    let parts = w.reader.selected()
-    // Only a space is chosen.
-    if parts.is_empty() && Sys.selection(w.reader.text).len > 0 { return }
-    w.copy_text(Page { paragraphs: if parts.is_empty() { w.reader.shown.paragraphs.clone() } else { parts }, ..w.reader.shown.clone() }, times)
+/// What to copy of the page: what is selected, or else all.
+fn Window.copied(w: Window, times: bool) -> Event needs { Sys } {
+    if Sys.selection(w.reader.text).len > 0 { .CopySelected { times } } else { .Chosen { command: if times { .CopyTimes } else { .Copy }, id: w.reader.shown.id.clone() } }
 }
+
+/// Copies the paragraphs that are selected, or what is selected of them. Nothing, where that is only a space or not in the text any more.
+pub fn Window.copy_selected(w: Window, times: bool) needs { Sys } { w.copy_text(Page { paragraphs: w.reader.selected(), ..w.reader.shown.clone() }, times) }
 
 /// Goes back to the paragraph that one hears.
 fn Window.come_back(mut w: Window) needs { Sys } {

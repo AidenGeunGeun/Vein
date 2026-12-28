@@ -102,18 +102,21 @@ test "a file that is damaged, of a newer Vein or of another recording is never r
             store(heard_job(), call())?
             let e = found()?
             let (path, json) = (original_at(ID), std.sys.Fs.read_text(original_at(ID))?)
-            for (was, is_now) in [("\"version\":1", "\"version\":2"), ("\n]}", ""), ("\"start\":0.0625,", "\"start\":-1.0,"), ("\"duration\":50", "\"duration\":4"), ("\"mac\"", "\"left\"")] {
+            for (was, is_now) in [("\"version\":1", "\"version\":2"), ("\n]}", ""), ("\"start\":0.0625,", "\"start\":-1.0,"), ("\"duration\":50", "\"duration\":4"), ("\"mac\"", "\"left\""), ("\"missing_until\":47.0000625", "\"missing_until\":1e20"), ("\"heard\":\"speech\"", "\"heard\":\"no_speech\""), ("\"sides\":\"apart\"", "\"sides\":\"one\"")] {
                 assert json.contains(was)
                 std.sys.write_text(path, json.replace(was, is_now))?
                 assert refusal(e) == "invalid_original" && original_of(ID)? is .Some(_)
             }
             // Vein neither reads nor touches it, and does not write over it.
             std.sys.write_text(path, json.replace(ID, "8k2m9xqa"))?
-            assert refusal(e) == "no_original" && original_of(ID)? is .None
+            assert refusal(e) == "invalid_original" && original_of(ID)? is .None
             assert (try { store(heard_job(), call())?; "" } catch { Problem { code, .. } => code, _ => ? }) == "in_the_way"
             assert std.sys.Fs.read_text(path)?.contains("8k2m9xqa") && found()?.path == e.path
             std.sys.Fs.remove(path)?
             assert refusal(e) == "no_original"
+            // A folder of that name is somebody's own.
+            std.sys.Fs.make_dir_all(path)?
+            assert refusal(e) == "invalid_original" && original_of(ID)? is .None
             // The header can name anything.
             std.sys.write_text("${home.path()}/Vein/secret.json", "{}")?
             for id in ["../secret", "", "/etc/hosts"] { assert original_of(id)? is .None }
@@ -146,7 +149,12 @@ test "a transcript goes to the Trash with its original and its sound and comes b
             let stored: Option<()> = try store(Job { source: sound.clone(), ..heard_job() }, Text { take: Take { sound: sound.clone() }, samples: audio.RATE, heard: .NoSpeech })
             assert stored is .None
             for path in all { assert std.sys.Fs.exists(path)? }
-            assert !e.for_export()?.edited
+            assert !e.for_export()?.edited && !std.sys.Fs.exists(unfinished_original())?
+
+            // Of two copies nobody knows which one the new text replaces.
+            std.sys.write_text("${home.path()}/Vein/copy.md", std.sys.Fs.read_text(e.path)?)?
+            assert (try { store(Job { source: sound.clone(), ..heard_job() }, call())?; "" } catch { Problem { code, .. } => code, _ => ? }) == "two_files"
+            for path in all { assert std.sys.Fs.exists(path)? }
         }
     }
 }

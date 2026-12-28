@@ -60,7 +60,7 @@ fn queue(j: Job, progress: schedule.Progress) needs { Desk, std.sys.Env, std.sys
 /// Takes a job off the desk. Sound that is nowhere else goes to the Trash.
 fn forget(j: Job) -> Vec<Trashed> needs { Desk, window.Sys, std.sys.Env, std.sys.Fs } fails { Problem } {
     let all: Vec<Trashed> = []
-    if j.kept() { all.push(trash(folder(j.id), j.id)?) } else { std.sys.Fs.remove_tree(folder(j.id)) ?? () }
+    if j.kept() { all.push(trash(folder(j.id), "vein delete ${j.id}")?) } else { std.sys.Fs.remove_tree(folder(j.id)) ?? () }
     Desk.remove(j.id)
     all
 }

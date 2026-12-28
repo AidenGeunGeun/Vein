@@ -538,13 +538,15 @@ priv fn job_of_id(id: str) -> Option<Job> needs { Desk, std.sys.Env, std.sys.Fs 
 
 priv fn still_recorded(id: str) -> Problem { Problem { code: "recording", message: "Vein still records $id. Its transcript comes when that has ended.", next: "vein wait $id" } }
 
+fn two_files(found: [Entry]) -> Problem {
+    Problem { code: "two_files", message: "Two files have the ID ${found[0].about.id}: ${found[0].path} and ${found[1].path}. Delete one, or change its ID.", next: "vein list" }
+}
+
 /// The transcript of `id`, where there is one.
 priv fn transcript(id: str) -> Entry needs { Desk, Readiness, record.Recorder, Machine } fails { std.sys.IoError, Problem } {
     let job = job_of_id(id)
     let found = entries()?.filter { e => e.about.id == id }
-    if found.len() > 1 { fail Problem {
-        code: "two_files", message: "Two files have the ID $id: ${found[0].path} and ${found[1].path}. Delete one, or change its ID.", next: "vein list"
-    } }
+    if found.len() > 1 { fail two_files(found) }
     if !found.is_empty() { return found[0].clone() }
     if running() is .Some(r) && r.id == id { fail still_recorded(id) }
     match ended(job ?? fail unknown(id)).stage {
@@ -605,6 +607,8 @@ priv fn ask_for(progress: schedule.Progress, id: str, language: Option<Language>
 {
     let job = if job_of_id(id) is .Some(j) && !(running() is .Some(r) && r.id == id) { ended(j) } else {
         let e = transcript(id)?
+        // Folders and files get this name.
+        if !is_id(id) { fail Problem { code: "bad_id", message: "Somebody changed the ID in the header of ${e.path}. One of Vein has eight digits and small letters: put that back.", next: "vein list" } }
         let before = Language { code: e.about.language.clone() }
         let does = language is .None || language == .Some(before.clone())
         if !force && does && (!keep || in_library(e.about.source, id, e.about.date)) { return }

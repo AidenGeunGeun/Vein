@@ -69,6 +69,11 @@ fn watch(mut w: window.Window, visible: bool, progress: schedule.Progress, reque
                 .Update => if window.newer() is .Ready { .. } { let _ = requests.send(.Update) } else { w.show_sparkle() }
                 .Speak { language } => { let (code, _) = LANGUAGES[language]; window.set_language(code) }
             }
+            .CopySelected { times } => {
+                // What somebody has just taken out of the file must not be copied.
+                if reading is .Some(r) && r.is_stale() { show(mut w, progress, mut opened, mut reading, deleting) ?? () }
+                w.copy_selected(times)
+            }
             .Changes { by_person } => give_way(mut w, progress, by_person)
             // At once, so that the old title does not come back for a moment.
             .Renamed { id, title } => { let _ = carry_out(progress, .Rename { id, title }) }
@@ -228,9 +233,11 @@ priv fn show(mut w: window.Window, progress: schedule.Progress, mut opened: str,
 {
     let all = recordings(progress)?
     let held: Option<Reading> = .None
-    if reading is .Some(r) && r.recording.id != deleting && !all.any({ a => a.id == r.recording.id }) {
+    if reading is .Some(r) && r.recording.id != deleting && !all.any({ a => a.id == r.recording.id && !a.path.is_empty() }) {
         let away = Reading { file: file_at(r.recording.path), gone: .Some(r.gone ?? std.sys.Clock.now()), ..r.clone() }
         if away.may_return() {
+            // One that is transcribed again is there without its file too.
+            all.retain { a => a.id != r.recording.id }
             let _ = all.insert(all.find_index({ a => a.date <= r.recording.date }) ?? all.len(), r.recording.clone()) ?? ()
             held = .Some(away)
         }

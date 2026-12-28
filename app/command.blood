@@ -57,6 +57,11 @@ priv fn exchange(request: Request) -> Answer
         if ask_again(.Wait { ids: open, wait })? is .Recordings { items: now } { a = .Recordings { items: updated(items, now) } }
         if wait == 0 { break }
     }
+    // Somebody may have changed the text of those that were done long before the last.
+    if a is .Recordings { items } && seconds > 0 {
+        let done = [r.id.clone() for r in items if r.state is .Done]
+        if !done.is_empty() && ask_again(.Wait { ids: done, wait: 0 })? is .Recordings { items: now } { a = .Recordings { items: updated(items, now) } }
+    }
     a
 }
 

@@ -98,7 +98,7 @@ is the original as it is.
 - Cues never overlap, because some video editors and players drop one of two that do. If both sides speak at once they share a cue with a line
   each, so a remark can be on the screen a little before it is said. `Mic:` is the microphone, a line below it without a mark still is, and
   no mark at all is the Mac.
-- Missing passages have no cue. The answer has a `note` about them.
+- No cue joins the words before and after a missing passage. The answer has a `note` about it.
 - SubRip cannot escape anything, so `<`, `{` and `-->` have an invisible sign (U+2060) in them there.
 
 ## Files from other programs

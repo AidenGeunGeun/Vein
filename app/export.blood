@@ -30,11 +30,12 @@ fn Entry.exported(e: Entry, format: window.Format, original: bool) -> Answer nee
 }
 
 /// Whether a file there would lie among the originals of the library, where Vein would take it for one of them. A link can lead there too, also
-/// to a file that is not there yet.
+/// to a file that is not there yet, and one that lies there is an original wherever it leads.
 fn is_among_originals(path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
     let link = std.sys.Fs.read_link(path) ?? ""
     let leads_to = if link.is_empty() { path } else { std.path.join(folder_of(path), link) }
-    is_one_file(folder_of(std.sys.Fs.resolve(path) ?? leads_to), folder_of(unfinished_original()))
+    let originals = folder_of(unfinished_original())
+    is_one_file(folder_of(path), originals) || is_one_file(folder_of(std.sys.Fs.resolve(path) ?? leads_to), originals)
 }
 
 priv fn folder_of(path: str) -> str { let parent = std.path.parent(path) ?? ""; if parent.is_empty() { "." } else { parent.clone() } }

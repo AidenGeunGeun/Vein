@@ -7,8 +7,8 @@ namespace app
 /// What is on the screen from one moment to another, in samples.
 struct Cue { from: u64, until: u64, lines: Vec<str> }
 
-/// A word, by which sentence it belongs to. `word.text` has no line breaks, and `gap` says whether a space stands before it.
-priv struct Timed { priv word: vein.Word, priv sentence: u64, priv microphone: bool, priv width: u64, priv gap: u64 }
+/// A word, by which sentence it belongs to. `word.text` has no spaces around it, `gap` counts the one before it, and after a `last` one words are missing.
+priv struct Timed { priv word: vein.Word, priv sentence: u64, priv microphone: bool, priv width: u64, priv gap: u64, priv last: bool }
 
 /// Columns of a line. A Korean, Chinese or Japanese letter takes two.
 priv const COLUMNS: u64 = 42
@@ -29,21 +29,28 @@ fn cues(said: [Sentence], samples: u64) -> Vec<Cue> {
     let (mac, mic): (u64, u64) = (0, 0)
     for i in 0..said.len() {
         let microphone = said[i].device == .Some(.Microphone)
-        for w in said[i].words {
-            let text = one_line(w.text)
-            if text.trim().is_empty() { continue }
+        let spaced = false
+        for j in 0..said[i].words.len() {
+            let w = said[i].words[j]
+            let line = one_line(w.text)
+            let text = line.trim().clone()
+            if text.is_empty() { continue }
             let start = std.num.max(w.start, if microphone { mic } else { mac })
             if microphone { mic = start } else { mac = start }
             words.push(Timed {
-                width: std.text.str_width(text.trim()), gap: if text.starts_with(" ") { 1 } else { 0 }
+                width: std.text.str_width(text), gap: if spaced || line.starts_with(" ") { 1 } else { 0 }
                 word: vein.Word { text, start, end: std.num.max(start, w.end) }, sentence: i, microphone
+                last: j + 1 == said[i].words.len() && said[i].lost is .Some(_)
             })
+            spaced = line.ends_with(" ")
         }
     }
     // Words of one moment stay as they are.
     words.sort_by({ (a: Timed, b: Timed) -> Ordering => a.word.start.cmp(b.word.start) })
     let ends = ends(words, samples)
-    let starts = starts(words, ends, samples)
+    // A recording can be too short for that many moments.
+    let moment = std.num.min(MOMENT, samples / std.num.max(1, ends.len()))
+    let starts = starts(words, ends, samples, moment)
     let all: Vec<Cue> = []
     let free: u64 = 0
     for i in 0..ends.len() {
@@ -55,7 +62,7 @@ fn cues(said: [Sentence], samples: u64) -> Vec<Cue> {
         let read = from + std.num.max(SHORTEST_CUE, columns * audio.RATE / READ)
         let until = std.num.min(from + LONGEST_CUE, std.num.max(end, read))
         // A shorter gap would only flicker.
-        if next < until + audio.RATE / 4 { until = std.num.max(from + MOMENT, std.num.min(next, from + LONGEST_CUE)) }
+        if next < until + audio.RATE / 4 { until = std.num.max(from + moment, std.num.min(next, from + LONGEST_CUE)) }
         all.push(Cue { from, until, lines: laid_out(own) })
         free = until
     }
@@ -63,12 +70,12 @@ fn cues(said: [Sentence], samples: u64) -> Vec<Cue> {
 }
 
 /// When each cue begins: with its first word, or a little sooner where it would else have no time before the next one or the end.
-priv fn starts(words: [Timed], ends: [u64], samples: u64) -> Vec<u64> {
+priv fn starts(words: [Timed], ends: [u64], samples: u64, moment: u64) -> Vec<u64> {
     let all: Vec<u64> = [words[if i > 0 { ends[i - 1] } else { 0 }].word.start for i in 0..ends.len()]
     let next = samples
     for i in 0..all.len() {
         let at = all.len() - 1 - i
-        all[at] = std.num.min(all[at], next.saturating_sub(MOMENT))
+        all[at] = std.num.min(all[at], next.saturating_sub(moment))
         next = all[at]
     }
     all
@@ -96,6 +103,7 @@ priv fn ends(words: [Timed], samples: u64) -> Vec<u64> {
             if own.len() > 1 && said_until > own[0].word.start + LONGEST_CUE { break }
             let cost = best[from].0 + cuts[to] + (cost(own, if to < words.len() { words[to].word.start } else { samples }) ?? break)
             if cost < best[to].0 { best[to] = (cost, from) }
+            if words[to - 1].last { break }
         }
     }
     let ends: Vec<u64> = []
@@ -122,7 +130,7 @@ priv fn cuts(words: [Timed]) -> Vec<f64> {
 /// How bad it is to part two words that follow each other.
 priv fn cut(a: Timed, b: Timed) -> f64 {
     if a.sentence != b.sentence { return 0.0 }
-    let (text, next) = (a.word.text.trim(), b.word.text.trim())
+    let (text, next) = (a.word.text.clone(), b.word.text.clone())
     let (last, first) = (char_at(text, text.floor_char_boundary(text.len() - 1)), char_at(next, 0))
     if CLAUSE.contains(last) { return 3.0 }
     if b.gap == 0 && (CLINGING.contains(first) || OPENING.contains(last)) { return 40.0 }
@@ -211,7 +219,7 @@ priv fn laid_out(own: [Timed]) -> Vec<str> {
         let (second, _) = side.split() ?? (side.words.len(), 0.0)
         for (from, to) in [(0u64, second), (second, side.words.len())] {
             if from == to { continue }
-            let line = std.text.join([w.word.text.clone() for w in side.words[from..to]], "").trim()
+            let line = std.text.join([if w.gap > 0 { " ${w.word.text}" } else { w.word.text.clone() } for w in side.words[from..to]], "").trim()
             all.push(if from == 0 { "${side.mark}$line" } else { line })
         }
     }

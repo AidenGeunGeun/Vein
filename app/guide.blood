@@ -90,7 +90,8 @@ fn understood(args: [str]) -> Request needs { std.sys.Fs } fails { Problem, Help
         if kind is .Version { fail Help { text: message.trim() } }
         let .Error { err } = kind else { fail Help { text: if args[0] == "tune" { "${message.trim_end()}\n\n${TUNING.trim()}" } else { PAGE.trim() } } }
         let (meant, unknown) = meaning(args)
-        if !unknown.is_empty() && is_whole(meant) {
+        // Vein never hands somebody a command with --original: each time a person has to say so.
+        if !unknown.is_empty() && !meant.contains("--original") && is_whole(meant) {
             let known = std.text.join([shell(m) for m in meant], " ")
             fail Problem { code: "bad_usage", message: "Vein does not know ${std.text.join(unknown, " and ")}. You probably mean what next says.", next: "vein $known" }
         }

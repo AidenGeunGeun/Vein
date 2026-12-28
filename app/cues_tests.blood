@@ -96,3 +96,19 @@ test "A word longer than a line stays whole" {
     let long = "Donaudampfschifffahrtselektrizitätenhauptbetriebswerkbauunterbeamtengesellschaft"
     assert [c.lines.clone() for c in cues(read_out(.None, 0, "Die $long zahlt.", 1000), 60_000 * 16)] == [["Die"], [long], ["zahlt."]]
 }
+
+test "No cue goes over a place where words are missing" {
+    let said = said_by(.None, [("Run.", 0, 200)])
+    said[0].lost = .Some(16_000)
+    said.append_move(said_by(.None, [("Now.", 1000, 2000)]))
+    assert [(c.from / 16, c.until / 16, c.lines[0].clone()) for c in cues(said, 32_000)] == [(0, 1000, "Run."), (1000, 2000, "Now.")]
+}
+
+test "Subtitles of a very short recording end with it" {
+    assert [(c.from / 16, c.until / 16) for c in cues(said_by(.None, [("Yes.", 0, 200)]), 4000)] == [(0, 250)]
+}
+
+test "Two spaces between words become one, and count as one" {
+    let said = said_by(.None, [("The test results are", 0, 900), (" now ", 900, 1200), (" ready for review.", 1200, 2000)])
+    assert [c.lines.clone() for c in cues(said, 32_000)] == [["The test results are now ready for review."]]
+}

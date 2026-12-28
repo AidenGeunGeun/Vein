@@ -66,13 +66,13 @@ static NSRect each_row(NSArray *open, void (^tell)(NSMenuItem *, NSRect)) {
 }
 
 /// The place of the question that macOS asks, or of the panel for files, and of its two buttons.
-static NSRect box(void) { return NSMakeRect(screen().width / 2 - 180, 150, 360, 170); }
+static NSRect box(void) { return NSMakeRect(screen().width / 2 - 180, 150, 360, 230); }
 static NSRect button(BOOL yes) { return NSMakeRect(NSMinX(box()) + (yes ? 184 : 16), NSMaxY(box()) - 46, 160, 30); }
 
 static void draw_box(NSString *text, NSString *reason, NSString *no, NSString *yes) {
     sheet(box(), 12);
     [text drawInRect:NSMakeRect(NSMinX(box()) + 16, NSMinY(box()) + 14, 328, 50) withAttributes:style(14, YES, ink(YES))];
-    [reason drawInRect:NSMakeRect(NSMinX(box()) + 16, NSMinY(box()) + 68, 328, 50) withAttributes:style(12, NO, ink(YES))];
+    [reason drawInRect:NSMakeRect(NSMinX(box()) + 16, NSMinY(box()) + 68, 328, 110) withAttributes:style(12, NO, ink(YES))];
     for (int i = 0; i < 2; i++) {
         NSString *title = i ? yes : no;
         if (!title.length) continue;

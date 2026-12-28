@@ -34,6 +34,11 @@ test "an export replaces no file, and leaves nothing unfinished" {
             std.sys.Fs.symlink("$own/7k2m9xqa.json", "${library()}/a.json")?
             assert is_among_originals("${library()}/a.json")
             assert std.sys.Fs.list(own)?.is_empty()
+            // Somebody may keep an original elsewhere, with a link to it.
+            std.sys.Fs.symlink("$way.json", "$own/7k2m9xqa.json")?
+            std.sys.write_text("$way.json", "an original")?
+            assert is_among_originals("$own/7k2m9xqa.json")
+            std.sys.Fs.remove("$way.json")?
             std.sys.Fs.remove_tree(library())?
             std.sys.Fs.remove(way)?
         }

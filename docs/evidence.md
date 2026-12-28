@@ -1,11 +1,12 @@
 # What is true, and how do we know?
 
-Surveyed 2026-12-23. "Measured" means on one Mac: M4 Pro, 16 GPU cores, 48 GB, macOS 27.4, Xcode 27. Everything else was read from the linked
-source and not reproduced. Engines for this model change weekly, so check for newer ones before choosing a round's target. Short hashes such as
-53bdf9c name builds of Vein from before its release, which the public history does not have.
+Surveyed 2026-12-23. Measurements here: M4 Pro, 16 GPU cores, 48 GB, macOS 27.4, Xcode 27. Other results come from the linked sources.
+Check for newer engines before choosing a target. Some hashes such as 53bdf9c predate Vein's public history.
 
 ## Measured here
 
+- **Full clip, 2026-12-28:** c3d9ad4 ran at 280.7x and 0.2.0 at 281.4x (36 layers, auto, verbatim, four alternating runs of six per build,
+  first clip of each run discarded, median of the other 20). [Release checks](../bench/releases.jsonl) on different days do not control for load.
 - Encoding one dispatch from Blood (four Objective-C calls) takes about 140 ns, so encoding cost is not a limit.
 - Finding a word needs no index. In 300 invented transcripts of an hour the list follows a letter after 63 to 89 ms, in 600 after 122 to 188, or
   281 where it reads a second time for what a syllable can become. 300 Japanese ones take about 230. The window is busy for at most 19 ms.
@@ -87,8 +88,7 @@ through the Neural Engine of the M4 Pro. Cohere's original in fp32 has 4.00, 4.3
 - **Two equal settings:** one won all three turns in 1 of 8 races. So `keep` takes five turns on different sound; three races of equal settings kept nothing.
 - A short recording is worth the Neural Engine from 15 s on: 139 ms on the GPU alone against 155 for 12 s, 168 against 171 for 14, 202 against 187
   for 17 (Korean, medians of five turns). Of six tunings four said 15 and two 10.
-- **What counts as wrong text:** more than half of a part's letters. Right texts of the clip differ from what was said in at most 19% of them, and a
-  text put in the place of another in the same language in at least 74%.
+- **Wrong text:** over 50% of a part's letters wrong. Correct parts differed by at most 19%, parts swapped within a language by at least 74%.
 - Noise over some weights was called wrong each time, once with 17 of 18 parts right, so the search also transcribes one part by itself.
 
 ### What 8-bit and 4-bit do to the words

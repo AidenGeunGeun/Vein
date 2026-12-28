@@ -33,6 +33,7 @@ transcript reads the current Markdown at "path", with times per paragraph. "Mic:
 Edit the Markdown to correct a transcript. Keep the header, times and "Mic:". The open window follows your changes.
 export writes a new file from the original, not the edits. After an edit it refuses: use --original only if the person explicitly wants
 the original words, including any they removed. Transcripts from before 0.2.0 have no word times. Don't transcribe again without asking.
+When the sides are separate, subtitles label each one: "Mac:" for what the Mac played, "Mic:" for what the microphone heard.
 Other answers are JSON with one recording on each line:
   {"next":"...","items":[
   {"id":"7k2m9xqa","title":"Operating Systems 14","state":"done","date":"2026-12-25 14:10:07","length":"0:52:10","path":"..."}

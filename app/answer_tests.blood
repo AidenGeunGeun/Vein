@@ -53,6 +53,9 @@ test "a name that Vein does not know leads to what was meant, and never to what 
         ("transcribe --json", "vein --help")
         ("record --source no-mic", "vein --help")
         ("show", "vein --help")
+        ("export 7k2m9xqa lecture.txt", "vein --help")
+        ("export 7k2m9xqa", "vein --help")
+        ("export 7k2m9xqa a.srt --json --original", "vein --help")
     ]
     provide { std.sys.Host } {
         // An ID stays one, and a file gets its whole path.

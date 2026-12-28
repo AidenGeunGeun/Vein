@@ -1,0 +1,74 @@
+namespace app
+
+/// The code of the problem, "" where the file is written.
+priv fn saving(path: str, content: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    try { save_new(path, content)?; "" } catch { Problem { code, .. } => code }
+}
+
+/// Why a transcript is not exported without a yes, if so.
+priv fn objection(e: Entry, format: window.Format) -> Option<Problem> needs { window.Sys, Machine } fails { std.sys.IoError } {
+    try { let _ = e.exported(format, false)?; .None } catch {
+        Problem { code, message, next, tell_person } => .Some(Problem { code, message, next, tell_person })
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+    }
+}
+
+test "an export replaces no file, and leaves nothing unfinished" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("vein")?
+        defer folder.close()?
+        let path = std.path.join(folder.path(), "강의 한 번.srt")
+        assert saving(path, "first") == ""
+        assert saving(path, "second") == "file_exists"
+        assert std.sys.Fs.read_text(path)? == "first"
+        // Nobody may put one there that Vein would take for its own.
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", folder.path())
+            let own = std.path.join(library(), "Originals")
+            std.sys.Fs.make_dir_all(own)?
+            for place in ["$own/7k2m9xqa.json", "${library()}/../Vein/originals/7k2m9xqa.json"] { assert saving(place, "text") == "not_there" }
+            let way = std.path.join(folder.path(), "way")
+            std.sys.Fs.symlink(own, way)?
+            assert saving("$way/7k2m9xqa.json", "text") == "not_there"
+            // Where a panel lets the person choose a link, writing would follow it.
+            std.sys.Fs.symlink("$own/7k2m9xqa.json", "${library()}/a.json")?
+            assert is_among_originals("${library()}/a.json")
+            assert std.sys.Fs.list(own)?.is_empty()
+            // Somebody may keep an original elsewhere, with a link to it.
+            std.sys.Fs.symlink("$way.json", "$own/7k2m9xqa.json")?
+            std.sys.write_text("$way.json", "an original")?
+            assert is_among_originals("$own/7k2m9xqa.json")
+            std.sys.Fs.remove("$way.json")?
+            std.sys.Fs.remove_tree(library())?
+            std.sys.Fs.remove(way)?
+        }
+        // A link that leads nowhere is somebody's too.
+        let link = std.path.join(folder.path(), "link.srt")
+        std.sys.Fs.symlink(std.path.join(folder.path(), "nowhere"), link)?
+        assert saving(link, "text") == "file_exists"
+        assert saving(std.path.join(folder.path(), "none/a.srt"), "text") == "no_such_folder"
+        assert std.sys.Fs.list(folder.path())?.len() == 2
+    }
+}
+
+test "an edited transcript is only exported with the words from before where somebody says so" {
+    provide { std.sys.Host, window.Sys } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            let said: Vec<Sentence> = [Sentence { device: .None, lost: .None, words: [vein.Word { text: "My", start: 0, end: 4000 }, vein.Word { text: " secret.", start: 4000, end: 12_000 }] }]
+            store(Job { id: "7k2m9xqa", title: "Call", source: "/a.m4a", date: "2026-12-24 14:05:12", language: .None, stage: .Running }, Text { take: Take { sound: "/a.m4a" }, samples: 32_000, heard: .Speech, said })?
+            let e = entries()?[0].clone()
+            let subtitles = "1\n00:00:00,000 --> 00:00:01,000\nMy secret.\n\n"
+            assert e.exported(.Srt, false)? is .File { text, .. } && text == subtitles
+            std.sys.write_text(e.path, std.sys.Fs.read_text(e.path)?.replace(" secret", ""))?
+            for format in window.FORMATS {
+                let refused = objection(e, format)?
+                // Whoever runs what next says must not get these words by that.
+                assert refused is .Some(p) && p.code == "transcript_changed" && p.exit() == 3 && !p.next.contains("--original")
+            }
+            assert e.exported(.Srt, true)? is .File { text, .. } && text == subtitles
+        }
+    }
+}

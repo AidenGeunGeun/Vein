@@ -34,6 +34,7 @@ fn watch(mut w: window.Window, visible: bool, progress: schedule.Progress, reque
                 .Copy => for r in recordings(progress) ?? [] { if r.id == id { w.copy_text(page_of(r, 0), false) } }
                 .CopyTimes => for r in recordings(progress) ?? [] { if r.id == id { w.copy_text(page_of(r, 0), true) } }
                 .Reveal => reveal(id)
+                .Export { format } => export(id, format)
                 .Again { language } => {
                     let (code, _) = LANGUAGES[language]
                     let _ = requests.send(.Request { request: .Transcribe { what: [id], title: .None, language: .Some(Language { code: code.clone() }), keep: false, force: true, wait: 0 } })
@@ -91,6 +92,40 @@ fn watch(mut w: window.Window, visible: bool, progress: schedule.Progress, reque
             if w.asks() && !must_ask() { desired = Desired { source: source(w) }; w.part() }
             next(mut w, progress, mut desired, mut scene, reading)
         }
+    }
+}
+
+/// Lets the person say where an export goes, and writes it there.
+priv fn export(id: str, format: window.Format) needs { Desk, Readiness, record.Recorder, window.Sys, Machine } {
+    let agreed = false
+    // Whether there is one shows before they choose a place, and it is read again after, because a text can change meanwhile.
+    let (title, _) = to_export(id, format, mut agreed) ?? return
+    let path = window.choose_place(title, format) ?? return
+    let (_, text) = to_export(id, format, mut agreed) ?? return
+    let failure: Option<str> = if is_among_originals(path) { .Some(window.WORDS.among_originals) } else { window.write_file(path, text) }
+    if failure is .Some(why) { window.tell(window.WORDS.not_exported, why) }
+}
+
+/// The title and what goes into the file. None where there is nothing to export, which they are told, or where they don't want the words from
+/// before a change.
+priv fn to_export(id: str, format: window.Format, mut agreed: bool) -> Option<(str, str)> needs { Desk, Readiness, record.Recorder, window.Sys, Machine } {
+    let words = window.WORDS
+    loop {
+        let why = try {
+            let e = transcript(id)?
+            if e.exported(format, agreed)? is .File { text, .. } { return .Some((e.title(), text.clone())) }
+            ""
+        } catch {
+            Problem { code: "transcript_changed", .. } => {
+                if !window.agrees(words.export_original, words.was_changed, words.yes_export) { return .None }
+                agreed = true
+                continue
+            }
+            Problem { message, tell_person, .. } => if tell_person.is_empty() { message } else { tell_person }
+            std.sys.IoError { kind, path } => Problem.io(kind, path, "").message
+        }
+        window.tell(words.not_exported, why)
+        return .None
     }
 }
 
@@ -278,7 +313,7 @@ priv fn row_of(r: Recording, today: str, yesterday: str) -> window.Row {
         else if r.title == unnamed(r.date) { .Day { text: "" } }
         else { .Day { text: if day == today { words.today } else if day == yesterday { words.yesterday } else { day_of(r.date, day[0..4] != today[0..4]) } } }
     let can: Vec<window.Command> = [.Delete]
-    if !r.path.is_empty() { can.push(.Copy); can.push(.CopyTimes); can.push(.Rename); can.push(.Reveal) }
+    if !r.path.is_empty() { can.push(.Copy); can.push(.CopyTimes); can.push(.Rename); can.push(.Reveal); for format in window.FORMATS { can.push(.Export { format }) } }
     if r.unfinished() { can.push(.StopTranscribing) } else if r.path.is_empty() { can.push(.Transcribe) } else { can.push(.Again { language: 0 }) }
     window.Row { id: r.id.clone(), title: r.title.clone(), mark, can }
 }

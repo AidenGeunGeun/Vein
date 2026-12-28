@@ -84,7 +84,7 @@ COMMANDS: dict[str, tuple[str, int | str | None, str]] = {
         3,
         "X Y POINTS",
     ),
-    "type": ("type text", 1, "TEXT"),
+    "type": ("type text, or the name in the panel that saves a file", 1, "TEXT"),
     "press": ("press a key, such as return, escape, space, left or cmd+f", 1, "KEY"),
     "drop": ("drag files from the Finder onto the window", "+", "FILE"),
     "choose": ("choose files in the panel that asks for them", "+", "FILE"),

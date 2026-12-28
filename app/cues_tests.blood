@@ -1,0 +1,114 @@
+namespace app
+
+/// Sentences of one side. Every word has its start and its end in milliseconds.
+priv fn said_by(device: Option<record.Device>, words: [(str, u64, u64)]) -> Vec<Sentence> {
+    sentences(device, [Placed { word: vein.Word { text: w.0.clone(), start: w.1 * 16, end: w.2 * 16 }, lost: .None } for w in words])
+}
+
+/// A text said from a moment on, with so many milliseconds for each word.
+priv fn read_out(device: Option<record.Device>, from: u64, text: str, each: u64) -> Vec<Sentence> {
+    let words = decoder.words(text)
+    let timed: Vec<(str, u64, u64)> = []
+    for i in 0..words.len() { timed.push((words[i].clone(), from + i * each, from + i * each + each * 9 / 10)) }
+    said_by(device, timed)
+}
+
+priv fn in_order(mac: Vec<Sentence>, mic: Vec<Sentence>) -> Vec<Sentence> {
+    let all = mac.clone()
+    all.append_move(mic.clone())
+    all.sort_by({ (a: Sentence, b: Sentence) -> Ordering => a.start().cmp(b.start()) })
+    all
+}
+
+test "A subtitle file has the numbers, times and signs that its players expect" {
+    let said = said_by(.None, [("a <b>", 1000, 1400), (" & b.", 1500, 2200), (" R", 3_725_250, 3_725_500), (" --> D {x}.", 3_725_600, 3_726_250)])
+    assert subrip(cues(said, 3_800_000 * 16)) == "1\n00:00:01,000 --> 00:00:02,200\na <\u{2060}b> & b.\n\n2\n01:02:05,250 --> 01:02:06,250\nR --\u{2060}> D {\u{2060}x}.\n\n"
+    assert webvtt(cues(said, 3_800_000 * 16)) == "WEBVTT\n\n00:00:01.000 --> 00:00:02.200\na &lt;b&gt; &amp; b.\n\n01:02:05.250 --> 01:02:06.250\nR --&gt; D {x}.\n\n"
+    assert webvtt(cues([], 16_000)) == "WEBVTT\n\n"
+}
+
+/// What each side says in the cues: the line below a marked one goes on with its side, unless it has another mark.
+priv fn sides_in(cues: [Cue]) -> (str, str) {
+    let (mac, mic) = ("", "")
+    for c in cues {
+        let microphone = false
+        for line in c.lines {
+            if line.starts_with("Mic: ") { microphone = true } else if line.starts_with("Mac: ") { microphone = false }
+            let text = line.replace("Mic: ", "").replace("Mac: ", "").replace(" ", "")
+            if microphone { mic.push(text) } else { mac.push(text) }
+        }
+    }
+    (mac, mic)
+}
+
+test "Cues have what each side says in its order, go forward and are short enough to read" {
+    let korean = "페이지 테이블은 가상 주소를 물리 주소로 바꾸는 표인데, 프로세스마다 하나씩 있고, 운영체제가 이걸 관리합니다. 질문 있나요? 좋아요."
+    let japanese = "データベースのトランザクションがどのように実装されているのか、ちょっと「ログ」という考え方を使って説明していきたいと思います。"
+    let english = "It turns out, and this surprised me too, that most of the work is not in parsing at all but in deciding what to throw away. Right? Okay."
+    // No time at all for a word is what the engine gives where it could not hear when it was said.
+    for each in [0u64, 30, 120, 400, 2500, 9000] {
+        for (mac, mic) in [(korean.clone(), ""), (japanese.clone(), english.clone()), (english.clone(), korean.clone())] {
+            let said = in_order(read_out(.Some(.Mac), 0, mac, each), read_out(.Some(.Microphone), 700, mic, each))
+            let length = 40_000 * 16
+            for s in said { length = std.num.max(length, s.end()) }
+            let all = cues(said, length)
+            let free: u64 = 0
+            for c in all {
+                assert c.from >= free
+                assert c.until * 1000 / 16_000 > c.from * 1000 / 16_000
+                assert c.until - c.from <= 7 * 16_000
+                assert c.until <= length
+                assert c.lines.len() <= 2
+                for line in c.lines { assert std.text.str_width(line) <= 42 }
+                free = c.until
+            }
+            assert sides_in(all) == (mac.replace(" ", ""), mic.replace(" ", ""))
+        }
+    }
+}
+
+test "A cue neither outlasts its limit to meet the next one, nor the recording" {
+    // Seven seconds of speech, and the next word a tenth of a second later.
+    let said = said_by(.None, [("One.", 0, 7000), (" Two.", 7100, 7900)])
+    assert [(c.from / 16, c.until / 16) for c in cues(said, 7900 * 16)] == [(0, 7000), (7100, 7900)]
+    // One last word that is too short to read, after a cue that has no room for it.
+    let last = said_by(.None, [("One.", 0, 6900), (" No.", 7950, 8000)])
+    assert [(c.from / 16, c.until / 16) for c in cues(last, 8000 * 16)] == [(0, 6900), (7500, 8000)]
+}
+
+test "What both sides say at once is on the screen at once, and an answer never stands after what followed it" {
+    let mac = read_out(.Some(.Mac), 0, "I hope that you can hear me. Then we begin.", 250)
+    let lines = [c.lines.clone() for c in cues(in_order(mac, said_by(.Some(.Microphone), [("네.", 1300, 1500)])), 60_000 * 16)]
+    assert lines == [["I hope that you can hear me.", "Mic: 네."], ["Then we begin."]]
+    let quick = in_order(said_by(.Some(.Mac), [("Ready?", 0, 300), (" Now.", 700, 900)]), said_by(.Some(.Microphone), [("Yes.", 400, 600)]))
+    assert [c.lines.clone() for c in cues(quick, 60_000 * 16)] == [["Ready?", "Mic: Yes."], ["Now."]]
+    // Without its mark the second line would be the microphone's.
+    let asked = in_order(said_by(.Some(.Mac), [("Yes.", 400, 600)]), said_by(.Some(.Microphone), [("Ready?", 0, 300)]))
+    assert [c.lines.clone() for c in cues(asked, 60_000 * 16)] == [["Mic: Ready?", "Mac: Yes."]]
+}
+
+test "Nothing is on the screen in a silence" {
+    let said = said_by(.None, [("So", 0, 300), (" yes.", 1800, 2100)])
+    assert [(c.from / 16, c.until / 16, c.lines[0].clone()) for c in cues(said, 10_000 * 16)] == [(0, 1000, "So"), (1800, 2800, "yes.")]
+}
+
+test "A word longer than a line stays whole" {
+    let long = "Donaudampfschifffahrtselektrizitätenhauptbetriebswerkbauunterbeamtengesellschaft"
+    assert [c.lines.clone() for c in cues(read_out(.None, 0, "Die $long zahlt.", 1000), 60_000 * 16)] == [["Die"], [long], ["zahlt."]]
+}
+
+test "No cue goes over a place where words are missing" {
+    let said = said_by(.None, [("Run.", 0, 200)])
+    said[0].lost = .Some(16_000)
+    said.append_move(said_by(.None, [("Now.", 1000, 2000)]))
+    assert [(c.from / 16, c.until / 16, c.lines[0].clone()) for c in cues(said, 32_000)] == [(0, 1000, "Run."), (1000, 2000, "Now.")]
+}
+
+test "Subtitles of a very short recording end with it" {
+    assert [(c.from / 16, c.until / 16) for c in cues(said_by(.None, [("Yes.", 0, 200)]), 4000)] == [(0, 250)]
+}
+
+test "Two spaces between words become one, and count as one" {
+    let said = said_by(.None, [("The test results are", 0, 900), (" now ", 900, 1200), (" ready for review.", 1200, 2000)])
+    assert [c.lines.clone() for c in cues(said, 32_000)] == [["The test results are now ready for review."]]
+}

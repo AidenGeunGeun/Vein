@@ -9,6 +9,8 @@ pub enum Answer {
     Transcript { text: str, next: str }
     /// JSON about anything else or a line for people, and the exit status that goes with it.
     Text { exit: u8 = 0, text: str }
+    /// What goes into a file. The command writes it, because only whoever runs that knows where they may.
+    File { text: str, note: str }
     /// What still has to come before there is an answer. Where a person has to do something for it, whoever waits gives up after a minute.
     Later { note: str, give_up: Option<Problem> = .None }
 }
@@ -18,6 +20,7 @@ fn Answer.printed(a: Answer, called: str) -> (str, u8) {
     match a {
         .Text { exit, text } => (as_called(text, called), exit)
         .Later { note, .. } => (note.clone(), 0)
+        .File { text, .. } => (text.clone(), 0)
         .Transcript { text, next } => (if next.is_empty() { text.clone() } else { "$text\n\nnext: $called${next[4..next.len()]}" }, 0)
         .Recordings { items } => {
             let open = unfinished(items)
@@ -62,7 +65,7 @@ pub struct Problem {
 
 @derive(std.Json) priv struct Failure { priv error: Problem }
 
-priv fn Problem.exit(p: Problem) -> u8 { if p.code == "bad_usage" { 2 } else if p.tell_person.is_empty() { 1 } else { 3 } }
+fn Problem.exit(p: Problem) -> u8 { if p.code == "bad_usage" { 2 } else if p.tell_person.is_empty() { 1 } else { 3 } }
 
 pub fn Problem.answer(p: Problem) -> Answer { .Text { exit: p.exit(), text: std.json.encode(Failure { error: p.clone() }) } }
 
@@ -325,6 +328,7 @@ fn carry_out(progress: schedule.Progress, request: Request) -> Answer needs { De
             }
             .Search { words, limit } => search(progress, std.text.join(words, " "), limit)?
             .Transcript { id, from, to } => read(transcript(id)?, from, to)?
+            .Export { id, file, original } => transcript(id)?.exported(file.format, original)?
             .Rename { id, title } => { retitle(transcript(id)?, title)?; .Text { text: lines(Next { next: "" }, named(progress, [id.clone()])) } }
             .Delete { id } => { let _ = delete(id)?; .Recordings { items: [Recording { id: id.clone(), state: .Deleted }] } }
             .Record { system, mic, title, language, ask } => {
@@ -542,7 +546,7 @@ priv fn job_of_id(id: str) -> Option<Job> needs { Desk, std.sys.Env, std.sys.Fs 
 priv fn still_recorded(id: str) -> Problem { Problem { code: "recording", message: "Vein still records $id. Its transcript comes when that has ended.", next: "vein wait $id" } }
 
 /// The transcript of `id`, where there is one.
-priv fn transcript(id: str) -> Entry needs { Desk, Readiness, record.Recorder, Machine } fails { std.sys.IoError, Problem } {
+fn transcript(id: str) -> Entry needs { Desk, Readiness, record.Recorder, Machine } fails { std.sys.IoError, Problem } {
     let job = job_of_id(id)
     if the_one(entries()?, id)? is .Some(e) { return e }
     if running() is .Some(r) && r.id == id { fail still_recorded(id) }

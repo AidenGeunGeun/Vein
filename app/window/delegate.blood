@@ -95,7 +95,7 @@ fn may_quit(this: Obj, _method: Selector, app: Obj) -> u64 {
         // Without this macOS would tell them that Vein refuses, and the session would go on. Now they hear nothing until Vein is gone.
         let _ = Sys.leave_open(Sys.requests(Sys.requests_class()))
         // While the person chooses files or reads what Sparkle has found, the loop hears of nothing.
-        if Sys.panel(app) is .Some(panel) { if Sys.is_a(panel, Sys.open_panel_class()) { Sys.close_panel(panel, .None) } else { Sys.end_panel(app) } }
+        if Sys.panel(app) is .Some(panel) { if Sys.is_a(panel, Sys.save_panel_class()) { Sys.close_panel(panel, .None) } else { Sys.end_panel(app) } }
         post(CHOSEN, Command.Quit.number())
         CANCEL
     }

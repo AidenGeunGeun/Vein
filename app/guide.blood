@@ -12,6 +12,7 @@ Vein turns recordings into Markdown transcripts with times, on this Mac.
   vein list [--limit N]                newest first
   vein search WORDS [--limit N]        where something was said, in all recordings
   vein transcript ID [--from TIME] [--to TIME]
+  vein export ID FILE [--original]     the words with their times: subtitles as FILE.srt or FILE.vtt, or all that Vein has as FILE.json
   vein open [ID] [--at TIME]           shows it to the person at this Mac
   vein rename ID TITLE
   vein delete ID                       moves it to the Trash
@@ -30,6 +31,8 @@ Vein turns recordings into Markdown transcripts with times, on this Mac.
 transcribe and wait return after 50 seconds at the latest, or --wait; the work goes on.
 Transcripts are Markdown, also as files at "path". "Mic:" begins what the microphone heard while the Mac played something else.
 To correct one, edit its file and keep the header, the times and "Mic:". The window shows it at once. --force would lose the corrections.
+export replaces no file. It has the words from before any correction, also removed ones, so it refuses an edited transcript. --original
+exports it all the same: only if the person has said so. Transcripts from before Vein 0.2.0 have no word times, and none are added.
 Other answers are JSON with one recording on each line:
   {"next":"...","items":[
   {"id":"7k2m9xqa","title":"Operating Systems 14","state":"done","date":"2026-12-25 14:10:07","length":"0:52:10","path":"..."}
@@ -92,7 +95,8 @@ fn understood(args: [str]) -> Request needs { std.sys.Fs } fails { Problem, Help
         if kind is .Version { fail Help { text: message.trim() } }
         let .Error { err } = kind else { fail Help { text: if args[0] == "tune" { "${message.trim_end()}\n\n${TUNING.trim()}" } else { PAGE.trim() } } }
         let (meant, unknown) = meaning(args)
-        if !unknown.is_empty() && is_whole(meant) {
+        // Vein never hands somebody a command with --original: each time a person has to say so.
+        if !unknown.is_empty() && !meant.contains("--original") && is_whole(meant) {
             let known = std.text.join([shell(m) for m in meant], " ")
             fail Problem { code: "bad_usage", message: "Vein does not know ${std.text.join(unknown, " and ")}. You probably mean what next says.", next: "vein $known" }
         }
@@ -159,7 +163,7 @@ priv fn meaning(args: [str]) -> (Vec<str>, Vec<str>) {
     let unknown: Vec<str> = []
     let name = match args[0] {
         "ls" | "recordings" => "list"
-        "show" | "get" | "read" | "cat" | "view" | "text" | "export" => "transcript"
+        "show" | "get" | "read" | "cat" | "view" | "text" => "transcript"
         "find" | "grep" => "search"
         "rm" | "remove" | "trash" => "delete"
         "start" | "setup" | "listen" => "record"

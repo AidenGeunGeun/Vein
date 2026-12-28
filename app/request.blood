@@ -43,6 +43,13 @@ pub enum Request {
         from: Time
         to: Option<Time>
     }
+    Export {
+        @cli.Command(positional: true, value_name: "ID")
+        id: str
+        @cli.Command(positional: true, value_name: "FILE")
+        file: Destination
+        original: bool
+    }
     Open {
         @cli.Command(positional: true, value_name: "ID")
         id: Option<str>

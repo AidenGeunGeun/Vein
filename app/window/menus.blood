@@ -6,6 +6,7 @@ namespace window
     Open, Record, Stop, Quit
     Turn { device: record.Device, on: bool }
     /// What can be done with one recording.
+    Export { format: Format }
     Rename, Reveal, Copy, CopyTimes, Transcribe, StopTranscribing, Again { language: u64 }, Delete
     /// Asks for the transcripts of all that are only saved.
     TranscribeAll
@@ -29,6 +30,7 @@ fn Command.number(c: Command) -> i64 {
     match c {
         .Open => 1, .Record => 2, .Rename => 4, .Reveal => 5, .Delete => 6, .Stop => 7, .Quit => QUIT_COMMAND, .Copy => 9, .Speed => 14, .TuneAgain => 15, .Transcribe => 50, .StopTranscribing => 51, .TranscribeAll => 52, .PutBack => 16, .DeleteAgain => 19, .Settings => 17, .Update => 53, .CopyTimes => 18, .Speak { language } => SPEAK + language.to_i64(), .Again { language } => AGAIN + language.to_i64()
         .Turn { device, on } => match device { .Mac => if on { 10 } else { 11 }, .Microphone => if on { 12 } else { 13 } }
+        .Export { format } => match format { .Srt => 54, .Vtt => 55, .Json => 56 }
         .Allow { device } => if device is .Mac { 31 } else { 32 }
     }
 }
@@ -36,6 +38,7 @@ fn Command.of(number: i64) -> Command {
     match number {
         1 => .Open, 2 => .Record, 4 => .Rename, 5 => .Reveal, 6 => .Delete, 7 => .Stop, QUIT_COMMAND => .Quit, 9 => .Copy, 14 => .Speed, 15 => .TuneAgain, 50 => .Transcribe, 51 => .StopTranscribing, 52 => .TranscribeAll, 16 => .PutBack, 19 => .DeleteAgain, 17 => .Settings, 53 => .Update, 18 => .CopyTimes
         10 => .Turn { device: .Mac, on: true }, 11 => .Turn { device: .Mac, on: false }, 12 => .Turn { device: .Microphone, on: true }, 13 => .Turn { device: .Microphone, on: false }
+        54 => .Export { format: .Srt }, 55 => .Export { format: .Vtt }, 56 => .Export { format: .Json }
         31 => .Allow { device: .Mac }, 32 => .Allow { device: .Microphone }
         n if n >= SPEAK => .Speak { language: (n - SPEAK).to_u64() }
         _ => .Again { language: (number - AGAIN).to_u64() }
@@ -149,6 +152,8 @@ priv fn add_recording(m: Obj, languages: [str], delete: str) needs { Sys } {
     let _ = add(m, Item { title: w.stop_transcribing.clone(), call: CHOOSE, tag: Command.StopTranscribing.number() })
     let _ = add(m, Item { title: w.rename.clone(), call: CHOOSE, tag: Command.Rename.number() })
     let _ = add(m, Item { title: w.reveal.clone(), call: CHOOSE, tag: Command.Reveal.number() })
+    let formats = [Item { title: title.clone(), call: CHOOSE, tag: Command.Export { format }.number() } for (title, format) in [(w.subrip, Format.Srt), (w.webvtt, .Vtt), (w.word_times, .Json)]]
+    Sys.set_tag(hang(m, menu(w.export, formats)), Command.Export { format: .Srt }.number())
     let items: Vec<Item> = [Item { title: languages[i].clone(), call: CHOOSE, tag: AGAIN + i.to_i64() } for i in 0..languages.len()]
     Sys.set_tag(hang(m, menu(w.again, items)), AGAIN)
     let _ = add(m, Item { title: w.delete.clone(), call: CHOOSE, key: delete.clone(), tag: Command.Delete.number() })

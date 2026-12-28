@@ -20,7 +20,14 @@ priv fn help(text: str, vein: str) -> str { "${if vein == "vein" { "" } else { "
 priv fn answer(args: [str]) -> Answer needs { Machine, std.os.Libc } fails { Help } {
     try {
         if misplaced()? { fail not_installed() }
-        if !args.is_empty() { exchange(understood(args)?)? }
+        if !args.is_empty() {
+            let request = understood(args)?
+            let a = exchange(request)?
+            if request is .Export { file, .. } && a is .File { text, note } {
+                save_new(file.path, text)?
+                .Text { text: std.json.encode(Exported { file: std.sys.Fs.resolve(file.path) ?? file.path, note: note.clone() }) }
+            } else { a }
+        }
         else if runs()? { ask(.Status)? }
         else { .Text { text: "Vein is not running. The next command starts it." } }
     } catch {
@@ -31,6 +38,9 @@ priv fn answer(args: [str]) -> Answer needs { Machine, std.os.Libc } fails { Hel
         problem => problem.answer()
     }
 }
+
+/// The file as it is there now.
+@derive(std.Json) priv struct Exported { priv file: str, @std.Json(omit_empty) priv note: str }
 
 /// Asks until every recording in the answer has ended, or for as long as the request says.
 priv fn exchange(request: Request) -> Answer

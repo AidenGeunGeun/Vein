@@ -24,11 +24,16 @@ priv fn Raced.beats(r: Raced, other: Raced) -> bool {
 }
 
 /// Whether its turns differ by more than a tenth, as on a Mac that gets hot or has other work.
-priv fn Raced.wavers(r: Raced) -> bool { r.speeds.any(|s| s < 0.9 * r.fastest()) }
+priv fn Raced.wavers(r: Raced) -> bool {
+    // Speeds are rounded to tenths. Compare in tenths so that exactly 10% still counts.
+    let limit = 9.0 * r.fastest()
+    r.speeds.any(|s| 10.0 * s < limit)
+}
 
 /// Whether it is faster than the other. None where neither beat the other in every turn and one of them wavers: then nobody can tell.
 pub fn Raced.is_faster(r: Raced, other: Raced) -> Option<bool> {
-    if !r.beats(other) && !other.beats(r) && (r.wavers() || other.wavers()) { .None } else { .Some(r.beats(other)) }
+    if r.beats(other) { return .Some(true) }
+    if !other.beats(r) && (r.wavers() || other.wavers()) { .None } else { .Some(false) }
 }
 
 /// Whether its text is right, with about as few wrong letters as the other's. Rounding differs with the settings, so a few always change.

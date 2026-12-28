@@ -12,6 +12,8 @@ test "settings win or lose by every turn, and otherwise a Mac that got hot shows
     let equal = raced([300.0, 300.0, 300.0])
     assert equal.is_faster(equal) == .Some(false)
     assert raced([303.0, 299.0, 306.0]).is_faster(raced([301.0, 300.0, 298.0])) == .Some(false)
+    // A slowdown of exactly a tenth still counts.
+    assert raced([13.0, 11.7, 12.0]).is_faster(raced([12.0, 12.0, 12.0])) == .Some(false)
     // They differ by more than a tenth, but none of them came near.
     assert raced([200.0, 150.0, 190.0]).is_faster(raced([300.0, 250.0, 290.0])) == .Some(false)
 }

@@ -25,7 +25,7 @@ Vein begins on every chip with settings from [`engine/chips.blood`](engine/chips
 ([how](docs/macs.md#what-vein-begins-with)). A coding agent on such a Mac can find better ones without building anything: `vein tune --help` says
 how to race settings against those in use (`try`) and how to put better ones to use (`keep`). `keep` writes the row for the table to a file and
 names it as `entry`. Put it in the place of your chip's row and open a pull request with the output of `keep`. The Mac need not be at rest,
-because the two take turns. `"faster": null` means that it was too hot or busy to tell: race them once more later.
+because the two take turns. If `"inconclusive": true` and the text was right, try once more later. Don't repeat a race until it wins.
 
 ## Reporting a fault
 

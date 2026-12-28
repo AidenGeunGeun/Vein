@@ -12,6 +12,8 @@ pub fn Clip.open(m: model.Model, folder: str) -> Clip
     let texts = try { std.json.decode<Vec<str>>(std.sys.Fs.read_text(std.path.join(folder, "clip.json"))?)? } catch {
         std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => fail model.Error { what: "no texts in clip.json in $folder" }
     }
+    // The two stretches share one part and both end before the short tail.
+    if texts.len() < 2 * neural.SECTION { fail model.Error { what: "the tuning clip in $folder is too short" } }
     Clip.of(move samples, move texts, m.prompt("auto", .Clean)?)?
 }
 

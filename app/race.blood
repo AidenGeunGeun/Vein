@@ -7,8 +7,9 @@ namespace app
     /// The settings in use, and the others.
     priv now: vein.Raced
     priv tried: vein.Raced
-    /// Whether every turn was faster than every turn of the settings in use. None where nobody can tell.
-    priv faster: Option<bool>
+    /// Whether every turn beat every turn of the settings in use.
+    priv faster: bool
+    priv inconclusive: bool
     /// Whether about as many letters are right.
     priv text_right: bool
     priv kept: bool
@@ -51,16 +52,17 @@ fn hold(race: Race, progress: schedule.Progress, device: metal.Gpu, m: model.Mod
     let clip = vein.Clip.open(m, folder)?
     let (now, tried) = vein.race(device, m, folder, encoder, clip, settings(), race.tried, race.keep, progress) catch { vein.Stopped {} => { Desk.end_race(.None); return }, _ => ? }
     let mac = Readiness.mac()
+    let faster = tried.is_faster(now)
     let out = Outcome {
         chip: mac.chip.name.clone(), gpu_cores: mac.chip.cores, macos: mac.macos.clone(), vein: version()
-        faster: tried.is_faster(now), text_right: tried.as_right(now), kept: false, now, tried, next: "vein tune --help"
+        faster: faster ?? false, inconclusive: faster is .None, text_right: tried.as_right(now), kept: false, now, tried, next: "vein tune --help"
         note: if window.low_power() { "This Mac is in Low Power Mode. Without it other settings may win." } else { "" }
     }
-    if out.faster is .None {
-        let next = if out.text_right { "Race them once more later." } else { "" }
-        out.note = "This Mac was hot or busy: turns of the same settings differ by more than a tenth. That does not show which settings are faster. $next ${out.note}".trim().clone()
+    if out.inconclusive {
+        let next = if out.text_right { " Try once more later." } else { "" }
+        out.note = "Speeds varied by more than 10% with the same settings. This Mac may be hot or busy. Neither side won.$next ${out.note}".trim()
     }
-    if out.faster == .Some(true) && out.text_right {
+    if out.faster && out.text_right {
         if race.keep {
             put_to_use(out.tried, out.now.fastest())
             out.kept = true

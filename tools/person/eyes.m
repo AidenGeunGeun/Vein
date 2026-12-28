@@ -6,6 +6,10 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 
+@interface NSApplication (Person)
+- (void)_setKeyWindow:(NSWindow *)window;
+@end
+
 /// Of a program's own windows it needs no permission. Apple's headers hide it since macOS 15.
 extern CGImageRef CGWindowListCreateImage_(CGRect, CGWindowListOption, CGWindowID, CGWindowImageOption) __asm__("_CGWindowListCreateImage");
 
@@ -275,26 +279,29 @@ static void close_menus(void) {
 
 static void click(NSPoint p, NSString *how) {
     point(p);
+    BOOL hover = [how isEqual:@"hover"];
+    if (hover && !menus.count) return;
     Question *q = questions.firstObject;
-    if ((q || panel) && NSPointInRect(p, box())) {
+    if (!hover && (q || panel) && NSPointInRect(p, box())) {
         BOOL yes = NSPointInRect(p, button(YES));
         if (!yes && !NSPointInRect(p, button(NO))) return;
         if (!q) { if (!yes) chosen = @[]; else if (!opens()) save(); return; }
         [questions removeObject:q];
         return q.answered(yes);
     }
+    if (q.alert || panel) return;
     if (menus.count) {
         __block NSMenuItem *hit;
         __block NSRect row;
         BOOL inside = NO;
         for (NSArray *open in menus) inside |= NSPointInRect(p, each_row(open, ^(NSMenuItem *i, NSRect at) { if (NSPointInRect(p, at)) hit = i, row = at; }));
+        if (hit) while (menus.count && menus.lastObject.firstObject != hit.menu) [menus removeLastObject];
         if (hit.submenu && hit.enabled) return open_menu(hit.submenu, NSMakePoint(NSMaxX(row) - 4, NSMinY(row)));
-        if (inside && (!hit.enabled || hit.separatorItem)) return;
+        if (hover || (inside && (!hit.enabled || hit.separatorItem))) return;
         if (hit) [hit.menu performActionForItemAtIndex:[hit.menu indexOfItem:hit]];
         close_menus();
         if (inside || p.y >= BAR) return;
     }
-    if (panel) return;
     if (p.y < BAR) return each_title(^(NSMenuItem *i, NSRect at) { if (NSPointInRect(p, at)) open_menu(i.submenu, NSMakePoint(NSMinX(at), BAR)); });
     if ([how isEqual:@"right-click"]) {
         NSEvent *e = mouse(NSEventTypeRightMouseDown, p, 1);
@@ -320,7 +327,7 @@ static NSTextView *field(void) {
 
 static void press(NSString *character, NSEventModifierFlags with, unsigned short code) {
     // Where a window closes, macOS gives the keys to the next one only in the app that is in front, and this one never is.
-    [NSApp performSelector:NSSelectorFromString(@"_setKeyWindow:") withObject:front()];
+    [NSApp _setKeyWindow:front()];
     for (NSNumber *type in @[@(NSEventTypeKeyDown), @(NSEventTypeKeyUp)]) {
         [NSApp postEvent:[NSEvent keyEventWithType:type.unsignedIntegerValue location:NSZeroPoint modifierFlags:with timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:front().windowNumber context:nil
                                         characters:character charactersIgnoringModifiers:character isARepeat:NO keyCode:code] atStart:NO];
@@ -435,8 +442,8 @@ static NSString *act(NSString *what, NSArray<NSString *> *words) {
     if ([what isEqual:@"deafen"]) return deafen(), nil;
     if ([@[@"click", @"double-click", @"right-click", @"hover"] containsObject:what]) {
         NSPoint p = NSMakePoint(words[0].doubleValue, words[1].doubleValue);
-        if (![what isEqual:@"hover"]) { on_main(^{ click(p, what); }); return nil; }
-        on_main(^{ point(p); });
+        on_main(^{ click(p, what); });
+        if (![what isEqual:@"hover"]) return nil;
         // macOS shows a tip only when the pointer has rested.
         [NSThread sleepForTimeInterval:1.5];
         on_main(^{ rests = YES; });

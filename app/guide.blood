@@ -29,7 +29,7 @@ Vein turns recordings into Markdown transcripts with times, on this Mac.
 
 --keep copies audio into Vein. --ask lets macOS ask for permission. --force or a different --language replaces the transcript and its edits.
 transcribe and wait return after 50 seconds at the latest, or --wait; the work goes on.
-Transcripts are Markdown, also as files at "path". "Mic:" begins what the microphone heard while the Mac played something else.
+transcript reads the current Markdown at "path", with times per paragraph. "Mic:" marks the microphone when the two sides are separate.
 Edit the Markdown to correct a transcript. Keep the header, times and "Mic:". The open window follows your changes.
 export writes a new file from the original, not the edits. After an edit it refuses: use --original only if the person explicitly wants
 the original words, including any they removed. Transcripts from before 0.2.0 have no word times. Don't transcribe again without asking.
@@ -38,7 +38,7 @@ Other answers are JSON with one recording on each line:
   {"id":"7k2m9xqa","title":"Operating Systems 14","state":"done","date":"2026-12-25 14:10:07","length":"0:52:10","path":"..."}
   ]}
   state        saved (nobody has asked for its transcript), waiting, transcribing, done, failed, recording
-  original     path to the word times on transcribe and wait, only if the current text matches. Use the Markdown for reading and sharing
+  original     path to word times on transcribe and wait if the text still matches. Otherwise see "note"
   next         the command that goes on from here
   error        what went wrong, with a code
   tell_person  only the person can help: pass this on

@@ -510,14 +510,14 @@ fn named(progress: schedule.Progress, ids: [str]) -> Vec<Recording> needs { Desk
     } catch { std.sys.IoError { kind, path } => [failed(id, Problem.io(kind, path, "vein status")) for id in ids] }
 }
 
-/// Names the original of a transcript, or says why not. Most from before Vein 0.2.0 have none, which is no news.
+/// Names the original of a transcript, or says why not.
 priv fn Recording.tell_original(mut r: Recording, library: [Entry]) needs { window.Sys, Machine } {
     let why = try {
         if (the_one(library, r.id)? ?? fail unknown(r.id)).for_export()?.edited { "This transcript was edited. The original still contains removed words. Use the current Markdown." }
         else { r.original = original_at(r.id); "" }
     } catch {
         std.sys.IoError { kind, path } => Problem.io(kind, path, "").message
-        Problem { code, message, .. } => if code == "no_original" { "" } else { message }
+        Problem { code, message, .. } => if code == "no_original" { "No word times are available for this transcript." } else { message }
     }
     r.note = "${r.note} $why".trim()
 }

@@ -211,7 +211,7 @@ static NSString *ready;
 static void end(int code) {
     if (ready) {
         NSURL *file = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Info.plist"];
-        NSMutableDictionary *about = [NSMutableDictionary dictionaryWithContentsOfURL:file error:nil];
+        NSMutableDictionary *about = [[NSDictionary dictionaryWithContentsOfURL:file error:nil] mutableCopy];
         about[@"CFBundleShortVersionString"] = ready, about[@"CFBundleVersion"] = NSUUID.UUID.UUIDString;
         [about writeToURL:file error:nil];
         [NSFileManager.defaultManager removeItemAtPath:[given(@"HOME") stringByAppendingPathComponent:@"release"] error:nil];

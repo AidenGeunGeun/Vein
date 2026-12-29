@@ -299,12 +299,11 @@ fn Window.sounds(w: Window) -> bool { w.player.sound is .Some(_) && w.foot.clock
 /// Lets the page and its foot keep up with the sound. Returns after how many seconds they have to again, which is as long as the line
 /// takes for half a point, or until the next word.
 fn Window.keep_up(mut w: Window) -> f64 needs { Sys } {
-    let jumps = !(w.player.jump is .There)
     let goes_on = w.player.follow()
     let .Some(sound) = w.player.sound else { return HUGE }
     w.deck.tell(w.player, AT_ONCE)
     let heard = w.heard(w.reader.shown.id)
-    w.reader.hear(heard, false, if jumps { .Jumps } else { w.course() })
+    w.reader.hear(heard, false, w.course())
     if !goes_on { return HUGE }
     let word = if heard is .Some(at) && w.seen() { w.reader.until_next(at) } else { HUGE }
     std.num.clamp(std.num.min(sound.seconds.to_f64() / (2.0 * Sys.frame(w.deck.line.room).size.w), word) / w.player.pace(), 0.03, 0.25)

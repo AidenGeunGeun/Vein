@@ -221,13 +221,29 @@ English, the Mac's side / the microphone's. A mix has no sides, so only what its
 
 ### Languages that the model does not know, 2026-12-24
 
-**In a language it knows, the model never fills the decoder's room.** It did not in the 4.7 hours above, cut in 3 to 13 ways, nor in 4.1
+**In a language it knows, the model hardly ever fills the decoder's room.** It did once in two classes of 2 h 22 min
+([why](#when-the-model-repeats-itself-2026-12-29)), and not in the 4.7 hours above, cut in 3 to 13 ways, nor in 4.1
 hours of LibriVox books in eleven more languages (Vietnamese was not tried) or in two old songs. In others it repeats itself in many
 parts, here with `auto`: Russian on Zoom 125 of 174, Czech 10 of 16, Ukrainian 15 of 25, Romanian 4 of 10, Russian 7 of 18, Hindi 2 of 11;
 Finnish 4 of 48, Danish 1 of 13, Swedish 1 of 32, Hebrew, Tamil and Latin none.
 
-So when at least one in ten parts hits that limit, Vein says that it may not know the language. It says nothing for the languages listed
+So when at least one in ten parts hits that limit when it is first heard, Vein says that it may not know the language, also if their pieces
+fit. One loop in a recording of up to ten parts, about five minutes, says so too, although the text is right. It says nothing for the languages listed
 after Hindi, although their text is wrong too, except the Latin, which is nearly right.
+
+### When the model repeats itself, 2026-12-29
+
+**The model can repeat a word until the decoder is full, and what is said meanwhile is lost. Where the sound is cut decides whether it does, so Vein
+hears such a part again in two pieces, and these if need be.** In a Korean class one word stood there 402 times, for 29 s.
+
+- **It is not our kernels:** PyTorch in fp32 with Vein's weights repeats the same word at the same cut. Its rounded weights do it more
+  often: with the start of one noisy part moved in 61 steps of 20 ms, Vein did at 23 and the original at 5. That is one place, not a rate. At six of
+  the 23, a 4-bit decoder alone did it each time, an 8-bit encoder alone only at the four where the original did. In pieces, none of the 23 did.
+- **Other texts stay the same,** with all their times: 100 clips each of FLEURS Korean and English, HiKE and lectures, one by one and joined to
+  recordings of 12 to 54 min. The long clip takes as long as before (4,836 and 4,825 ms, eight alternating turns).
+- **A loop that ends by itself is not caught.** None of those texts has one: nothing stands there four times in a row. Where even a piece under
+  9 s repeats itself, some repetitions can stay before the missing place: up to 27 in Ukrainian, which the model does not know.
+- Languages that the model does not know take longer: 15.3 instead of 6.7 s for ten minutes of Russian (GPU alone).
 
 ### Automatic language
 

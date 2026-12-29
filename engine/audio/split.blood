@@ -27,6 +27,15 @@ pub fn split(samples: [f32]) -> Vec<Part> needs { Sys } {
     parts
 }
 
+/// Cuts a part in two at the quietest tenth of a second of its middle third. The first piece also hears [[SHARED]] of the second. No pieces if
+/// one could be shorter than a last part may be.
+pub fn halves(samples: [f32], part: Part) -> Vec<Part> needs { Sys } {
+    let third = (part.end - part.start) / 3
+    if third < SHORTEST_LAST { return [] }
+    let at = quietest(samples, part.start + third, part.end - third)
+    [Part { start: part.start, end: at + SHARED }, Part { start: at, end: part.end }]
+}
+
 priv fn quietest(samples: [f32], from: u64, to: u64) -> u64 needs { Sys } {
     let best = from
     let least = f32.INFINITY

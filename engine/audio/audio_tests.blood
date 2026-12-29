@@ -66,6 +66,19 @@ test "the last part is not a short one" {
     }
 }
 
+test "a part that is heard again is cut in two where its middle is quietest, until its pieces would be too short" {
+    provide { Sys } {
+        let x = Vec.filled(60 * RATE, 0.5f32)
+        for i in 0..WINDOW {
+            x[42 * RATE + i] = 0.1
+            // Quieter still, but too near the end.
+            x[52 * RATE + i] = 0.0
+        }
+        assert halves(x, Part { start: 30 * RATE, end: 57 * RATE }) == [Part { start: 30 * RATE, end: 44 * RATE }, Part { start: 42 * RATE, end: 57 * RATE }]
+        assert halves(x, Part { start: 0, end: 8 * RATE }).is_empty()
+    }
+}
+
 /// Within some hundredths of a second.
 priv fn near(a: u64, b: u64) -> bool { std.num.max(a, b) - std.num.min(a, b) < 500 }
 

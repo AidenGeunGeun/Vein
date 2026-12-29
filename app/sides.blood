@@ -95,15 +95,15 @@ priv fn is_foreign(c: u32, languages: [str]) -> bool {
     !languages.any({ l => its.contains(l) })
 }
 
-/// Hears each of `parts` with each of the prompts, and gives the text that the model finds likeliest. Nothing is no text, and one that was
-/// cut is what the model makes of a noise.
+/// Hears each of `parts` with each of the prompts, and gives the text that the model finds likeliest. Nothing is no text, and one that
+/// did not fit into the decoder is what the model makes of a noise.
 fn likeliest(parts: [audio.Part], prompts: [Vec<u32>], hear: |[audio.Part], [u32]| -> Vec<vein.Said> fails E) -> Vec<vein.Said> fails E {
     let best: Vec<Option<vein.Said>> = [.None for _ in parts]
     for p in prompts {
         let said = hear(parts, p)?
-        for i in 0..said.len() {
-            if said[i].words.is_empty() || said[i].cut || best[i] is .Some(b) && b.sure >= said[i].sure { continue }
-            best[i] = .Some(said[i].clone())
+        for s in said {
+            if s.words.is_empty() || s.split || s.cut || best[s.number] is .Some(b) && b.sure >= s.sure { continue }
+            best[s.number] = .Some(s.clone())
         }
     }
     [s.clone() for b in best if b is .Some(s)]
@@ -135,7 +135,12 @@ fn Audible.sentences(a: Audible, said: [vein.Said]) -> Vec<Sentence> {
                 let w = side.place(s.words[i])
                 // The texts of two parts have no space between them.
                 if i == 0 && !words.is_empty() { w.text = "${space_after(words[words.len() - 1].word.text)}${w.text}" }
-                words.push(Placed { word: w, lost: if s.cut && i + 1 == s.words.len() { .Some(until) } else { .None } })
+                words.push(Placed { word: w, lost: .None })
+            }
+            // If the only words of this one stood in the text before too, they are there. The last can end in the sound that the next one shares.
+            if s.cut && !words.is_empty() {
+                let last = words.len() - 1
+                words[last].lost = .Some(std.num.max(until, words[last].word.end))
             }
         }
         // What was heard again comes last.

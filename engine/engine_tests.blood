@@ -55,13 +55,18 @@ test "each recording is made as it asks, whatever became of the one before" {
         defer Engine.close(move e)
 
         let state: u64 = 2
-        let samples: Vec<f32> = [random(mut state) - 0.5 for _ in 0..40 * audio.RATE]
+        let samples: Vec<f32> = [random(mut state) - 0.5 for _ in 0..60 * audio.RATE]
         let prompt: [u32] = [11, 12, 13, 14, 15, 16]
         assert e.hear(chips.M4_PRO, .None, [], [], prompt, schedule.Progress.new())?.said.is_empty()
         let heard = e.hear(chips.M4_PRO, .None, samples, audio.split(samples), prompt, schedule.Progress.new())?
         let right = texts(heard)
+        // With random weights no text ends, so the engine hears pieces of a part until they are short, and still all of the sound.
+        assert heard.said[0].split && heard.said[0].part.start == 0 && heard.said[heard.said.len() - 1].part.end == samples.len()
+        for i in 1..heard.said.len() { assert heard.said[i].part.start == heard.said[i - 1].part.end }
+        assert [s.part.start for s in heard.said if s.number == 1][0] == audio.split(samples)[1].start
         let last: u64 = 0
         for said in heard.said {
+            assert said.part.end - said.part.start < 9 * audio.RATE
             for w in said.words {
                 assert last <= w.start && w.start <= w.end && w.end <= samples.len()
                 last = w.start

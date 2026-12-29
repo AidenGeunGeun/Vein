@@ -29,6 +29,28 @@ test "texts that do not agree, and what somebody says twice, keep all their word
     assert "${first.text} ${second.text}" == "$twice $twice Now $twice"
 }
 
+test "a text that was cut keeps what was said, and loses only what repeats at its end" {
+    // Between bars, the tokens.
+    let texts: [(str, str)] = [
+        // Said twice on purpose, before the loop.
+        ("well| well|,| it| is| here| here| here| here| here| here", "well well, it is here")
+        // The first letters of the word that repeats are new, and its last ones are not.
+        ("there| the|re| you| a|re| you| a|re| you| a|re| you", "there there you are")
+        ("so| no| yes| no| no| yes| yes| no| yes| no", "so no yes")
+        ("so| ha|ha|ha|ha|ha|ha|ha", "so haha")
+        ("今日|は|は|は|は|は|は", "今日は")
+        // So much was said that it did not fit.
+        ("one| of| the| ones| of| the| last", "one of the ones of the last")
+    ]
+    for (all, right) in texts {
+        let written = all.split("|")
+        let known: Vec<str> = []
+        for w in written { if !known.contains(w) { known.push(w.clone()) } }
+        let v = Vocabulary { pieces: [std.bytes.of_str(k) for k in known] }
+        assert v.text(v.unrepeated([(known.index_of(w) ?? 0).to_u32() for w in written])) == right
+    }
+}
+
 test "a text is its words, each with the space before it and the punctuation after it" {
     let texts: [(str, [str])] = [
         ("\"Well, 1,200 of them,\" he said.", ["\"Well,", " 1,200", " of", " them,\"", " he", " said."])

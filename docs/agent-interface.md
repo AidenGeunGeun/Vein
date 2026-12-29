@@ -42,7 +42,7 @@ and copies requested with `--keep`. Files opened from Finder normally stay in pl
   Where only one of two sides is missing, it is named, as in `[microphone missing until 0:31:44]` and
   `microphone 0:31:10-0:31:44`: the other was heard there. A side that was off is not missing.
   Without any speech the header says `speech: none`, and `sound: none` where all of it is exact silence.
-- `speech: unknown language` means that at least one in ten parts of the recording hit the decoder's limit, so Vein possibly does not
+- `speech: unknown language` means that at least one in ten parts of the recording hit the decoder's limit at first, so Vein possibly does not
   support the language ([measured](evidence.md#languages-that-the-model-does-not-know-2026-12-24)). Don't trust the text. Those places
   are not listed as missing.
 - Files without this header are left alone and not listed.

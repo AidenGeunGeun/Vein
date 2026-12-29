@@ -62,6 +62,17 @@ pub fn Vocabulary.pieces(v: Vocabulary, tokens: [u32]) -> Vec<Piece> {
     all
 }
 
+/// The tokens of a text that was cut, without what the model only repeated: its loops may change, but have no token that is new. The last
+/// new one counts with the rest of its word, unless that goes on to the end.
+pub fn Vocabulary.unrepeated(v: Vocabulary, tokens: [u32]) -> Vec<u32> {
+    let kept: u64 = 0
+    for i in 0..tokens.len() { if !tokens[..i].any({ t => t == tokens[i] }) { kept = i + 1 } }
+    let pieces = v.pieces(tokens)
+    let end = kept
+    while end < tokens.len() && !pieces[end].text.starts_with(" ") { end += 1 }
+    tokens[..if end < tokens.len() { end } else { kept }].to_vec()
+}
+
 /// The text of a recording from its parts, which Chinese and Japanese join without a space. With `auto` the model does not say
 /// what it heard, and the text itself has to show it.
 pub fn join(parts: [str], language: str) -> str {

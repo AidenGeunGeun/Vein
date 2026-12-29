@@ -173,7 +173,7 @@ priv fn answer_lines(mut engine: Engine, m: model.Model, settings: schedule.Sett
     }
 }
 
-/// Prints the text of one file, and a warning if the decoder had no room for all of it.
+/// Prints the text of one file, and a warning where the decoder had no room for all of it.
 priv fn answer(mut engine: Engine, m: model.Model, r: Request, samples: [f32], settings: schedule.Settings, encoder: Option<neural.Encoder>, timing: bool)
     needs { neural.Sys, metal.Sys, audio.Sys, std.sys.Host, std.Unsafe, std.tasks.Tasks }
     fails { neural.Error, metal.Error, model.Error, std.sys.IoError }
@@ -198,8 +198,8 @@ priv fn answer(mut engine: Engine, m: model.Model, r: Request, samples: [f32], s
         })
     } else { text }
     std.sys.Stdio.write_out("$line\n")?
-    for part in cut {
-        std.sys.Stdio.eprintln("${r.file}: the text of part ${part + 1} of ${heard.said.len()} was cut, because the decoder had no room left")
+    for i in cut {
+        std.sys.Stdio.eprintln("${r.file}: words are missing before ${heard.said[i].part.end / audio.RATE} s, because the model repeated itself")
     }
 }
 

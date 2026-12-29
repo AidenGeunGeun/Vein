@@ -17,9 +17,17 @@ pub linear struct Engine {
 /// of the sound that the engine was given. Chinese and Japanese have one for every letter.
 pub struct Word { pub text: str, pub start: u64, pub end: u64 }
 
-/// What was said in one part, up to where the next one starts if they share sound. `cut`: the decoder had no room for all of it. `sure`: how
-/// likely the model finds its own text, which tells of two texts of one part the better one ([[decoder.Text]]).
-pub struct Said { pub part: audio.Part, pub words: Vec<Word>, pub cut: bool = false, pub sure: f32 = 0.0 }
+/// What was said in one part, up to where the next one starts if they share sound. A part whose text did not fit into the decoder is `split`
+/// into pieces, which follow each other with the same `number`. `cut`: not even the text of this one fits, and words are missing after its
+/// last. `sure`: how likely the model finds its own text, which tells of two texts of one part the better one ([[decoder.Text]]).
+pub struct Said {
+    pub part: audio.Part
+    pub words: Vec<Word>
+    pub number: u64 = 0
+    pub split: bool = false
+    pub cut: bool = false
+    pub sure: f32 = 0.0
+}
 
 pub fn Said.text(s: Said) -> str { std.text.join([w.text.clone() for w in s.words], "") }
 
@@ -90,16 +98,36 @@ pub fn Engine.hear(
 {
     let (texts, heard) = listen(mut e.gpu, e.vocabulary, e.aligner, e.mel, e.end, settings, encoder, samples, parts, prompt, progress)?
     if progress.stop.load(.Relaxed) { fail Stopped {} }
-    for i in 1..parts.len() {
-        if parts[i].start >= parts[i - 1].end { continue }
-        heard.said[i - 1].part.end = parts[i].start
-        // A text that was cut has no words at its end to find again.
+    // Where the model repeats itself depends on where the sound is cut, so it hears such a part again in two pieces, and these if need be.
+    loop {
+        let halves: Vec<Vec<audio.Part>> = [if s.cut { audio.halves(samples, s.part) } else { [] } for s in heard.said]
+        let pieces: Vec<audio.Part> = []
+        for h in halves { pieces.append_copy(h) }
+        if pieces.is_empty() { break }
+        let (again, better) = listen(mut e.gpu, e.vocabulary, e.aligner, e.mel, e.end, settings, .None, samples, pieces, prompt, progress)?
+        if progress.stop.load(.Relaxed) { fail Stopped {} }
+        let (before, said) = (std.mem.take(mut texts), std.mem.take(mut heard.said))
+        let next: u64 = 0
+        for i in 0..said.len() {
+            if halves[i].is_empty() { texts.push(before[i].clone()); heard.said.push(said[i].clone()) }
+            for _ in halves[i] {
+                texts.push(again[next].clone())
+                heard.said.push(Said { number: said[i].number, split: true, ..better.said[next].clone() })
+                next += 1
+            }
+        }
+    }
+    for i in 1..heard.said.len() {
+        let part = heard.said[i].part
+        if part.start >= heard.said[i - 1].part.end { continue }
+        heard.said[i - 1].part.end = part.start
+        // A text that was cut lacks its end, so a word that both have may have been said twice.
         if heard.said[i - 1].cut { continue }
         let (before, after) = decoder.meet(texts[i - 1], texts[i])
         texts[i - 1] = before
         texts[i] = after
     }
-    for i in 0..parts.len() { heard.said[i].words = words(texts[i], parts[i]) }
+    for i in 0..texts.len() { heard.said[i].words = words(texts[i], heard.said[i].part) }
     in_order(mut heard.said)
     // Where only the room is left, the model sometimes makes up a sentence, because of what it heard before. Heard again with less around it,
     // the same sound gives it no word or another one each time, and a real remark never none (docs/evidence.md).
@@ -160,10 +188,11 @@ priv fn listen(
     needs { neural.Sys, metal.Sys, audio.Sys, std.Unsafe, std.tasks.Tasks } fails { metal.Error, neural.Error }
 {
     let texts: Vec<decoder.Timed> = [decoder.Timed { text: "", marks: [] } for _ in parts]
-    let said: Vec<Said> = [Said { part, words: [], cut: false } for part in parts]
+    let said: Vec<Said> = [Said { part: parts[i], words: [], number: i } for i in 0..parts.len()]
     let tokens: u64 = 0
     let trace = gpu.transcribe(settings, encoder, mel, samples, parts, prompt, end, progress, { ended, stream =>
-        texts[ended.clip] = aligner.time(vocabulary, ended.tokens, parts[ended.clip], stream)
+        let written = if ended.cut { vocabulary.unrepeated(ended.tokens) } else { ended.tokens.clone() }
+        texts[ended.clip] = aligner.time(vocabulary, written, parts[ended.clip], stream)
         said[ended.clip].cut = ended.cut
         said[ended.clip].sure = ended.sure
         tokens += ended.tokens.len()

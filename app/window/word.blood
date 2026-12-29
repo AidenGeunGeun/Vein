@@ -26,7 +26,9 @@ fn turns(move said: Vec<Vec<Word>>) -> Vec<Turn> {
             let words = said[s]
             let end = words[words.len() - 1].end
             let until = std.num.min(end, begins)
-            if next > 0 && now < until && words[next - 1].end > now { hear(mut heard, now, words[next - 1]) }
+            // Whatever it said while another one spoke is over.
+            if end <= now { let _ = open.pop() ?? break; continue }
+            if next > 0 && words[next - 1].end > now { hear(mut heard, now, words[next - 1]) }
             while next < words.len() && words[next].start < until {
                 hear(mut heard, std.num.max(now, words[next].start), words[next])
                 next += 1

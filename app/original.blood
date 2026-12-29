@@ -135,7 +135,8 @@ fn words_on(page: window.Page, path: str) -> Vec<Vec<window.Word>> needs { windo
             for w in s.words {
                 let text = window.composed(w.text)
                 let word = text.trim()
-                if !word.is_empty() {
+                // A word that would go back in time has no time to trust.
+                if !word.is_empty() && (words.is_empty() || seconds(w.start) >= words[words.len() - 1].start) {
                     let start = at + window.letters(text[0..text.find(word) ?? 0])
                     words.push(window.Word { paragraph, from: start - before, len: window.letters(word), start: seconds(w.start), end: seconds(w.end) })
                 }

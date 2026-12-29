@@ -115,6 +115,9 @@ test "every word of the original is found in the text of the page, and none once
                 std.sys.write_text(original_at(ID), bad)?
                 assert words_on(page, path).is_empty()
             }
+            // A word before the one that it follows has no time to trust, and the others keep theirs.
+            std.sys.write_text(original_at(ID), json.replace("버전입니다.\",\"start\":", "버전입니다.\",\"start\":0.1,\"was\":"))?
+            assert [w.from for w in words_on(page, path)[0]] == [0, 4]
             std.sys.Fs.remove(original_at(ID))?
             assert words_on(page, path).is_empty()
         }

@@ -300,6 +300,7 @@ fn Reader.hear(mut r: Reader, at: Option<f64>, there: bool, course: Course) need
     if !along { return }
     // Inside a paragraph the word has to be in sight, and where one begins all of it, if there is room.
     if word is .Some(w) && w.from > 0 { r.point(w.spot(), MOVE) }
+    else if !other && !there { return }
     else if now is .Some(i) { if !r.in_sight(i, true) { r.go_to(r.start(i), MOVE) } }
     else if there { r.go_to(0.0, MOVE) }
 }
@@ -314,7 +315,7 @@ priv fn Reader.word_at(mut r: Reader, seconds: f64, course: Course) -> Option<Wo
     r.now = turn
     let next = if turn is .Some(i) { i + 1 } else { 0 }
     // The time of a paragraph is the whole second before its first word. Who goes there does not want the word before it.
-    if course is .Jumps && r.turns.get_cloned(next) is .Some(Turn { word: .Some(w), .. }) && w.from == 0 && (r.shown.paragraphs[w.paragraph].at ?? 0).to_f64() <= seconds { return .None }
+    if course is .Jumps && r.turns.get_cloned(next) is .Some(Turn { word: .Some(w), .. }) && w.from == 0 && (r.shown.paragraphs[w.paragraph].at ?? 0).to_f64() == seconds { return .None }
     if turn is .Some(i) { r.turns[i].word } else { .None }
 }
 

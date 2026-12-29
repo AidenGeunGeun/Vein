@@ -57,7 +57,7 @@ These are choices. Better evidence changes them.
   [the original](agent-interface.md#the-original) from that same transcription. A second pass might hear different words, or the sound might be gone.
 - **Export never guesses how an edit fits the audio.** A removed name might be a correction or a redaction. Vein asks before using the original,
   rather than putting the name back or assigning its time to another word.
-- **The mark follows a word only where Vein knows its time.** It slides along a line, appears anew in the next one and fades in a silence of two
+- **The mark follows a word only where Vein knows its time.** It slides along a line, appears anew in the next one and fades in a silence of about two
   seconds or more; in shorter ones it would blink. When both sides of a call speak it is with whoever began last. After any edit of the text the whole
   transcript goes without it, for the reason above.
 - **Looking at what a search finds moves nothing.** The page shows the first place while one types, what plays goes on, and Escape leads back to where

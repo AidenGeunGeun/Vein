@@ -21,8 +21,13 @@ test "a word keeps its mark in a breath, but not in a long silence or after the 
     assert followed(all, 3.6) is .None && followed(all, 8.9) is .None && followed(all, 9.0) == .Some((1, 0)) && followed(all, 9.6) is .None
 }
 
+test "a sentence that ended while another one spoke does not come back" {
+    let all = turns([sentence(0, [(0, 1.0, 2.0), (5, 2.5, 3.0)]), sentence(1, [(0, 2.2, 3.1)]), sentence(2, [(0, 4.0, 4.5)])])
+    assert followed(all, 2.6) == .Some((1, 0)) && followed(all, 3.2) == .Some((1, 0)) && followed(all, 4.0) == .Some((2, 0))
+}
+
 test "times that make no sense hold nothing up" {
-    let all = turns([[], sentence(0, [(0, 2.0, 2.0), (3, 2.0, 2.5), (6, 1.0, 1.2), (9, 2.6, 3.0)]), sentence(1, [(0, 2.8, 2.8)])])
+    let all = turns([[], sentence(0, [(0, 2.0, 2.0), (3, 2.0, 2.5), (9, 2.6, 3.0)]), sentence(1, [(0, 2.8, 2.8)])])
     for i in 1..all.len() { assert all[i].at >= all[i - 1].at }
     assert followed(all, 2.7) == .Some((0, 9)) && followed(all, 3.1) is .None
 }

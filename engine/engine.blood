@@ -17,14 +17,16 @@ pub linear struct Engine {
 /// of the sound that the engine was given. Chinese and Japanese have one for every letter.
 pub struct Word { pub text: str, pub start: u64, pub end: u64 }
 
-/// What was said in one part, up to where the next one starts if they share sound. A part whose text did not fit into the decoder is `split`
-/// into pieces, which follow each other with the same `number`. `cut`: not even the text of this one fits, and words are missing after its
-/// last. `sure`: how likely the model finds its own text, which tells of two texts of one part the better one ([[decoder.Text]]).
+/// What was said in one part, up to where the next one starts if they share sound. A part where the model repeats itself is `split`
+/// into pieces, which follow each other with the same `number`. `full`: the text of the whole part did not fit into the decoder. `cut`: that of
+/// this one doesn't either, and words are missing after its last. `sure`: how likely the model finds its own text, which tells of two texts of
+/// one part the better one ([[decoder.Text]]).
 pub struct Said {
     pub part: audio.Part
     pub words: Vec<Word>
     pub number: u64 = 0
     pub split: bool = false
+    pub full: bool = false
     pub cut: bool = false
     pub sure: f32 = 0.0
 }
@@ -112,31 +114,19 @@ pub fn Engine.hear(
     needs { neural.Sys, metal.Sys, audio.Sys, std.Unsafe, std.tasks.Tasks } fails { metal.Error, neural.Error, Stopped }
     requires settings.multiply == e.multiply
 {
-    let (texts, heard) = listen(mut e.gpu, e.vocabulary, e.aligner, e.mel, e.end, settings, encoder, samples, parts, prompt, progress)?
+    let (first, heard) = listen(mut e.gpu, e.vocabulary, e.aligner, e.mel, e.end, settings, encoder, samples, parts, prompt, progress)?
     if progress.stop.load(.Relaxed) { fail Stopped {} }
-    // Where the model repeats itself depends on where the sound is cut, so it hears such a part again in two pieces, and these if need be.
-    loop {
-        let halves: Vec<Vec<audio.Part>> = [if s.cut { audio.halves(samples, s.part) } else { [] } for s in heard.said]
-        let pieces: Vec<audio.Part> = []
-        for h in halves { pieces.append_copy(h) }
-        if pieces.is_empty() { break }
-        let (again, better) = listen(mut e.gpu, e.vocabulary, e.aligner, e.mel, e.end, settings, settings.again(encoder), samples, pieces, prompt, progress)?
-        if progress.stop.load(.Relaxed) { fail Stopped {} }
-        let (before, said) = (std.mem.take(mut texts), std.mem.take(mut heard.said))
-        let next: u64 = 0
-        for i in 0..said.len() {
-            if halves[i].is_empty() { texts.push(before[i].clone()); heard.said.push(said[i].clone()) }
-            for _ in halves[i] {
-                texts.push(again[next].clone())
-                heard.said.push(Said { number: said[i].number, split: true, ..better.said[next].clone() })
-                next += 1
-            }
-        }
+    let texts: Vec<decoder.Timed> = []
+    for said in std.mem.take(mut heard.said) {
+        for (t, s) in e.hear_closer(settings, encoder, samples, prompt, progress, first[said.number], said)? { texts.push(t.clone()); heard.said.push(s.clone()) }
     }
     for i in 1..heard.said.len() {
         let part = heard.said[i].part
         if part.start >= heard.said[i - 1].part.end { continue }
-        heard.said[i - 1].part.end = part.start
+        // What comes after a repetition can begin in the sound that the next one shares.
+        let start = std.num.max(part.start, heard.said[i - 1].part.start)
+        heard.said[i - 1].part.end = start
+        heard.said[i].part = audio.Part { start, end: std.num.max(part.end, start) }
         // A text that was cut lacks its end, so a word that both have may have been said twice.
         if heard.said[i - 1].cut { continue }
         let (before, after) = decoder.meet(texts[i - 1], texts[i])
@@ -157,6 +147,53 @@ pub fn Engine.hear(
     if progress.stop.load(.Relaxed) { fail Stopped {} }
     leave_out(mut heard.said, [doubtful[i / AROUND.len()] for i in 0..near.len() if is_wordless(again[i].text)])
     heard
+}
+
+/// The text of a part, or those of the pieces in which it is heard again if the model repeats itself there: where it does depends on where the
+/// sound is cut. What somebody really says again and again comes back in the pieces, and then the text stays as it was. A piece in which the
+/// model hears nothing keeps what the whole part said there.
+priv fn Engine.hear_closer(
+    mut e: Engine, settings: schedule.Settings, encoder: Option<neural.Encoder>, samples: [f32], prompt: [u32], progress: schedule.Progress, text: decoder.Timed, said: Said
+) -> Vec<(decoder.Timed, Said)>
+    needs { neural.Sys, metal.Sys, audio.Sys, std.Unsafe, std.tasks.Tasks } fails { metal.Error, neural.Error, Stopped }
+{
+    let halves = if said.cut || decoder.repeats(text.text) { audio.halves(samples, said.part) } else { [] }
+    if halves.is_empty() {
+        // Nobody says so much in so short a time that the decoder is full, so what repeats there is the model's.
+        return if said.cut { said_once(text, said, true, said.part.start, said.part.end) } else { [(text.clone(), said.clone())] }
+    }
+    let (texts, heard) = listen(mut e.gpu, e.vocabulary, e.aligner, e.mel, e.end, settings, settings.again(encoder), samples, halves, prompt, progress)?
+    if progress.stop.load(.Relaxed) { fail Stopped {} }
+    let all: Vec<(decoder.Timed, Said)> = []
+    for i in 0..halves.len() {
+        let piece = Said { number: said.number, split: true, full: said.full, ..heard.said[i].clone() }
+        let closer = e.hear_closer(settings, encoder, samples, prompt, progress, texts[i], piece)?
+        if closer.all({ c => is_wordless(c.0.text) }) {
+            let end = if i == 0 { halves[1].start } else { halves[1].end }
+            let whole = said_once(text, piece, said.cut, halves[i].start, end)
+            if !whole.is_empty() { closer = whole }
+        }
+        all.append_move(closer)
+    }
+    if !said.cut && decoder.comes_back(text.text, [t.text.clone() for (t, _) in all]) { [(text.clone(), said.clone())] } else { all }
+}
+
+/// What the text of a whole part says from `start` up to `end`, as pieces like `piece`: one is cut where the model began to repeat itself, and
+/// the last one if the whole was `cut` in there.
+priv fn said_once(text: decoder.Timed, piece: Said, cut: bool, start: u64, end: u64) -> Vec<(decoder.Timed, Said)> {
+    let all: Vec<(decoder.Timed, Said)> = []
+    let from = start
+    let texts = text.once(start, end)
+    for i in 0..texts.len() {
+        let (t, over) = texts[i]
+        if over is .None && i + 1 == texts.len() && cut && text.marks.all({ m => m.start < end }) { over = .Some(end) }
+        if over is .None && is_wordless(t.text) { continue }
+        let until = over ?? end
+        all.push((t.clone(), Said { part: audio.Part { start: from, end: until }, words: [], split: true, cut: over.is_some(), ..piece.clone() }))
+        from = until
+    }
+    if !all.is_empty() { all[all.len() - 1].1.part.end = end }
+    all
 }
 
 /// With how much of the sound before and after it a sentence is heard again.
@@ -210,6 +247,7 @@ priv fn listen(
         let written = if ended.cut { vocabulary.unrepeated(ended.tokens) } else { ended.tokens.clone() }
         texts[ended.clip] = aligner.time(vocabulary, written, parts[ended.clip], stream)
         said[ended.clip].cut = ended.cut
+        said[ended.clip].full = ended.cut
         said[ended.clip].sure = ended.sure
         tokens += ended.tokens.len()
     })?

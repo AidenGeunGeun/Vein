@@ -230,17 +230,17 @@ after Hindi, although their text is wrong too, except the Latin, which is nearly
 
 ### When the model repeats itself, 2026-12-29
 
-**The model can repeat a word until the decoder is full, and what is said meanwhile is lost. Where the sound is cut decides whether it does, so Vein
-hears such a part again in two pieces, and these if need be.** In a Korean class one word stood there 402 times, for 29 s.
+**The model can repeat a word until the decoder is full or for half a minute, and what is said meanwhile is lost. Where the sound is cut decides
+whether it does, so Vein hears such a part again in two pieces, and these if need be.** A lecture of four hours had five loops that ended by themselves.
 
 - **It is not our kernels:** PyTorch in fp32 with Vein's weights repeats the same word at the same cut. Its rounded weights do it more
-  often: with the start of one noisy part moved in 61 steps of 20 ms, Vein did at 23 and the original at 5. That is one place, not a rate. At six of
-  the 23, a 4-bit decoder alone did it each time, an 8-bit encoder alone only at the four where the original did. In pieces, none of the 23 did.
-- **Other texts stay the same,** with all their times: 100 clips each of FLEURS Korean and English, HiKE and lectures, one by one and joined to
-  recordings of 12 to 54 min. The long clip takes as long as before (4,836 and 4,825 ms, eight alternating turns).
-- **A loop that ends by itself is not caught.** None of those texts has one: nothing stands there four times in a row. Where even a piece under
-  9 s repeats itself, some repetitions can stay before the missing place: up to 27 in Ukrainian, which the model does not know.
-- Languages that the model does not know take longer: 15.3 instead of 6.7 s for ten minutes of Russian (GPU alone).
+  often: with the start of one noisy part moved in 61 steps of 20 ms, Vein did at 23 and the original at 5. That is one place, not a rate.
+- **What somebody really repeats comes back in the pieces, a loop does not.** The pieces repeated none of about 90 loops (30 starts of eight
+  sounds of that lecture), but what `say` spoke 4 to 30 times in 62 of 64 sounds. The other two had wrong counts before too.
+- **A piece can be silent where the whole part had words,** so it keeps those, the repeated ones once, and the rest is marked as missing. Simulated
+  on 104 noisy parts, that brought back 138 letters and added 100 wrong ones. If a piece only leaves out some words, they are lost.
+- **Nothing else changes:** no word or time in 100 clips each of FLEURS Korean and English, HiKE and lectures, alone or joined, nor in the long clip.
+- Languages that the model does not know take longer: 20 s for ten minutes of Russian (GPU alone), 7 if nothing is heard again.
 
 ### Automatic language
 

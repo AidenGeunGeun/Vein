@@ -51,6 +51,25 @@ test "a text that was cut keeps what was said, and loses only what repeats at it
     }
 }
 
+test "what somebody repeats comes back when it is heard in pieces, and what the model repeats does not" {
+    let here = "Come here, here, here, here, here, here! Then we go."
+    let read = "Write 가 나 다, 가 나 다. 가 나 다, 가나 다 and 가 나"
+    let laughs = "그래 하하하하하하하하하하하하하하하하하하하하하하하하"
+    let texts: [(str, [str], bool)] = [
+        (here.clone(), ["Come here, here, here.", "here, here here! Then we go."], true)
+        (here.clone(), ["Come here!", "And then we go."], false)
+        // Cut in the middle of what is repeated, so that the second piece begins with another letter.
+        (read, ["Write 가 나 다, 가 나 다. 가", "나 다 가 나 다 가"], true)
+        // Both are repeated in one part, but only one was said.
+        ("$here $laughs", ["Come here, here, here, here", "here, here! Then we go. 그래"], false)
+        (laughs.clone(), ["그래 하하", "하하하"], false)
+        // Its letters are common, but nobody repeats them.
+        ("a a a a a a a a a a a a a a a a", ["A cat and a bat had a nap and a snack at a park"], false)
+    ]
+    for (text, pieces, right) in texts { assert repeats(text) && comes_back(text, pieces) == right }
+    for text in ["No, no, no, that is 1,000,000 of them. No.", "네네네네, 맞아요. ㅋㅋㅋㅋㅋㅋ", "The more you know, the more you know.", ""] { assert !repeats(text) }
+}
+
 test "a text is its words, each with the space before it and the punctuation after it" {
     let texts: [(str, [str])] = [
         ("\"Well, 1,200 of them,\" he said.", ["\"Well,", " 1,200", " of", " them,\"", " he", " said."])

@@ -1,5 +1,42 @@
 namespace vein
 
+test "where the pieces of a part are silent, its own words stay, and what the model repeats stands there once" {
+    let text = "We go home, home, home, home, home and eat."
+    let cases: [(str, bool, u64, u64, str)] = [
+        (text.clone(), false, 0, 9, "0-7 We go home, ..|7-9 and eat.")
+        // The second half begins in the middle of what is repeated.
+        (text.clone(), false, 0, 5, "0-5 We go home, ..")
+        (text.clone(), false, 5, 9, "5-7 ..|7-9 and eat.")
+        (text, false, 8, 9, "8-9 eat.")
+        // The next word only begins like what is repeated.
+        ("now now now now now now nobody knows", false, 0, 8, "0-6 now ..|6-8 nobody knows")
+        ("the the the the theory holds", false, 0, 6, "0-4 the ..|4-6 theory holds")
+        // The numbers have no mark.
+        ("the the the the 35 holds", false, 0, 6, "0-4 the ..|4-6 35 holds")
+        // The whole did not fit after its last word.
+        ("We go home", true, 0, 9, "0-9 We go home ..")
+        ("We go home", true, 0, 2, "0-2 We go")
+        ("We go home", false, 4, 9, "")
+    ]
+    let piece = Said { part: audio.Part { start: 0, end: 0 }, words: [], number: 3, split: true }
+    for (all, cut, start, end, right) in cases {
+        // One word a second.
+        let marks: Vec<decoder.Mark> = []
+        let at: u64 = 0
+        for w in decoder.words(all) {
+            let second = marks.len() * audio.RATE
+            if !w.contains("35") { marks.push(decoder.Mark { at, start: second, end: second + audio.RATE }) }
+            at += w.len()
+        }
+        let lines: Vec<str> = []
+        for (t, s) in said_once(decoder.Timed { text: all.clone(), marks }, piece, cut, start * audio.RATE, end * audio.RATE) {
+            let said = std.text.trim("${t.text}${if s.cut { " .." } else { "" }}").replace("  ", " ")
+            lines.push("${s.part.start / audio.RATE}-${s.part.end / audio.RATE} $said")
+        }
+        assert std.text.join(lines, "|") == right
+    }
+}
+
 test "two short sides stay on the GPU, but a long recording shares work even when a single part never would" {
     let short = audio.Part { start: 0, end: 5 * audio.RATE }
     assert !chips.M4_PRO.uses_neural([short, audio.Part { start: short.end, end: 2 * short.end }])
@@ -55,7 +92,7 @@ test "each recording is made as it asks, whatever became of the one before" {
         defer Engine.close(move e)
 
         let state: u64 = 2
-        let samples: Vec<f32> = [random(mut state) - 0.5 for _ in 0..60 * audio.RATE]
+        let samples: Vec<f32> = [random(mut state) - 0.5 for _ in 0..44 * audio.RATE]
         let prompt: [u32] = [11, 12, 13, 14, 15, 16]
         assert e.hear(chips.M4_PRO, .None, [], [], prompt, schedule.Progress.new())?.said.is_empty()
         let heard = e.hear(chips.M4_PRO, .None, samples, audio.split(samples), prompt, schedule.Progress.new())?
@@ -63,7 +100,9 @@ test "each recording is made as it asks, whatever became of the one before" {
         // With random weights no text ends, so the engine hears pieces of a part until they are short, and still all of the sound.
         assert heard.said[0].split && heard.said[0].part.start == 0 && heard.said[heard.said.len() - 1].part.end == samples.len()
         for i in 1..heard.said.len() { assert heard.said[i].part.start == heard.said[i - 1].part.end }
-        assert [s.part.start for s in heard.said if s.number == 1][0] == audio.split(samples)[1].start
+        // It begins later than it was asked if words of the one before were said in the sound that they share.
+        let (asked, begins) = (audio.split(samples)[1].start, [s.part.start for s in heard.said if s.number == 1][0])
+        assert asked <= begins && begins <= asked + audio.SHARED
         let last: u64 = 0
         for said in heard.said {
             assert said.part.end - said.part.start < 9 * audio.RATE

@@ -60,7 +60,7 @@ fn Heard.of(said: [vein.Said]) -> Heard {
     for i in 0..said.len() {
         if i > 0 && said[i].number == said[i - 1].number { continue }
         parts += 1
-        if said[i].split || said[i].cut { full += 1 }
+        if said[i].full { full += 1 }
     }
     if full > 0 && 10 * full >= parts { .Unknown } else if said.any({ s => !s.words.is_empty() }) { .Speech } else { .NoSpeech }
 }

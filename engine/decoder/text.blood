@@ -73,6 +73,49 @@ pub fn Vocabulary.unrepeated(v: Vocabulary, tokens: [u32]) -> Vec<u32> {
     tokens[..if end < tokens.len() { end } else { kept }].to_vec()
 }
 
+/// Whether the same letters follow each other at least four times and for a while. Somebody may have said that, or the model repeats itself.
+pub fn repeats(text: str) -> bool { !runs(text, 4).is_empty() }
+
+/// Whether everything that `text` repeats is said at least half as often in the `pieces` too, of which each is the text of a piece of the same sound.
+pub fn comes_back(text: str, pieces: [str]) -> bool {
+    let there: Vec<Repeated> = []
+    for p in pieces { there.append_move(runs(p, 2)) }
+    runs(text, 4).all { r =>
+        // The same words can begin with another of them.
+        let turned = "${r.unit}${r.unit}"
+        let again: u64 = 0
+        for t in there { if t.unit.len() == r.unit.len() && turned.contains(t.unit) { again += t.letters } }
+        2 * again >= r.letters
+    }
+}
+
+/// Letters of a text that are `unit` again and again, for the second time from byte `again` on and for the last whole time up to byte `end`.
+priv struct Repeated { unit: str, letters: u64, again: u64, end: u64 }
+
+/// Where `text` says the same at least `times` times in a row, whatever spaces and punctuation it has there. In four times or more, shorter
+/// ones than [[LONG]] are numbers and laughter.
+priv fn runs(text: str, times: u64) -> Vec<Repeated> {
+    let found = letters(text)
+    let said = [l.c for l in found]
+    let all: Vec<Repeated> = []
+    let i: u64 = 0
+    while i < said.len() {
+        let (length, unit): (u64, u64) = (0, 0)
+        for u in 1..(said.len() - i) / times + 1 {
+            let n = u
+            while i + n < said.len() && said[i + n] == said[i + n - u] { n += 1 }
+            if n >= times * u && n > length { length = n; unit = u }
+        }
+        if length == 0 || times > 2 && length < LONG { i += 1; continue }
+        let once = ""
+        for c in said[i..i + unit] { once.push_char(c) }
+        all.push(Repeated { unit: once, letters: length, again: found[i + unit].at, end: found[i + length / unit * unit - 1].end })
+        i += length
+    }
+    all
+}
+priv const LONG: u64 = 12
+
 /// The text of a recording from its parts, which Chinese and Japanese join without a space. With `auto` the model does not say
 /// what it heard, and the text itself has to show it.
 pub fn join(parts: [str], language: str) -> str {
@@ -112,6 +155,52 @@ pub struct Timed { pub text: str, pub marks: Vec<Mark> }
 
 /// The letters of a [[Timed]] from byte `at` up to those of the next mark are said from `start` to `end`, in samples of the recording.
 @derive(Copy, Eq, Show) pub struct Mark { pub at: u64, pub start: u64, pub end: u64 }
+
+/// What the text says from `start` up to `end`, in samples of the recording, with everything that it repeats only once. Each piece goes up to a
+/// repetition, and has the time at which that is over if it is in this stretch.
+pub fn Timed.once(t: Timed, start: u64, end: u64) -> Vec<(Timed, Option<u64>)> {
+    let all: Vec<(Timed, Option<u64>)> = []
+    let from: u64 = 0
+    for r in runs(t.text, 4) {
+        let on = after(t.text, r)
+        let repeated = [m for m in t.marks if m.at >= r.again && m.at < on && m.start < end && m.end > start]
+        all.push((t.during(from, r.again, start, end), if repeated.is_empty() { .None } else { .Some(std.num.min(repeated[repeated.len() - 1].end, end)) }))
+        from = on
+    }
+    all.push((t.during(from, t.text.len(), start, end), .None))
+    all
+}
+
+/// Where the text goes on after a repetition. A word that only begins like one more of them ("the the the the theory") is not a part of it.
+priv fn after(text: str, r: Repeated) -> u64 {
+    let at: u64 = 0
+    for w in words(text) {
+        let next = at + w.len()
+        if r.end < next {
+            let more = letters(w).any({ l => at + l.at >= r.end })
+            return if !more { next } else if at >= r.again { at } else { r.end }
+        }
+        at = next
+    }
+    text.len()
+}
+
+/// Of its words from byte `first` up to `last`, those that begin from `start` up to `end`. One without a mark is said right after the one before.
+priv fn Timed.during(all: Timed, first: u64, last: u64, start: u64, end: u64) -> Timed {
+    let t = all.cut(first, last)
+    let (at, from, to, said): (u64, u64, u64, u64) = (0, 0, 0, if all.marks.is_empty() { start } else { all.marks[0].start })
+    for m in all.marks { if m.at < first { said = m.start } }
+    for w in words(t.text) {
+        let next = at + w.len()
+        if t.marks.find({ m => m.at >= at && m.at < next }) is .Some(m) { said = m.start }
+        if said >= start && said < end {
+            if to == 0 { from = at }
+            to = next
+        }
+        at = next
+    }
+    t.cut(from, to)
+}
 
 /// The text from byte `from` up to `to`.
 priv fn Timed.cut(t: Timed, from: u64, to: u64) -> Timed {

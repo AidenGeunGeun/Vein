@@ -73,7 +73,7 @@ Package {
             "scrollRowToVisible:", "reloadData", "selectedRow", "deselectAll:", "setAllowsEmptySelection:",
             "selectRowIndexes:byExtendingSelection:", "NSTextView", "scrollableTextView", "documentView", "layoutManager",
             "setUsesFontLeading:", "textContainer", "containerSize", "setContainerSize:", "setWidthTracksTextView:",
-            "setLineFragmentPadding:", "glyphIndexForCharacterAtIndex:", "lineFragmentRectForGlyphAtIndex:effectiveRange:", "glyphRangeForCharacterRange:actualCharacterRange:", "boundingRectForGlyphRange:inTextContainer:", "setCompositingFilter:",
+            "setLineFragmentPadding:", "glyphIndexForCharacterAtIndex:", "lineFragmentRectForGlyphAtIndex:effectiveRange:", "rectArrayForCharacterRange:withinSelectedCharacterRange:inTextContainer:rectCount:", "setCompositingFilter:",
             "isEditable", "selectedRange", "setSelectedRange:", "markedRange", "setEditable:", "setUsesFindBar:",
             "setFindBarPosition:", "isFindBarVisible", "enclosingScrollView", "textContainerInset", "setTextContainerInset:",
             "setSelectedTextAttributes:", "textStorage", "string", "setAttributedString:", "visibleRect",

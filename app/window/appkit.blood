@@ -389,9 +389,9 @@ pub shareable extern service Sys {
     @objc("setLineFragmentPadding:") priv fn set_padding(c: Obj, points: f64)
     @objc("glyphIndexForCharacterAtIndex:") priv fn glyph(l: Obj, character: u64) -> u64
     @objc("lineFragmentRectForGlyphAtIndex:effectiveRange:") priv fn line_at(l: Obj, glyph: u64, range: u64) -> Rect
-    @objc("lineFragmentRectForGlyphAtIndex:effectiveRange:") priv fn line_with(l: Obj, glyph: u64, mut range: Range) -> Rect
-    @objc("glyphRangeForCharacterRange:actualCharacterRange:") priv fn glyphs(l: Obj, move letters: Range, exactly: u64) -> Range
-    @objc("boundingRectForGlyphRange:inTextContainer:") priv fn room_of(l: Obj, move glyphs: Range, container: Obj) -> Rect
+    @objc("rectArrayForCharacterRange:withinSelectedCharacterRange:inTextContainer:rectCount:")
+    priv fn areas(l: Obj, move letters: Range, move selected: Range, container: Obj, mut n: u64) -> u64
+    priv fn take(mut to: Rect, from: u64, bytes: u64) -> u64 = "memcpy"
     @objc("isEditable") priv fn is_editable(t: Obj) -> bool
     @objc("selectedRange") priv fn selection(t: Obj) -> Range
     @objc("setSelectedRange:") priv fn select(t: Obj, move range: Range)

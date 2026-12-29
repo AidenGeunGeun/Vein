@@ -132,23 +132,22 @@ priv fn tint_for_paper(text: Obj) needs { Sys } {
     }
 }
 
-/// Where these letters stand, with an area for each line.
+/// Where these letters stand, with an area for each line, as macOS lays it behind text that is not selected.
 priv fn areas(text: Obj, letters: Range) -> Vec<Rect> needs { Sys } {
-    let (layout, container, margin) = (Sys.layout(text), Sys.container(text), Sys.margin(text))
-    let glyphs = Sys.glyphs(layout, letters, 0)
+    let n: u64 = 0
+    let first = Sys.areas(Sys.layout(text), letters, Range { at: NOT_FOUND, len: 0 }, Sys.container(text), mut n)
+    let margin = Sys.margin(text)
     let all: Vec<Rect> = []
-    let at = glyphs.at
-    while at < glyphs.at + glyphs.len {
-        let line = Range { at: 0, len: 0 }
-        let y = Sys.line_with(layout, at, mut line).at.y
-        let end = std.num.min(line.at + line.len, glyphs.at + glyphs.len)
-        if end <= at { break }
-        let part = Sys.room_of(layout, Range { at, len: end - at }, container)
-        all.push(around(Rect { at: Point { x: margin.w + part.at.x, y: margin.h + y }, size: part.size }))
-        at = end
+    for i in 0..n {
+        let area = square(0.0, 0.0, 0.0)
+        let _ = Sys.take(mut area, first + i * AREA, AREA)
+        all.push(around(Rect { at: Point { x: area.at.x + margin.w, y: area.at.y + margin.h }, size: area.size }))
     }
     all
 }
+priv const AREA: u64 = 32
+/// NSNotFound.
+priv const NOT_FOUND: u64 = 0x7fff_ffff_ffff_ffff
 
 /// The area that marks letters, a little wider than they are and not as high as their line.
 priv fn around(letters: Rect) -> Rect { Rect { at: Point { x: letters.at.x - 3.0, y: letters.at.y + 2.0 }, size: Size { w: letters.size.w + 6.0, h: TEXT_LINE - 4.0 } } }

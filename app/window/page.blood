@@ -132,11 +132,12 @@ priv fn two(n: u64) -> str {
 /// because AppKit does not free all that belongs to a label once it leaves the window. `veil` lies over the text while another one
 /// condenses, and `leaving` holds a picture of the lines that leave while the page runs. `scroll` keeps the ID of the recording and the seconds of the paragraphs. `heard` is the paragraph that one hears, whose time is red.
 /// `turns` says which word that is at every moment, where Vein knows, and `word` is the one that is marked now, since the turn `now`,
-/// unless the person has turned the `marks` off.
+/// unless the person has turned the `marks` off. `follows` is whether that word was in sight when the page was `seen` this large.
 /// `spots` are marked because the person looks for them, and the one they are at more than the others, `bright`.
 pub struct Reader {
     priv scroll: Obj, priv text: Obj, priv labels: Vec<Obj>, priv took: Obj, priv times: Vec<Obj>, priv veil: Obj, priv leaving: Obj, priv shown: Page, priv heard: Option<u64> = .None
     priv turns: Vec<Turn> = [], priv now: Option<u64> = .None, priv word: Option<Word> = .None, priv marks: bool
+    priv follows: bool = false, priv seen: Size = Size { w: 0.0, h: 0.0 }
     priv spots: Vec<Spot> = [], priv bright: u64 = 0
 }
 
@@ -324,6 +325,15 @@ priv fn Reader.before(r: Reader) -> Option<Word> {
     let i = r.now ?? return .None
     while i > 0 { i -= 1; if r.turns[i].word is .Some(w) { return .Some(w) } }
     .None
+}
+
+/// Lets the word stay in sight when the window becomes smaller, if it was.
+fn Reader.keep_word(mut r: Reader) needs { Sys } {
+    let word = r.word ?? r.before() ?? { r.follows = false; return }
+    let size = Sys.visible(r.text).size
+    if r.follows && size != r.seen { r.point(word.spot(), AT_ONCE) }
+    r.seen = size
+    r.follows = r.sees(r.line(word.spot()))
 }
 
 /// In how many seconds of the recording another word is to be marked.

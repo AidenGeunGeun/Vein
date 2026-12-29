@@ -303,6 +303,7 @@ fn Window.keep_up(mut w: Window) -> f64 needs { Sys } {
     let .Some(sound) = w.player.sound else { return HUGE }
     w.deck.tell(w.player, AT_ONCE)
     let heard = w.heard(w.reader.shown.id)
+    w.reader.keep_word()
     w.reader.hear(heard, false, w.course())
     if !goes_on { return HUGE }
     let word = if heard is .Some(at) && w.seen() { w.reader.until_next(at) } else { HUGE }

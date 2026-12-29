@@ -7,7 +7,7 @@ namespace window
 @repr(transparent) priv linear struct Pool { priv raw: u64 }
 
 @derive(Copy) @repr(C) priv struct Point { priv x: f64 = 0.0, priv y: f64 = 0.0 }
-@derive(Copy) @repr(C) priv struct Size { priv w: f64, priv h: f64 }
+@derive(Copy, Eq) @repr(C) priv struct Size { priv w: f64, priv h: f64 }
 @derive(Copy) @repr(C) priv struct Rect { priv at: Point, priv size: Size }
 @derive(Copy) @repr(C) priv struct Range { priv at: u64, priv len: u64 }
 /// Seconds in a recording as macOS counts them, `CMTime`.

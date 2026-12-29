@@ -7,7 +7,7 @@ namespace window
 /// From `at` on one follows this word, and none in a long silence.
 @derive(Copy, Eq) struct Turn { at: f64, word: Option<Word> }
 
-/// A silence as long as that is one in which nobody waits for the next word. In a shorter one the last word keeps its mark, which would only blink.
+/// In a silence shorter than that the last word keeps its mark, which would only blink.
 priv const LONG_SILENCE: f64 = 2.0
 
 /// Whom one follows from moment to moment, where each sentence has its words in their order. Both sides of a call can speak at once: then it is

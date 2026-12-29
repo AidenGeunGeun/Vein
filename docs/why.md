@@ -44,11 +44,11 @@ Aiden Kim, who began Vein, decides these. Open an issue before working against o
 These are choices. Better evidence changes them.
 
 - **In the window only what is alive is red:** the record button, the moving line, progress, and while a sound
-  plays its position and the time of the paragraph one hears. The rest stays black and white.
+  plays its position, the time of the paragraph one hears and a light red behind the word. The rest stays black and white.
 - **Movement has six values,** by the rule "0.15 answers, 0.3 moves, 0.5 introduces". Pressing a key moves nothing, and nothing moves by itself except
-  the line. It is the same line everywhere, from the disk image to a recording. The one exception is how fast this Mac is: Vein finds that out
-  live in an empty window, once, and plays it again for whoever asks. It never covers a recording by itself, because it may not stand in the
-  way of work.
+  the line, and the mark behind the word one hears. The line is the same everywhere, from the disk image to a recording. The one exception is how
+  fast this Mac is: Vein finds that out live in an empty window, once, and plays it again for whoever asks. It never covers a recording by itself,
+  because it may not stand in the way of work.
 - **Nothing plays while Vein records.** The tap hears every app, also Vein itself. A recording that starts pauses the sound, and until it
   ends the page has nothing to play it with.
 - **Finding a word reads every transcript each time.** An index would have to be kept right, and reading is fast enough
@@ -57,6 +57,9 @@ These are choices. Better evidence changes them.
   [the original](agent-interface.md#the-original) from that same transcription. A second pass might hear different words, or the sound might be gone.
 - **Export never guesses how an edit fits the audio.** A removed name might be a correction or a redaction. Vein asks before using the original,
   rather than putting the name back or assigning its time to another word.
+- **The mark follows a word only where Vein knows its time.** It slides along a line, appears anew in the next one and fades in a silence of two
+  seconds or more; in shorter ones it would blink. When both sides of a call speak it is with whoever began last. After any edit of the text the whole
+  transcript goes without it, for the reason above.
 - **Looking at what a search finds moves nothing.** The page shows the first place while one types, what plays goes on, and Escape leads back to where
   the person was. Return, a click or ⌘G means that they want to be there, and Space then plays from that point.
 - **In Korean words of four syllables or more a search ignores spaces,** because the model writes 중간고사 and 중간 고사 as it likes. Shorter ones stay

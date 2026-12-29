@@ -68,7 +68,7 @@ fn put_original(id: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoErr
 /// know before taking this for all that was said.
 struct ExportSource { json: str, said: Vec<Sentence>, samples: u64, edited: bool, note: str }
 
-/// Reads the original of a transcript, as it is in its file and what that says.
+/// Reads the original of a transcript: the file as it is, and what it says.
 priv fn Entry.original(e: Entry) -> (str, Original) needs { std.sys.Env, std.sys.Fs } fails { Problem } {
     let id = e.about.id
     if !is_id(id) { fail e.no_original() }

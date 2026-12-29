@@ -5,8 +5,6 @@ Check for newer engines before choosing a target. Some hashes such as 53bdf9c pr
 
 ## Measured here
 
-- **Full clip, 2026-12-28:** c3d9ad4 ran at 280.7x and 0.2.0 at 281.4x (36 layers, auto, verbatim, four alternating runs of six per build,
-  first clip of each run discarded, median of the other 20). [Release checks](../bench/releases.jsonl) on different days do not control for load.
 - Encoding one dispatch from Blood (four Objective-C calls) takes about 140 ns, so encoding cost is not a limit.
 - Finding a word needs no index. In 300 invented transcripts of an hour the list follows a letter after 63 to 89 ms, in 600 after 122 to 188, or
   281 where it reads a second time for what a syllable can become. 300 Japanese ones take about 230. The window is busy for at most 19 ms.
@@ -32,25 +30,35 @@ One command alternated loaded engines, sound in memory to text. Clips are median
 - Korean CER / English WER: Vein 12.99 / 5.87 on the GPU, 12.88 / 5.84 with both units; transcribe2kr.cpp 12.69 / 5.89; cohere-metal 12.80 / 5.90.
 - Encoder and decoder at 35 s: Vein 162 and 125 ms with both units, 290 and 125 on the GPU; transcribe2kr.cpp 192 and 242; cohere-metal 367 and 125.
 - **Both units also need a third of the energy:** for the class 205 J on the GPU and 60 on the Neural Engine, against 764 on the GPU alone.
-- **Six others are slower still.** One run each on the class, in the night before: cohere-transcribe-mlx 44.7 s (8 / 8), MLX Turbo 58.2 (4 / 8),
-  CrispASR 63.9 (4 / 4), mlx-audio 65.7 (4 / 4), transcribe.cpp 75.2 (4 / 4), cohere-asr.c 115.4 (fp16 / fp16). Vein took 30.5 to 33.6 on the GPU then.
-- **So are two that came out later.** In turns with Vein on 2026-12-26, through their own libraries, each with its fastest settings on this Mac:
-  [utawaku-asr-cohere-fast](https://github.com/gcnwm/utawaku-asr-cohere-fast) 797ee42 (bf16 / 8, 8 parts at once, no word times) 41.4 and 41.7 s,
-  [tsplash](https://github.com/pycxxx/tsplash) 6ee66a7 (8 / 8, 32 parts at once, no draft model) 44.5 and 44.3, Vein 10.4 twice. Both state speeds only for an M5 Pro.
-- **Whole commands against Blood Hex** 4.0.0-beta.5 with this model at 8-bit, Vein 0.1.3, each in a new process, in turns on 2026-12-27, medians: 5 s
-  0.20 against 0.29 s, 12 s 0.28 / 0.46, 35 s 0.60 / 1.01, 180 s 1.29 / 4.10, class 10.8 / 67.0, call 10.6 / 60.5. That was before the one mapping of the weights in metal-kernels.md.
+- **Eight others are slower still.** One or two runs each on the class, with their fastest settings here: cohere-transcribe-mlx 44.7 s (8 / 8), MLX Turbo 58.2 (4 / 8),
+  CrispASR 63.9, mlx-audio 65.7, transcribe.cpp 75.2 (all 4 / 4), cohere-asr.c 115.4 (fp16), and on 2026-12-26 [utawaku-asr-cohere-fast](https://github.com/gcnwm/utawaku-asr-cohere-fast)
+  797ee42 41.6 (bf16 / 8) and [tsplash](https://github.com/pycxxx/tsplash) 6ee66a7 44.4 (8 / 8). The last two state speeds only for an M5 Pro.
+- **Whole commands against Blood Hex** 4.0.0-beta.5 with this model at 8-bit, Vein 0.1.3, each in a new process, 2026-12-27, medians: 5 s 0.20
+  against 0.29 s, 35 s 0.60 / 1.01, 180 s 1.29 / 4.10, class 10.8 / 67.0.
 
 ### Memory during transcription, 2026-12-29
 
-**The app peaked at 5.56 GB before, 4.08 GB with the engine change alone and 3.37 GB with the sound change too.** `person`, 36 layers, the model's clip seven times (62:39).
-We forced the policy below 16 GiB on this Mac. This does not test swap on an 8 GB Mac. Timing comparisons used alternating turns on AC in High Power Mode.
+**An hour from one device takes 3.4 GB at the peak on a Mac below 16 GiB, against 5.5 in 0.2.1.** The app in `person` on an M4 Pro, 36 layers, 62:39 of
+sound per device, with that policy forced. An 8 GB Mac itself, and whether it still swaps, has not been measured.
 
-- `bench/memory.sh` adds dirty memory, wired files and wired `nofootprint` Neural Engine memory, not reclaimable pages. Clone the model: shared pages wired elsewhere count too.
-- At peak: 1.80 GB on the Neural Engine, 0.45 graphics. Wired files fell from 2.23 to 0.76 GB (1.12 at 31 layers on the clip), large allocations from 0.97 to 0.25. Other dirty memory took 0.11 GB.
-- After 23 s, 134 MB remained, including 13 MB of graphics instead of 321. Another 2.27 GB was reclaimable. From 16 GiB on, the GPU keeps 2.23 GB between recordings for five minutes.
-- The loaded engine took 10.93/10.99 s before and 10.93/10.88 after, identical words and times. In the app, one word heard again on the Neural Engine ended 80 ms earlier. All 4,531 words matched.
-- Rechecking three noise bursts in 151 s cost 0.15 s extra (four turns). With a cold file, the engine saved 0.4 s on the clip but paid 0.48 s more on the next 5 s file in the same command.
-- Closing section four cut wired memory from 1,719 to 1,320 MiB by the next sample (0.4 s); 393 MiB became reclaimable. Reopening and checking took 94–117 ms warm (three tries on AC).
+| GB held at the peak, and 23 s after the transcript | 0.2.1 | 0.2.2 |
+|---|---|---|
+| Below 16 GiB, one device | 5.48, 0.94 | 3.37, 0.11 |
+| Below 16 GiB, two devices apart | 6.41, 0.99 | 3.79, 0.17 |
+| From 16 GiB on, one device | 5.47, 2.92 | 4.82, 2.65 |
+| From 16 GiB on, two devices apart | 6.40, 3.12 | 5.08, 2.72 |
+
+- `bench/memory.sh` adds dirty memory, wired files and the Neural Engine's memory, not what macOS can take back. Clone the model first: pages that another process has wired count too.
+- At the peak of the first row 1.80 GB are the Neural Engine's, 0.76 weights for the GPU (2.23 before), 0.45 graphics, 0.25 the sound (0.87 before). From 16 GiB on
+  the GPU keeps all weights for five minutes.
+- **The sound was in memory several times:** its array grew by doubling, was copied to cut out silence, and `free` keeps large blocks, which macOS counts as ours. Now there is
+  one array, and we map empty pages over it before we free it. `MADV_FREE` left the footprint as it was, and after `MADV_FREE_REUSABLE` macOS didn't count the block when it was used again.
+- **The text is the same** in all 14,142 words, and the samples of our own recordings to the bit. Below 16 GiB the ends of eight words moved by 80 ms, in short
+  stretches that the Neural Engine now hears again instead of the GPU. A part that repeats itself doesn't bring the weights back either.
+- **Speed in alternating turns:** the hour took 11.70 s before and 11.30 now below 16 GiB, and 11.48 twice from there on. The first 5 s after a start took 193 and 228 ms from
+  16 GiB on (six pairs). On the GPU alone the long clip was 0.16% slower (32 pairs, 95% interval −0.05 to +0.38).
+- Closing one section of the Neural Engine gave back 0.4 GB by the next sample. Opening it again took 94 to 117 ms with the file in the cache.
+- An m4a with two audible tracks came out 341 samples (one AAC packet) short in some runs of 0.2.1. We have not found out why.
 
 ### When a word is said, 2026-12-26
 
@@ -60,31 +68,6 @@ reading). Of the 145 words that Vein puts more than 0.3 s later than whisper, 12
 
 - In FLEURS with 0.4–4 s pauses added, first words began 0.03 s before the sound got loud (median). With both units 9/289 were over 0.2 s late, 5 over 0.5 s early (one by 3.3 s), 80 more absent.
   **Beside an omitted sentence, a word can be 15 s off.** Cohere puts about one in ten first words in the pause. Vein limits frames of silence up to a hundred times larger than others.
-
-### The memory of a recording, 2026-12-29
-
-**A recording now takes its own size in memory once, and almost nothing after its transcript.** The app in `person`, 62:39 of sound per device, measured with
-`bench/memory.sh` in MB. "Held" adds dirty memory, wired files and the Neural Engine. "At rest" is dirty memory about 25 s after the transcript, with
-the policy below 16 GiB forced on this Mac. Sound lies in macOS's `Malloc Large`, along with little else.
-
-| | Held at the peak | `Malloc Large` at the peak | Dirty at rest | `Malloc Large` at rest |
-|---|---|---|---|---|
-| One device | 5,611 → 4,861 | 1,016 → 268 | 971 → 455 | 556 → 27 |
-| Two devices, kept apart | 6,231 → 5,229 | 1,620 → 502 | 889 → 493 | 499 → 37 |
-| Two devices, mixed | 6,466 → 5,119 | 1,855 → 502 | 677 → 488 | 272 → 37 |
-| An m4a from outside | 5,380 → 4,859 | 822 → 265 | 390 → 390 | 3 → 3 |
-
-- An hour is 230 MB as 16 kHz floats. The old peaks came from arrays that grew by doubling, copies made to cut out silence, and freed blocks that
-  macOS's `free` keeps for reuse and still counts as ours. With the undocumented `MallocLargeCache=0`, the old app held
-  225 MB of it while transcribing and 0 at rest.
-- How much `free` keeps differs from run to run: one device left 257 to 662 MB, the m4a nothing.
-- Before we free the sound, we map empty pages over it. That took effect at once. `MADV_FREE` left the footprint as it was, and after
-  `MADV_FREE_REUSABLE` macOS no longer counted the block when it was used again.
-- The model hears the same: samples of our own recordings are identical to the bit. Some files from outside differ from run to run, in the old build
-  too, by up to 3.6e-7 where the lengths agree, and the new one adds nothing to that. A file with two audible tracks came out 341 samples
-  (one AAC packet) short in some runs of the old build. We have not found out why. Text and times were identical in all four rows.
-- It is no slower. `vein transcribe` took 11.76 s before and 11.57 after for the m4a, 11.92 and 11.75 for a wave (medians of 12, alternating
-  turns, High Power Mode).
 
 ### Five sections, and the form for M1 to M3, 2026-12-25
 
@@ -109,15 +92,11 @@ through the Neural Engine of the M4 Pro. Cohere's original in fp32 has 4.00, 4.3
 **36 layers won on both 55-minute recordings.** With 36, 35, 34 and 32 the Korean class took 11.2, 11.5, 11.9 and 13.2 s, the English call
 11.1, 11.2, 11.5 and 12.4 (medians of four, busy GPU). At half Neural Engine speed, 26 to 28 layers took 8.2 to 8.4 s for half an hour of the class.
 
-- **Shorter tuning, 2026-12-28.** Parts 1–9, 9–17 and all 18 had the same fastest split: 36 layers, 27 at half Neural Engine speed, 22 at a third
-  (simulated slowdowns, medians of five alternating turns). At 36 layers they gave 272x, 274x and 289x. Fewer parts also check less of the text.
-- From 9, 28 and 36 layers (twice each), both tuners chose 36. At half speed the old chose 27/28/28 and the new 27/28/29; at a third,
-  23/23/22 and 22/23/23. On the full clip 29 was 1.5% slower than 28 at half speed, 23 was 2.1% slower than 22 at a third.
-- In the app `vein tune` took 12 s instead of 18 to 20, `try --layers 34` 9 instead of 13, `keep --layers 34` 14 instead of 38. Not tested on a fanless Mac.
+- **Shorter tuning, 2026-12-28.** Nine parts find the same fastest split as 18: 36 layers, 27 at half Neural Engine speed, 22 at a third (simulated slowdowns). In the app
+  `vein tune` took 12 s instead of 18 to 20. Not tested on a fanless Mac.
 - **Two equal settings:** one won all three turns in 1 of 8 races. So `keep` takes five turns on different sound; three races of equal settings kept nothing.
 - The Neural Engine pays from 15 s: GPU alone / both, 139/155 ms at 12 s, 168/171 at 14, 202/187 at 17 (Korean, medians of five turns). Four tunings chose 15 s and two 10.
 - **Wrong text:** over 50% of a part's letters wrong. Correct parts differed by at most 19%, parts swapped within a language by at least 74%.
-- Noise over some weights was called wrong each time, once with 17 of 18 parts right, so the search also transcribes one part by itself.
 
 ### What 8-bit and 4-bit do to the words
 
@@ -138,10 +117,6 @@ through the Neural Engine of the M4 Pro. Cohere's original in fp32 has 4.00, 4.3
 - **Since 2026-12-24 Vein's model is made from Cohere's original by `tools/convert`,** the Neural Engine's encoder too. 0.03% of its numbers differ
   by one level from the published bundle's. On the GPU it scores FLEURS Korean CER 3.98, English WER 4.48, HiKE MER 13.84, lecture parts CER
   20.11. Made again in a clean home, weights, graph and clip are the same bytes.
-- Measured by others: on 5,010 clips the WER is 4.98 for fp32, Q8_0 (2.15 GiB) and Q5_K, and 5.00 for Q4_K (1.17 GiB); 4,959, 4,750 and 4,467 of the texts
-  equal those of fp32 ([cstr GGUF card](https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF)).
-- Q8_0 stays within 0.03 points of fp32 in every FLEURS language, Korean included
-  ([transcribe.cpp](https://github.com/handy-computer/transcribe.cpp/blob/HEAD/docs/models/cohere-transcribe-2.0.md)).
 
 ### Fourteen languages
 
@@ -191,8 +166,7 @@ Three minutes through the app, GPU alone. Changes are not errors: on the 55 min 
 
 - `ExtAudioFile` silently read just the first track, 40 of 120 s of an edited movie and 1 of 180 s of FLAC in Ogg. AVFoundation played it all
   (class m4a: 1.81 vs 1.39 s, five turns, no extra memory). It loses 3 dB at 6.4 kHz going to 16 kHz, so we filter from 48 kHz ourselves.
-- Parallel reads cut 53 min of mono 48 kHz AAC from 1.43 to 0.63 s. Sharing files and buffers among the 30 s pieces then cut
-  0.51 to 0.24 s without changing a sample (medians of five pairs, 2026-12-27). No shift at 106 joins; error 58 dB down, AAC itself 33.
+- Reading AAC in parallel pieces that share files and buffers took 0.24 instead of 1.43 s for 53 min (medians). No shift at 106 joins; error 58 dB down, AAC itself 33.
   On `lecture-test` as one m4a, Korean verbatim CER went from 16.44% to 16.30% (36 layers). In stereo on the GPU alone it stayed
   16.45%: same text, times varied even on the old reader. In AVFoundation `alwaysCopiesSampleData = NO` gained nothing.
 - **Without a mark** remain damage in the middle of an mp3 without a header (177.3 of 180 s read) or of an Ogg (173.6 of 180 s), which
@@ -214,9 +188,6 @@ full stop and capital, for about half a second more on a class of 55 minutes.** 
 | Japanese, Chinese, German and Arabic from FLEURS test, 71 min, and a video with music, 4 min | 136, 137 | 33, now 4 | 14, now 0 |
 
 - False means that most other runs, whose cuts lie at least 5 s away, write it otherwise. Only the lectures and Arabic were kept for the end.
-- **Seams never cost many words.** Moving every cut of the call into the middle of a part changed the letters lost near them from 500
-  to 552, of 14,948. Error rates before and now (CER): the call 6.18 and 5.65, the class 12.77 and 12.73, the lectures 14.54 twice.
-- Cuts at the best pauses left 20 and 21 false full stops, one second of shared sound 6 to 13. Three did no better than two.
 - A number or English word written two ways still stands twice once or twice an hour ("on the 21 twenty-first").
   At one or two of 57 Japanese seams, before and now, the model drops a sentence cut off by the seam or makes up its end.
 
@@ -242,7 +213,6 @@ English, the Mac's side / the microphone's. A mix has no sides, so only what its
   languages that the Mac wasn't set to, 11 kept their text. In English letters a mistake goes unnoticed.
 - **Real loudspeakers** (AEC Challenge, 28 devices; the rule was corrected twice after a first look at them): 9 of 10 recordings were decided right,
   with loudspeakers, without, changing in the middle, or leaking for 24 s. The tenth stayed apart, but no sentence stood there twice.
-- 55 min took 12.6 s with one side, 21.4 with a lively microphone too, and 19.3 with loudspeakers (from the M4A, one run each).
 - **Play from Here** begins 1.5 s before the word in the middle, in 10 min each of a Korean and an English lecture. 14 and 6% of the words had begun
   already. It goes by the length of the text: in nine languages 25 words took 0.7 to 1.7 times as long as their letters count (`to_say`).
 
@@ -279,13 +249,9 @@ The published bundle, verbatim, `auto` instead of the language itself:
 | Speech | Language given | `auto` | Difference, 95% interval |
 |---|---|---|---|
 | Online lectures, 177 chunks, CER | 20.09 | 20.09 | 0.00, −0.12 to +0.14 |
-| Korean class of 55 minutes, CER | 12.78 | 12.82 | |
-| English call of 55 minutes, WER | 5.90 | 5.87 | |
 | HiKE, 1,121 clips, MER | 13.86 | 14.18 | +0.32, −0.27 to +0.87 |
 | of these, 533 with more Korean than English words | 15.16 | 14.25 | −0.90, −1.40 to −0.45 |
 | and the other 588 | 12.69 | 14.11 | +1.42, +0.36 to +2.37 |
-
-- In Korean speech more English terms come out in English. In English sentences the Korean words are romanized or translated.
 
 ## Accuracy of the model itself
 
@@ -295,7 +261,6 @@ The published bundle, verbatim, `auto` instead of the language itself:
   [above](#what-8-bit-and-4-bit-do-to-the-words).
 - Spontaneous Korean, 3,000 KsponSpeech clips: Cohere Transcribe 2 8.9% CER, Qwen3-ASR-1.7B 9.6%, Cohere Nano 11.1%,
   Whisper large-v3-turbo 11.7% ([Baryon Labs](https://huggingface.co/spaces/baryonlabs/open-ko-s2s-leaderboard)).
-- No vocabulary hints or speaker labels. Clean mode leaves Korean fillers ([video test](https://www.youtube.com/watch?v=gs6w6qa9RlA)).
 
 ## Speed on other chips, measured by others
 
@@ -305,8 +270,6 @@ Seconds of sound in a second. Only rows of one source on one machine compare.
   [mlx-audio](https://github.com/pratikgx/local-ai-field-notes/blob/main/notes/2026-12-07-cohere-transcribe-2.md) 100 at 8-bit and 113 at 4-bit on an hour,
   utawaku-asr-cohere-fast 295 on ten minutes, tsplash 342 on eight clips of 31 s at once.
   M5 Max: [cohere-asr.c](https://github.com/antirez/cohere-asr.c) 74 at fp16.
-- M3 Max on 2.5 hours at 8-bit: [illusion77 MLX](https://github.com/illusion77/cohere-transcribe-mlx) 167, CrispASR 99, transcribe.cpp 75. M2 Max at 8-bit:
-  [FlashASR](https://huggingface.co/k41ch3n/cohere-transcribe-2.0-GGUF-ANE) 156 with Metal and the Neural Engine, 79 with Metal only.
 
 ## Matrix hardware in the GPUs of M5 and M6
 
@@ -329,13 +292,8 @@ An M4 Pro has none. Rate of one multiply through Metal's `matmul2d`, against fp1
 
 - On multi-step tasks, a command line learned from its help cost 1.6 to 2 times a curated MCP server. With a 1,100-token command
   sheet, the stronger model showed no detectable difference ([arXiv 2612.25155](https://arxiv.org/html/2612.25155v1)).
-- JSON input cost 4 to 11 times as much as plain flags and failed more on small models ([Microsoft](https://developer.microsoft.com/blog/dont-rewrite-your-cli-for-agents/)).
-- Names that agents guess (2026-12-25): Claude Code, Codex and Antigravity, four times each, wrote what they would type for 16 tasks, knowing
-  only what Vein is. All 12 wrote `list`, `search`, `status`, `transcribe`, `record`, `stop`, `cancel`, `wait`, `open`, `rename`, `delete`,
-  `config` and `benchmark`, and 11 `transcript`. Nobody wrote `find`, `read`, `state`, `start` or `again`, as Vein called them then.
+- Three agents that knew only what Vein is wrote what they would type for 16 tasks (2026-12-25). Vein's commands have the names that all of them used.
 - One long output is cut after 30,000 characters in [Claude Code](https://code.claude.com/docs/en/tools-reference) and in the middle of 10,240
   bytes in Antigravity 1.6.4 (tried here), both with the rest in a file. Cursor loses what lies between 20,000 and 40,000 characters
   ([staff](https://forum.cursor.com/t/the-20k-40k-character-loss-zone-for-the-shell-tool/163017)). An hour of a Korean lecture is 70 to 110 KB.
-- The same three with the command alone, 13 tasks over 20 recordings, 48 runs in all (2026-12-25): none of 323 commands was refused for a name
-  or an option. What was asked was done, except that two asked before they deleted failed recordings. In their summaries of 51 minutes no part
-  was missing and 1 line of some 300 was wrong. Asked to quit Vein, none ended the recording that the person had begun.
+- The same three with the command alone, 13 tasks over 20 recordings (2026-12-25): none of 323 commands was refused for a name or an option, and what was asked was done.

@@ -15,6 +15,8 @@ Aiden Kim, who began Vein, decides these. Open an issue before working against o
 - **The opponent is the chip, not another engine.** Passing a rival does not finish the work.
 - **The whole chip works,** the GPU and the Neural Engine. But the GPU alone must be excellent by itself, and is always measured against the best
   rival too. The Neural Engine adds to a fast GPU engine and does not make up for a slow one.
+- **Vein should be comfortable on an 8 GB Mac beside other apps,** without a mode to choose. Leaving out the Neural Engine would save little, because the GPU
+  then needs all weights, and would be three times slower on an M1. Opening the Neural Engine's sections in turn would save more, at the cost of speed ([evidence.md](evidence.md#memory-during-transcription-2026-12-29)).
 - **Rounding may change words.** What counts is the error rate on speech, not text identical to the original's.
 - **The Neural Engine has models for one length only, 35 s,** so that they need 3 GB of disk instead of 8.
 - **Benchmarks stay short.** A few turns tell enough.

@@ -57,7 +57,7 @@ priv fn on_random_model(body: |metal.Gpu, Decoder| -> () fails E) needs { std.sy
     folder.write(dir.path())?
     let m = model.Model.open(dir.path())?
     defer model.Model.close(move m)?
-    let d = Decoder.load(gpu, m, gpu.wrap(m.weights)?)?
+    let d = Decoder.load(gpu, m, model.Buffers.whole(gpu.wrap(m.weights)?))?
     body(gpu, d)?
 }
 

@@ -21,6 +21,11 @@ namespace schedule
 /// The sections of the encoder that these settings use.
 pub fn Settings.sections(s: Settings) -> u64 { (s.layers + neural.SECTION - 1) / neural.SECTION }
 
+/// Before the sound is read, whether the recording can be long enough to use both units.
+pub fn Settings.may_share(s: Settings, seconds: f64) -> bool {
+    s.layers > 0 && (seconds >= s.neural_seconds.to_f64() || seconds > (audio.LONGEST / audio.RATE).to_f64())
+}
+
 /// A split recording can keep both units busy even if a part by itself never pays. Two short sides do not overlap.
 pub fn Settings.uses_neural(s: Settings, parts: [audio.Part]) -> bool {
     if s.layers == 0 { return false }
@@ -28,6 +33,16 @@ pub fn Settings.uses_neural(s: Settings, parts: [audio.Part]) -> bool {
         if parts[i].end - parts[i].start >= s.neural_seconds * audio.RATE || i > 0 && parts[i].start < parts[i - 1].end { return true }
     }
     false
+}
+
+/// Once the two units share a recording, keep the same split even on short parts. A tensor kernel already has all layers.
+pub fn Settings.shared(s: Settings) -> Settings {
+    if s.multiply == .Simdgroups { Settings { neural_seconds: 0, ..s } } else { s }
+}
+
+/// The GPU is faster for a second hearing of a few seconds, unless that would bring the whole file back.
+pub fn Settings.again(s: Settings, encoder: Option<neural.Encoder>) -> Option<neural.Encoder> {
+    if s.neural_seconds == 0 { encoder } else { .None }
 }
 
 /// Layers of part `i` for the Neural Engine. The GPU encodes a short last part alone. Of every [[neural.SECTION]] others, as many run a

@@ -32,6 +32,8 @@ because the two take turns. If `"inconclusive": true` and the text was right, tr
 Open an [issue](https://github.com/AidenGeunGeun/Vein/issues) with your version of Vein, your Mac and its macOS, what you did, what happened,
 and the error as Vein words it. Never attach the recording or its transcript.
 
+For memory, run `bench/memory.sh PID` with Vein's PID from Activity Monitor. Press Ctrl-C when Vein is at rest and include the header, `peak` and `last`.
+
 ## Building
 
 Open Xcode once, then follow [Build it](README.md#build-it) in the README. If `xcodebuild` asks for Xcode, run

@@ -118,7 +118,7 @@ priv fn run(args: [str])
     let gpu = metal.Gpu.open("build/vein.metallib")?
     let m = model.Model.open(args[0])?
     defer model.Model.close(move m)?
-    let d = decoder.Decoder.load(gpu, m, gpu.wrap(m.weights)?)?
+    let d = decoder.Decoder.load(gpu, m, model.Buffers.whole(gpu.wrap(m.weights)?))?
     let rounds = std.num.parse_u64(args[2])?
     let chunks: Vec<Chunk> = []
     for folder in args[3..args.len()] { chunks.push(Chunk.read(gpu, "$folder/${args[1]}")?) }

@@ -18,7 +18,7 @@ Package {
             "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:",
             "memoryBarrierWithScope:", "endEncoding", "commit", "waitUntilCompleted", "status", "error",
             "GPUStartTime", "GPUEndTime", "MTLResidencySetDescriptor", "newResidencySetWithDescriptor:error:",
-            "addAllocation:", "requestResidency", "endResidency",
+            "addAllocation:", "requestResidency", "endResidency", "setPurgeableState:",
             "retain", "release", "autorelease", "NSNumber", "numberWithUnsignedLongLong:", "numberWithBool:", "NSArray", "arrayWithObjects:count:",
             "NSDictionary", "dictionaryWithObjects:forKeys:", "MLModelConfiguration", "setComputeUnits:",
             "MLModel", "modelWithContentsOfURL:configuration:error:", "MLPredictionOptions", "setOutputBackings:",

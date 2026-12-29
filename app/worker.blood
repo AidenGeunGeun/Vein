@@ -15,13 +15,15 @@ fn work(progress: schedule.Progress) needs { Desk, Readiness, record.Recorder, r
     }
 }
 
+/// If the length is still unknown, allow time to open the Neural Engine.
+priv fn Job.seconds(j: Job) -> u64 { (j.length ?? Time { seconds: vein.COLD_SECONDS }).seconds }
+
 /// Waits for the next thing to do, and leaves a try behind that counts if Vein ends suddenly.
 priv fn next_work(progress: schedule.Progress) -> Work needs { Desk, Readiness, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let work = Desk.next(progress)
     match work {
         .Recording { job } => {
-            let s = settings()
-            if s.layers > 0 && (job.length ?? Time { seconds: vein.COLD_SECONDS }).seconds >= s.neural_seconds { Readiness.need_encoder() }
+            if settings().may_share(job.seconds().to_f64()) { Readiness.need_encoder() }
             Desk.enter()
             defer Desk.leave()
             // Taken back already, and noted so.
@@ -95,21 +97,24 @@ priv fn transcribe_all(progress: schedule.Progress, device: metal.Gpu, m: model.
     defer vein.Engine.close(move engine)
     Readiness.set_model(.Here)
     window.notify()
-    let used = std.sync.Channel.new<()>(1)
+    let used = std.sync.Channel.new<vein.Use>(1)
     defer std.sync.Channel.release(move used)
-    let memory = engine.memory
+    let memory = engine.memory.clone()
     let roomy = Readiness.mac().memory >= ROOMY
     scope {
         let ready = fork { vein.keep_ready(memory, used) }
         defer std.tasks.Task.join_ok(move ready)
         defer std.sync.Channel.close(used)
         while work is .Recording { job } {
-            if roomy { let _ = used.try_send(()) }
+            if roomy {
+                // Ending residency even briefly makes a short recording wait for the whole file again.
+                if settings.may_share(job.seconds().to_f64()) { let _ = used.send(.Busy) }
+            } else { engine.idle(false) }
             // Encoding our own sound keeps the CPU busy beyond the start of transcription. Check for fallback before that.
-            if settings.layers > 0 && job.recorded() && (job.length ?? Time { seconds: vein.COLD_SECONDS }).seconds >= vein.COLD_SECONDS { let _ = neural_encoder(true) }
+            if settings.layers > 0 && job.recorded() && job.seconds() >= vein.COLD_SECONDS { let _ = neural_encoder(true) }
             let named = Job { language: .Some(job.language.clone() ?? chosen_language()), ..job.clone() }
             end_job(job, transcribe(progress, mut engine, m, settings, named)?)
-            if roomy { let _ = used.try_send(()) } else { memory.let_go() }
+            if roomy { let _ = used.send(.Idle) } else { engine.idle(true) }
             activity.end()
             work = next_work(progress)
             activity = record.Activity.begin("transcribing")
@@ -220,7 +225,7 @@ priv fn encode(job: Job, gain: std.sync.Channel<f32>) needs { Readiness, record.
 struct Text { take: Take, samples: u64, said: Vec<Sentence> = [], heard: Heard, sides: Sides = .One }
 
 /// Writes down what is said in a recording.
-priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model.Model, settings: schedule.Settings, job: Job, gain: std.sync.Channel<f32>) -> Text
+priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model.Model, tuned: schedule.Settings, job: Job, gain: std.sync.Channel<f32>) -> Text
     needs { Readiness, window.Sys, record.Recorder, neural.Sys, metal.Sys, audio.Sys, Machine, std.Unsafe, std.tasks.Tasks }
     fails { neural.Error, metal.Error, model.Error, vein.Stopped, std.sys.IoError, Problem }
 {
@@ -230,9 +235,11 @@ priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model
     let take = take(job)?
     let audible = take.audible(job, true)?
     let sides: Sides = if take.both { .Apart } else { .One }
-    let encoder: Option<neural.Encoder> = if settings.uses_neural(audible.parts) {
+    let encoder: Option<neural.Encoder> = if tuned.uses_neural(audible.parts) {
         neural_encoder(!job.recorded() && audible.samples.len() >= vein.COLD_SECONDS * audio.RATE)
     } else { .None }
+    // Do not bring back the whole file for a short last part, a probe or a second hearing.
+    let settings = if Readiness.mac().memory < ROOMY && encoder is .Some(_) { tuned.shared() } else { tuned }
     let whole: Option<Vec<vein.Said>> = .None
     if take.both {
         // It is over in a second, and has nothing to do with how far the recording is.
@@ -252,13 +259,13 @@ priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model
     progress.parts.store(audible.parts.len(), .Relaxed)
     let said = whole ?? engine.hear(settings, encoder, audible.samples, audible.parts, prompt, progress)?.said
     let heard = Heard.of(said)
-    // Without the Neural Engine, which takes as long for one second as for a whole part.
-    said.append_move(likeliest(audible.wordless(said), [prompt.clone()], { parts, p => engine.hear(settings, .None, audible.samples, parts, p, progress)?.said })?)
+    let again = settings.again(encoder)
+    said.append_move(likeliest(audible.wordless(said), [prompt.clone()], { parts, p => engine.hear(settings, again, audible.samples, parts, p, progress)?.said })?)
     if job.spoken().code == "auto" {
         let languages = window.languages()
         let prompts: Vec<Vec<u32>> = [prompt.clone()]
         for l in languages { if codes().contains(l) { prompts.push(m.prompt(l, .Clean)?) } }
-        let better = likeliest(audible.foreign(said, languages), prompts, { parts, p => engine.hear(settings, .None, audible.samples, parts, p, progress)?.said })?
+        let better = likeliest(audible.foreign(said, languages), prompts, { parts, p => engine.hear(settings, again, audible.samples, parts, p, progress)?.said })?
         said = audible.replaced(said, better)
     }
     let all = audible.sentences(said)

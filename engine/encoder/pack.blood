@@ -32,15 +32,21 @@ pub fn pack(gpu: metal.Gpu, m: model.Model, weights: metal.Buffer, write: |model
 }
 
 /// The GPU's view of a model, with the encoder's matrices as `multiply` reads them. Everything else is where the model has it.
-@derive(Copy) pub struct Weights { pub buffer: metal.Buffer, priv multiply: Multiply }
+pub struct Weights { pub buffers: model.Buffers, priv multiply: Multiply }
 
 /// The mapped file itself, or for the tensor kernels a copy, after which nothing reads the file any more: so either way the
 /// model is in memory once. `m` must stay open until the owner of `gpu` has let go.
-pub fn Weights.open(gpu: metal.Gpu, m: model.Model, multiply: Multiply) -> Weights
+pub fn Weights.open(gpu: metal.Gpu, m: model.Model, multiply: Multiply, sections: u64 = 0) -> Weights
     needs { metal.Sys, std.Unsafe } fails { metal.Error, model.Error }
 {
+    if multiply == .Simdgroups {
+        let cuts: Vec<u64> = []
+        if sections > 0 {
+            for i in 0..=sections { cuts.push(m.matrix("enc.${i * neural.SECTION}.ff1.gu.packed.w", 2 * FEED, WIDTH)?.at) }
+        }
+        return Weights { buffers: m.buffers(gpu, cuts)?, multiply }
+    }
     let file = gpu.wrap(m.weights)?
-    if multiply == .Simdgroups { return Weights { buffer: file, multiply } }
     let (copy, unpack) = (gpu.pipeline("encoder_copy", [])?, gpu.pipeline("encoder_unpack", [])?)
     let packed: Vec<(model.Matrix, u64)> = []
     for i in 0..LAYERS {
@@ -81,7 +87,7 @@ pub fn Weights.open(gpu: metal.Gpu, m: model.Model, multiply: Multiply) -> Weigh
     }
     e.end()
     let _ = c.commit().wait()?
-    Weights { buffer, multiply }
+    Weights { buffers: model.Buffers.whole(buffer), multiply }
 }
 
 /// Rows `from` up to `to` of a matrix.

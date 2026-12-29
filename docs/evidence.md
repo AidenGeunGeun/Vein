@@ -11,32 +11,26 @@ Check for newer engines before choosing a target. Some hashes such as 53bdf9c pr
 - Finding a word needs no index. In 300 invented transcripts of an hour the list follows a letter after 63 to 89 ms, in 600 after 122 to 188, or
   281 where it reads a second time for what a syllable can become. 300 Japanese ones take about 230. The window is busy for at most 19 ms.
 - After a kill at 60 s, PCM16 CAF kept all 60 s, PCM WAV 0, AAC in 10 s M4A fragments 52. FLAC and plain M4A would not open.
-- The GPU reads the same data over and over at 707 GB/s for 14 MiB, 265 for 40, 219 for 84, 213 for 98 and 212 for 2 GiB (medians of four
-  turns, up to 17% apart). Beyond the caches the 273 that Apple states was not reached (`bench/memory-bandwidth.swift`). The decoder's 4-bit
-  weights take 80 MiB, its cross-attention keys and values 7 for each part.
+- Repeated GPU reads: 707 GB/s for 14 MiB, 265 for 40, 219 for 84, 213 for 98, 212 for 2 GiB, below Apple's 273 outside cache (`bench/memory-bandwidth.swift`, four turns, medians, spread up to 17%).
+  The decoder's 4-bit weights take 80 MiB, cross-attention keys and values another 7 per part.
 - Codex's sandbox (0.170.0) blocks connecting to a Unix socket with `EPERM` and cannot find apps through `open`.
 
 ### Speed against the closest opponents, 2026-12-24
 
-**With both units Vein needs 10.3 s for a class of 55 minutes. transcribe2kr.cpp takes 2.5 times as long and cohere-metal 4.5 times. On the GPU alone
-cohere-metal takes 49% longer than Vein, but transcribe2kr.cpp 16% less, because its encoder runs on the Neural Engine.** For the English call these
-are 2.5 times, 4.5 times, 44% and 19%. One command ran all four in turns, from audio in memory to text, loaded. Clips are medians of 10. Others held
-the GPU for 9 to 18% of the time, and 7 to 10 of the 12 CPU cores.
+**With both units Vein needs 10.3 s for a class of 55 minutes**, 2.5 times as fast as transcribe2kr.cpp and 4.5 times as fast as cohere-metal.
+One command alternated loaded engines, sound in memory to text. Clips are medians of 10. Others used 9–18% of GPU time and 7–10 of the 12 CPU cores.
 
-| | Encoder / decoder | Korean 5 s | Korean 35 s | Korean class, 55 min | English call, 55 min | Memory |
-|---|---|---|---|---|---|---|
-| Vein, both units | 8 / 4 | 63 ms | 291 ms | 10.3 s, 10.3 s | 9.7 s, 9.8 s | 0.7 GB |
-| transcribe2kr.cpp | 8 / 8 | 106 ms | 440 ms | 26.0 s, 25.9 s | 25.0 s, 24.8 s | 0.7 GB |
-| Vein, GPU alone | 8 / 4 | 62 ms | 418 ms | 31.1 s, 31.2 s | 30.6 s, 30.6 s | 0.8 GB |
-| cohere-metal, tuned tiles | 8 / 4 | 75 ms | 493 ms | 46.5 s, 46.5 s | 43.9 s, 44.2 s | 0.4 GB |
+| | Encoder / decoder | Korean 5 s | Korean 35 s | Korean class, 55 min | English call, 55 min |
+|---|---|---|---|---|---|
+| Vein, both units | 8 / 4 | 63 ms | 291 ms | 10.3 s, 10.3 s | 9.7 s, 9.8 s |
+| transcribe2kr.cpp | 8 / 8 | 106 ms | 440 ms | 26.0 s, 25.9 s | 25.0 s, 24.8 s |
+| Vein, GPU alone | 8 / 4 | 62 ms | 418 ms | 31.1 s, 31.2 s | 30.6 s, 30.6 s |
+| cohere-metal, tuned tiles | 8 / 4 | 75 ms | 493 ms | 46.5 s, 46.5 s | 43.9 s, 44.2 s |
 
-- Vein is engine 53bdf9c with 36 of the 48 encoder layers on the Neural Engine; at 5 s it leaves that unit out. The opponents' revisions are in
-  `bench/setup.sh`, every sample in `bench/results.jsonl` (the turns of "12-24 12:56:34"). The language was given and the mode `verbatim`. With the
-  app's settings, `auto` and `clean`, Vein took 10.6 s in another command.
-- Error rates, Korean CER and English WER: Vein 12.99 and 5.87 on the GPU, 12.88 and 5.84 with both units; transcribe2kr.cpp 12.69 and 5.89,
-  cohere-metal 12.80 and 5.90.
+- Vein 53bdf9c used 36 layers on the Neural Engine except at 5 s. Revisions: `bench/setup.sh`. Samples: `bench/results.jsonl`, "12-24 12:56:34".
+  The language was given, mode `verbatim`. In another command with the app's `auto` and `clean`, Vein took 10.6 s.
+- Korean CER / English WER: Vein 12.99 / 5.87 on the GPU, 12.88 / 5.84 with both units; transcribe2kr.cpp 12.69 / 5.89; cohere-metal 12.80 / 5.90.
 - Encoder and decoder at 35 s: Vein 162 and 125 ms with both units, 290 and 125 on the GPU; transcribe2kr.cpp 192 and 242; cohere-metal 367 and 125.
-- Memory is what the process itself held at most, without the mapped weights, 2.2 GB for Vein, and what Core ML keeps outside it.
 - **Both units also need a third of the energy:** for the class 205 J on the GPU and 60 on the Neural Engine, against 764 on the GPU alone.
 - **Six others are slower still.** One run each on the class, in the night before: cohere-transcribe-mlx 44.7 s (8 / 8), MLX Turbo 58.2 (4 / 8),
   CrispASR 63.9 (4 / 4), mlx-audio 65.7 (4 / 4), transcribe.cpp 75.2 (4 / 4), cohere-asr.c 115.4 (fp16 / fp16). Vein took 30.5 to 33.6 on the GPU then.
@@ -46,16 +40,26 @@ the GPU for 9 to 18% of the time, and 7 to 10 of the 12 CPU cores.
 - **Whole commands against Blood Hex** 4.0.0-beta.5 with this model at 8-bit, Vein 0.1.3, each in a new process, in turns on 2026-12-27, medians: 5 s
   0.20 against 0.29 s, 12 s 0.28 / 0.46, 35 s 0.60 / 1.01, 180 s 1.29 / 4.10, class 10.8 / 67.0, call 10.6 / 60.5. That was before the one mapping of the weights in metal-kernels.md.
 
+### Memory during transcription, 2026-12-29
+
+**The app peaked at 5.56 GB before, 4.08 GB with the engine change alone and 3.37 GB with the sound change too.** `person`, 36 layers, the model's clip seven times (62:39).
+We forced the policy below 16 GiB on this Mac. This does not test swap on an 8 GB Mac. Timing comparisons used alternating turns on AC in High Power Mode.
+
+- `bench/memory.sh` adds dirty memory, wired files and wired `nofootprint` Neural Engine memory, not reclaimable pages. Clone the model: shared pages wired elsewhere count too.
+- At peak: 1.80 GB on the Neural Engine, 0.45 graphics. Wired files fell from 2.23 to 0.76 GB (1.12 at 31 layers on the clip), large allocations from 0.97 to 0.25. Other dirty memory took 0.11 GB.
+- After 23 s, 134 MB remained, including 13 MB of graphics instead of 321. Another 2.27 GB was reclaimable. From 16 GiB on, the GPU keeps 2.23 GB between recordings for five minutes.
+- The loaded engine took 10.93/10.99 s before and 10.93/10.88 after, identical words and times. In the app, one word heard again on the Neural Engine ended 80 ms earlier. All 4,531 words matched.
+- Rechecking three noise bursts in 151 s cost 0.15 s extra (four turns). With a cold file, the engine saved 0.4 s on the clip but paid 0.48 s more on the next 5 s file in the same command.
+- Closing section four cut wired memory from 1,719 to 1,320 MiB by the next sample (0.4 s); 393 MiB became reclaimable. Reopening and checking took 94–117 ms warm (three tries on AC).
+
 ### When a word is said, 2026-12-26
 
 **Without long pauses a word begins within a frame of 80 ms of where Cohere's own code puts it,** for all but 2 of 6,977 words in 14 languages on
 the GPU and all but 2 of 6,575 with both units, and 0.06 s after whisper-large-v3-turbo in the median (1,033 words of a Korean lecture and English
 reading). Of the 145 words that Vein puts more than 0.3 s later than whisper, 129 follow silence, which whisper counts to them.
 
-- After a pause of 0.4 to 4 s a sentence's first word begins 0.03 s before the sound gets loud, in the median. With both units 9 of 289 are more than
-  0.2 s late and 5 more than 0.5 s early, one by 3.3 s in a text that is whole; 80 more were not found in the text. **If the model leaves a sentence
-  out, the word beside the gap can be 15 s off.** Cohere's code puts about one in ten of these words into the pause, because single frames of silence
-  are up to a hundred times larger than others. Vein limits those. The sentences are FLEURS's, the pauses ours.
+- In FLEURS with 0.4–4 s pauses added, first words began 0.03 s before the sound got loud (median). With both units 9/289 were over 0.2 s late, 5 over 0.5 s early (one by 3.3 s), 80 more absent.
+  **Beside an omitted sentence, a word can be 15 s off.** Cohere puts about one in ten first words in the pause. Vein limits frames of silence up to a hundred times larger than others.
 
 ### Five sections, and the form for M1 to M3, 2026-12-25
 
@@ -86,8 +90,7 @@ through the Neural Engine of the M4 Pro. Cohere's original in fp32 has 4.00, 4.3
   23/23/22 and 22/23/23. On the full clip 29 was 1.5% slower than 28 at half speed, 23 was 2.1% slower than 22 at a third.
 - In the app `vein tune` took 12 s instead of 18 to 20, `try --layers 34` 9 instead of 13, `keep --layers 34` 14 instead of 38. Not tested on a fanless Mac.
 - **Two equal settings:** one won all three turns in 1 of 8 races. So `keep` takes five turns on different sound; three races of equal settings kept nothing.
-- A short recording is worth the Neural Engine from 15 s on: 139 ms on the GPU alone against 155 for 12 s, 168 against 171 for 14, 202 against 187
-  for 17 (Korean, medians of five turns). Of six tunings four said 15 and two 10.
+- The Neural Engine pays from 15 s: GPU alone / both, 139/155 ms at 12 s, 168/171 at 14, 202/187 at 17 (Korean, medians of five turns). Four tunings chose 15 s and two 10.
 - **Wrong text:** over 50% of a part's letters wrong. Correct parts differed by at most 19%, parts swapped within a language by at least 74%.
 - Noise over some weights was called wrong each time, once with 17 of 18 parts right, so the search also transcribes one part by itself.
 
@@ -189,9 +192,8 @@ full stop and capital, for about half a second more on a class of 55 minutes.** 
 - **Seams never cost many words.** Moving every cut of the call into the middle of a part changed the letters lost near them from 500
   to 552, of 14,948. Error rates before and now (CER): the call 6.18 and 5.65, the class 12.77 and 12.73, the lectures 14.54 twice.
 - Cuts at the best pauses left 20 and 21 false full stops, one second of shared sound 6 to 13. Three did no better than two.
-- **What is left:** a number or an English word that the two texts write in different ways stands there twice, once or twice an hour
-  ("on the 21 twenty-first"). In Japanese the model leaves out a sentence that the end of a part cuts off, or makes up
-  its end, at one or two of 57 seams, before and now.
+- A number or English word written two ways still stands twice once or twice an hour ("on the 21 twenty-first").
+  At one or two of 57 Japanese seams, before and now, the model drops a sentence cut off by the seam or makes up its end.
 
 ### Both sides apart, 2026-12-26
 
@@ -268,8 +270,7 @@ The published bundle, verbatim, `auto` instead of the language itself:
   [above](#what-8-bit-and-4-bit-do-to-the-words).
 - Spontaneous Korean, 3,000 KsponSpeech clips: Cohere Transcribe 2 8.9% CER, Qwen3-ASR-1.7B 9.6%, Cohere Nano 11.1%,
   Whisper large-v3-turbo 11.7% ([Baryon Labs](https://huggingface.co/spaces/baryonlabs/open-ko-s2s-leaderboard)).
-- The model takes no vocabulary hints and has no speaker labels. Its clean mode does not remove Korean fillers
-  ([video test](https://www.youtube.com/watch?v=gs6w6qa9RlA)).
+- No vocabulary hints or speaker labels. Clean mode leaves Korean fillers ([video test](https://www.youtube.com/watch?v=gs6w6qa9RlA)).
 
 ## Speed on other chips, measured by others
 
@@ -303,8 +304,7 @@ An M4 Pro has none. Rate of one multiply through Metal's `matmul2d`, against fp1
 
 - On multi-step tasks, a command line learned from its help cost 1.6 to 2 times a curated MCP server. With a 1,100-token command
   sheet, the stronger model showed no detectable difference ([arXiv 2612.25155](https://arxiv.org/html/2612.25155v1)).
-- Passing input as a JSON payload cost 4 to 11 times more than plain flags and failed more on small models
-  ([Microsoft](https://developer.microsoft.com/blog/dont-rewrite-your-cli-for-agents/)).
+- JSON input cost 4 to 11 times as much as plain flags and failed more on small models ([Microsoft](https://developer.microsoft.com/blog/dont-rewrite-your-cli-for-agents/)).
 - Names that agents guess (2026-12-25): Claude Code, Codex and Antigravity, four times each, wrote what they would type for 16 tasks, knowing
   only what Vein is. All 12 wrote `list`, `search`, `status`, `transcribe`, `record`, `stop`, `cancel`, `wait`, `open`, `rename`, `delete`,
   `config` and `benchmark`, and 11 `transcript`. Nobody wrote `find`, `read`, `state`, `start` or `again`, as Vein called them then.

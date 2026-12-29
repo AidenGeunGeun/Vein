@@ -5,7 +5,7 @@ namespace vein
 pub linear struct Engine {
     pub multiply: encoder.Multiply
     priv owner: metal.Owner
-    pub memory: metal.Reach
+    pub memory: Memory
     priv gpu: schedule.Gpu
     priv mel: audio.Mel
     priv vocabulary: decoder.Vocabulary
@@ -42,18 +42,25 @@ pub fn Engine.load(device: metal.Gpu, m: model.Model, folder: str, settings: sch
     errdefer metal.Owner.release(move owner)
     let own = device.owned_by(owner)
     let multiply = settings.multiply
-    let weights = encoder.Weights.open(own, m, multiply)?
-    let memory = own.reach([weights.buffer])?
+    let weights = encoder.Weights.open(own, m, multiply, settings.layers / neural.SECTION)?
+    let (common, extra) = weights.buffers.residency()
+    let reach = own.reach(common)?
     let (mel, vocabulary, aligner, gpu) = scope {
-        let ready = fork { memory.hold() }
+        let ready = fork { reach.hold() }
         defer std.tasks.Task.join_ok(move ready)
         let mel = audio.Mel.new(m.floats("mel.window", [400])?, m.floats("mel.filters", [audio.BINS, 257])?)?
         let vocabulary = decoder.Vocabulary.open(folder)?
         let gpu = schedule.Gpu.load(device, owner, m, weights, settings.slots)?
         (mel, vocabulary, align.Aligner.open(folder)?, gpu)
     }
-    memory.include(gpu.memory())
-    Engine { multiply, owner, memory, gpu, mel, vocabulary, aligner, end: m.end() }
+    reach.include(gpu.scratch())
+    Engine { multiply, owner, memory: Memory { reach, extra }, gpu, mel, vocabulary, aligner, end: m.end() }
+}
+
+/// A small Mac keeps the kernels but need not keep the buffers full between recordings. Do not run alongside `keep_ready`.
+pub fn Engine.idle(e: Engine, idle: bool) needs { metal.Sys } {
+    if idle { e.memory.reach.let_go() }
+    for b in e.gpu.scratch() { b.idle(idle) }
 }
 
 /// Frees its memory. No [[keep_ready]] may still run on it.
@@ -66,21 +73,30 @@ pub fn Engine.close(move e: Engine) needs { metal.Sys } {
 /// Seconds for which the memory stays in the GPU's reach after a request.
 priv const LINGER: f64 = 300.0
 
-/// Spares requests that come after a pause the time to bring `memory` back into the GPU's reach: holds it from every word on
-/// `used` for five minutes, then lets macOS have it for others. Takes no time of the GPU. Returns when `used` closes.
-pub fn keep_ready(memory: metal.Reach, used: std.sync.Channel<()>) needs { metal.Sys } {
-    loop {
-        used.recv() catch { std.sync.ChannelClosed { .. } => return }
+/// The weights reached at load, and those that only a pass on the GPU alone will need.
+pub struct Memory { priv reach: metal.Reach, priv extra: Vec<metal.Buffer> }
+@derive(Copy) pub enum Use { Busy, Idle }
+
+/// Between recordings, keep even the layers a short recording would need for five minutes. During one, let the commands
+/// themselves hold only what they use. A Mac short of memory never sends `Idle`.
+pub fn keep_ready(memory: Memory, used: std.sync.Channel<Use>) needs { metal.Sys } {
+    let extra = memory.extra.clone()
+    while (try used.recv()) is .Ok(event) {
+        if event is .Busy { continue }
+        if !extra.is_empty() {
+            memory.reach.include(extra)
+            extra.clear()
+        }
         let until = metal.now() + LINGER
         while metal.now() < until {
-            memory.hold()
+            memory.reach.hold()
             match used.recv_timeout(500_000_000) {
-                .Ok(_) => until = metal.now() + LINGER
+                .Ok(.Busy) | .Err(.Closed) => break
+                .Ok(.Idle) => until = metal.now() + LINGER
                 .Err(.Timeout) => {}
-                .Err(.Closed) => break
             }
         }
-        memory.let_go()
+        memory.reach.let_go()
     }
 }
 
@@ -104,7 +120,7 @@ pub fn Engine.hear(
         let pieces: Vec<audio.Part> = []
         for h in halves { pieces.append_copy(h) }
         if pieces.is_empty() { break }
-        let (again, better) = listen(mut e.gpu, e.vocabulary, e.aligner, e.mel, e.end, settings, .None, samples, pieces, prompt, progress)?
+        let (again, better) = listen(mut e.gpu, e.vocabulary, e.aligner, e.mel, e.end, settings, settings.again(encoder), samples, pieces, prompt, progress)?
         if progress.stop.load(.Relaxed) { fail Stopped {} }
         let (before, said) = (std.mem.take(mut texts), std.mem.take(mut heard.said))
         let next: u64 = 0
@@ -137,7 +153,7 @@ pub fn Engine.hear(
     for d in doubtful {
         for more in AROUND { near.push(audio.Part { start: d.start.saturating_sub(more), end: std.num.min(d.end + more, samples.len()) }) }
     }
-    let (again, _) = listen(mut e.gpu, e.vocabulary, e.aligner, e.mel, e.end, settings, .None, samples, near, prompt, progress)?
+    let (again, _) = listen(mut e.gpu, e.vocabulary, e.aligner, e.mel, e.end, settings, settings.again(encoder), samples, near, prompt, progress)?
     if progress.stop.load(.Relaxed) { fail Stopped {} }
     leave_out(mut heard.said, [doubtful[i / AROUND.len()] for i in 0..near.len() if is_wordless(again[i].text)])
     heard

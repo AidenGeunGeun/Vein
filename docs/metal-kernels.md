@@ -160,16 +160,19 @@ and one read serves eight rows. Measured on one step with 438 encoder rows after
 file. So Vein opens only folders made by it. Whoever changes the order of a matrix also changes the ending `packed` of its name,
 which makes Vein refuse older folders instead of writing garbage, and makes the folder again.
 
-- Packing while loading was as fast, but the process then held 2,287 MB after a 35 s clip, now 321. macOS can drop the rest, which is the file.
-- The weights are mapped once, with `MAP_SHARED`. `requestResidency` then takes 69 to 78 ms on an M4 Pro, 214 to 216 with `MAP_PRIVATE`, and
-  runs beside setup. A private mapping, even for the CPU alone, also waits 170 ms while a GPU has the file in reach, for another program or
-  one that just quit: without it 5 s clips in a row take 0.18 s each instead of 0.38, and as long beside an open Vein.
+- Packing at load was as fast but left 2,287 MB dirty after a 35 s clip instead of 321. `MAP_SHARED` lets macOS drop the file.
+- `requestResidency` ran beside setup in 69–78 ms, 214–216 with `MAP_PRIVATE`. A private mapping also waited 170 ms if another process had wired the file,
+  even one that had just quit. With one shared mapping, repeated 5 s clips took 0.18 s instead of 0.38, even beside an open Vein.
+- **Metal wires a whole buffer, not just the tensors a command reads.** The GPU gets one view per section left to the Neural Engine,
+  three at a cut of 31 and four at 36. If one fails to open, only that section and those after it come back. The decoder needs both ends of the file.
+  Views can share an edge page but no tensor crosses a cut. The tensor kernels still copy the whole file.
 
 ## After a pause
 
-- After about a second without a command, macOS takes the model out of the GPU's reach. Getting it back takes 45–52 ms
-  (15 ms per GB). `keep_ready` repeats `requestResidency` every 500 ms for five minutes, wiring 2.5 GB at no GPU cost.
-  A 5 s clip then takes 72 ms after 20 s of rest and 59 right after another. The difference is in the encoder.
+- macOS lets go of a buffer about a second after its last command, even while the GPU uses others. Getting the whole model back took 45–52 ms from cache.
+- From 16 GiB on, `keep_ready` renews residency every 500 ms for five minutes between recordings: the next may need the GPU alone.
+  With 2.5 GB wired a 5 s clip took 72 ms after 20 s of rest, 59 right after another. The difference was in the encoder.
+  Below that the app lets go of the file and makes scratch buffers purgeable. Only buffers that the next recording overwrites qualify.
 - **The Neural Engine takes about 0.1 s to wake.** At 30 s, 36 layers took 225 ms warm and 331–356 after 20 s of rest, against 312
   and 325–335 on the GPU alone (three turns, M4 Pro, 2026-12-27). The decoder still took 67–70 ms with both units. Another turn after
   20 s at 15, 20, 25 and 30 s took 269/218, 306/302, 360/328 and 363/378 ms (both/GPU). No clear cutoff after a pause.
@@ -210,13 +213,13 @@ It is reached only through Core ML and computes in fp16. `tools/coreml` builds i
 - Int8 inputs to `down_proj` (except the loudest 32 channels), `linear_out` and `pointwise_conv2` saved 4% on a 53 min class
   but raised lecture CER from 20.59% to 21.43%. Just `down_proj` after layer 9 with 25% headroom saved 2% but still gave 21.18%.
 - **No more than five sections:** in layer 46 one channel grows from about 7,000 towards 32,768, near the limit of fp16.
-- The GPU takes a last part under 15 s or two short sides alone (5 s each: 176 to 102 ms, M4 Pro). Opening 36 layers pays later:
-  in fresh processes the GPU still won at 65 s (1.00 vs 1.03 s), both units at 95 s (1.07 vs 1.23, Korean m4a, M4 Pro, 2026-12-27).
+- The GPU takes short recordings alone (two 5 s sides: 176 to 102 ms). Below 16 GiB and in the standalone engine, a split recording stays split
+  through a short tail and second hearings to avoid wiring all layers. This does not apply to tensor kernels.
+- Opening 36 layers pays later: in fresh processes the GPU won at 65 s (1.00 vs 1.03 s), both units at 95 s (1.07 vs 1.23, Korean m4a, M4 Pro, 2026-12-27).
 - A second length of 15 s cut warm 12 s clips from 124 to 93 ms for 1.57 GB more of cache: `Measure a 15 s encoder` in Git.
-- **macOS keeps a hidden copy of every model, compiled and with its weights**, for every path of a program that loads it: 1.6 GB for our
-  36 layers. To get rid of a program's copies, delete `~/Library/Caches/<program>/com.apple.e5rt.e5bundlecache`: once a day, while nobody
-  uses the Mac, macOS deletes those whose source is gone. An app that keeps the display on held that up for three days of experiments, and
-  without it 119 GB went in three minutes (2026-12-26). A new build finds the old copies; a change of the weights adds new ones.
+- **Keep the program path and signing identifier fixed.** macOS keeps a hidden compiled copy with weights (1.6 GB for 36 layers).
+  Changing even the name passed to `blood build -o` changed the identifier and triggered four compilations despite copying the result to the same path.
+  Remove `~/Library/Caches/<program>/com.apple.e5rt.e5bundlecache` for cleanup while idle. Keeping the display on delayed it three days; then 119 GB went in three minutes (2026-12-26).
 - Where the GPU takes over after some layers, no row it reads may be zero beside a real one: seven block products for
   eight then overflow fp16. A model's length is therefore whole groups of 8 encoder frames.
 
@@ -250,12 +253,9 @@ The finished encoder took the 10.7 s of the first line. The second line would sa
 
 ## Accuracy traps
 
-- A SwiGLU channel in encoder layer 45 reaches 32,400. fp16 holds it, but the projection after it must accumulate
-  in fp32.
-- Activations near 7,000 appear from layer 8, so squaring them in RMSNorm overflows fp16. CTC logits reach about 77,000
-  and need fp32.
-- The 4-bit decoder needs no extra bits: plain groups of 32 everywhere leave the error rate level with the original's
-  ([evidence.md](evidence.md)).
+- A SwiGLU channel in encoder layer 45 reaches 32,400. fp16 holds it, but the projection after it must accumulate in fp32.
+- Activations near 7,000 appear from layer 8, so squaring them in RMSNorm overflows fp16. CTC logits reach about 77,000 and need fp32.
+- The 4-bit decoder needs no extra bits: plain groups of 32 leave the error rate level with the original's ([evidence.md](evidence.md)).
 
 ## Running the comparison again
 

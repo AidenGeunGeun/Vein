@@ -90,7 +90,7 @@ pub struct Decoder {
     /// How many share the inputs of one multiply when it takes eight rows together: 1, 2, 4 or 8, for which the kernel has room
     /// (multiply.metal).
     pub simdgroups: u64
-    priv gpu: metal.Gpu, priv weights: metal.Buffer
+    priv gpu: metal.Gpu, priv weights: model.Buffers
     priv layers: Vec<Layer>, priv embedding: u64, priv head: Weight, priv head_gain: u64
     priv embed: Stage, priv qkv: Stage, priv remember: Stage, priv recall: Stage, priv self_attention: Stage, priv self_out: Stage
     priv query: Stage, priv cross_attention: Stage, priv cross_out: Stage, priv gate_up: Stage, priv down: Stage
@@ -189,7 +189,7 @@ priv fn read_layer(m: model.Model, i: u64) -> Layer fails { model.Error } {
 }
 
 /// `weights` is the GPU's view of `m`, which must stay open as long as the decoder is used.
-pub fn Decoder.load(gpu: metal.Gpu, m: model.Model, weights: metal.Buffer, capacity: u64 = SLOTS) -> Decoder
+pub fn Decoder.load(gpu: metal.Gpu, m: model.Model, weights: model.Buffers, capacity: u64 = SLOTS) -> Decoder
     needs { metal.Sys, std.Unsafe } fails { metal.Error, model.Error }
     requires capacity > 0 && capacity <= SLOTS
 {
@@ -201,7 +201,7 @@ pub fn Decoder.load(gpu: metal.Gpu, m: model.Model, weights: metal.Buffer, capac
     turns.write_floats(0, rotations())
     Decoder {
         capacity, simdgroups: 8
-        gpu, weights, layers, embedding: m.place("dec.embed", [model.VOCABULARY, WIDTH], .F16)?, head, head_gain: m.vector("dec.norm", WIDTH)?
+        gpu, weights: weights.clone(), layers, embedding: m.place("dec.embed", [model.VOCABULARY, WIDTH], .F16)?, head, head_gain: m.vector("dec.norm", WIDTH)?
         embed: each_row(gpu, 0, "decoder_embed", [], 1)?
         qkv: multiply(gpu, 1, first.qkv, .Half, 2 * WIDTH)?
         remember: attention(gpu, 2, "decoder_self_attention", [.Bool { index: 0, value: true }, .Bool { index: 1, value: false }], KEY_HEADS)?
@@ -237,7 +237,7 @@ pub fn Decoder.load(gpu: metal.Gpu, m: model.Model, weights: metal.Buffer, capac
 }
 
 /// The large buffers that a round uses beside the clips.
-pub fn Decoder.memory(d: Decoder) -> Vec<metal.Buffer> { [d.weights, d.self_store, d.cross_store] }
+pub fn Decoder.memory(d: Decoder) -> Vec<metal.Buffer> { [d.self_store, d.cross_store] }
 
 /// Rotary position: per place, the cosines and then the sines of 64 angles.
 priv fn rotations() -> Vec<f32> {
@@ -274,8 +274,8 @@ priv fn Decoder.multiply(d: Decoder, e: metal.Encoder, s: Stage, w: Weight, from
 {
     e.set_buffer(0, from, 0)
     let codes = if tiled { w.eight } else { w.one }
-    e.set_buffer(1, d.weights, codes.at)
-    e.set_buffer(2, d.weights, codes.scales)
+    d.weights.bind(e, 1, codes.at)
+    d.weights.bind(e, 2, codes.scales)
     e.set_buffer(3, to, 0)
     d.run(e, s, rows, tiled, run)
 }
@@ -287,10 +287,10 @@ priv fn Decoder.pass(d: Decoder, e: metal.Encoder, rows: [Row], picked: u64, run
     let words: Vec<u32> = []
     for r in rows { words.push(r.slot.to_u32()); words.push(r.back.to_u32()) }
     e.set_words(9, words)
-    e.set_buffer(1, d.weights, d.embedding)
+    d.weights.bind(e, 1, d.embedding)
     e.set_buffer(3, d.residual, 0)
     e.set_buffer(5, d.next, 0)
-    e.set_buffer(6, d.weights, d.layers[0].self_gain)
+    d.weights.bind(e, 6, d.layers[0].self_gain)
     e.set_buffer(7, d.squares, 0)
     d.run(e, d.embed, n, tiled, run)
     for i in 0..LAYERS {
@@ -298,31 +298,31 @@ priv fn Decoder.pass(d: Decoder, e: metal.Encoder, rows: [Row], picked: u64, run
         e.set_buffer(4, d.squares, 0)
         d.multiply(e, d.qkv, l.qkv, d.next, d.wide, n, tiled, run)
         e.set_buffer(0, d.wide, 0)
-        e.set_buffer(1, d.weights, l.self_query_gain)
-        e.set_buffer(2, d.weights, l.self_key_gain)
+        d.weights.bind(e, 1, l.self_query_gain)
+        d.weights.bind(e, 2, l.self_key_gain)
         e.set_buffer(3, d.turns, 0)
         e.set_buffer(4, d.narrow, 0)
         e.set_buffer(5, d.self_store, i * d.capacity * SELF_MEMORY)
         // Rows of one slot attend to each other, so all keys and values must be there first.
         if n > picked { d.run(e, d.remember, n, tiled, run); d.run(e, d.recall, n, tiled, run) } else { d.run(e, d.self_attention, n, tiled, run) }
         e.set_buffer(5, d.next, 0)
-        e.set_buffer(6, d.weights, l.cross_gain)
+        d.weights.bind(e, 6, l.cross_gain)
         d.multiply(e, d.self_out, l.self_out, d.narrow, d.residual, n, tiled, run)
 
         e.set_buffer(4, d.squares, 0)
         d.multiply(e, d.query, l.query, d.next, d.narrow, n, tiled, run)
         e.set_buffer(0, d.narrow, 0)
-        e.set_buffer(1, d.weights, l.cross_query_gain)
+        d.weights.bind(e, 1, l.cross_query_gain)
         e.set_buffer(4, d.wide, 0)
         e.set_buffer(5, d.cross_store, i * d.capacity * CROSS_MEMORY)
         d.run(e, d.cross_attention, n, tiled, run)
         e.set_buffer(5, d.next, 0)
-        e.set_buffer(6, d.weights, l.feed_gain)
+        d.weights.bind(e, 6, l.feed_gain)
         d.multiply(e, d.cross_out, l.cross_out, d.wide, d.residual, n, tiled, run)
 
         e.set_buffer(4, d.squares, 0)
         d.multiply(e, d.gate_up, l.gate_up, d.next, d.wide, n, tiled, run)
-        e.set_buffer(6, d.weights, if i + 1 < LAYERS { d.layers[i + 1].self_gain } else { d.head_gain })
+        d.weights.bind(e, 6, if i + 1 < LAYERS { d.layers[i + 1].self_gain } else { d.head_gain })
         d.multiply(e, d.down, l.down, d.wide, d.residual, n, tiled, run)
     }
     d.multiply(e, d.logits, d.head, d.next, d.scores, picked, tiled, run)
@@ -342,8 +342,8 @@ priv fn Decoder.remember_clip(d: Decoder, e: metal.Encoder, slot: u64, clip: Cli
     e.set_buffer(0, d.clip, 0)
     for i in 0..LAYERS {
         let l = d.layers[i]
-        e.set_buffer(1, d.weights, l.cross_memory)
-        e.set_buffer(2, d.weights, l.cross_key_gain)
+        d.weights.bind(e, 1, l.cross_memory)
+        d.weights.bind(e, 2, l.cross_key_gain)
         e.set_buffer(5, d.cross_store, (i * d.capacity + slot) * CROSS_MEMORY)
         e.dispatch(metal.Size { w: tiles, h: 2 * HEADS }, metal.Size { w: 128 })
     }

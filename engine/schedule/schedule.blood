@@ -36,16 +36,16 @@ pub fn Gpu.load(device: metal.Gpu, owner: metal.Owner, m: model.Model, weights: 
         device
         encoder: encoder.Encoder.load(own, m, weights)?
         stream: encoder.Stream.new(own, BATCH * encoder.groups_of(encoder.LONGEST))?
-        decoder: decoder.Decoder.load(own, m, weights.buffer, slots)?
+        decoder: decoder.Decoder.load(own, m, weights.buffers, slots)?
         mels: own.buffer(2 * BATCH * MEL_BYTES, .Shared)?
         frames: own.buffer(BATCH * FRAME_BYTES, .Private)?
     }
 }
 
-/// The large buffers that [[Gpu.alone]] uses.
-pub fn Gpu.memory(g: Gpu) -> Vec<metal.Buffer> {
+/// Large buffers whose contents are never needed by the next recording.
+pub fn Gpu.scratch(g: Gpu) -> Vec<metal.Buffer> {
     let out = [g.mels, g.frames]
-    for part in [g.encoder.memory(), g.stream.memory(), g.decoder.memory()] { for b in part { out.push(b) } }
+    for part in [g.stream.memory(), g.decoder.memory()] { for b in part { out.push(b) } }
     out
 }
 

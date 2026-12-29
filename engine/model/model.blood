@@ -41,6 +41,49 @@ pub struct Packed {
 /// An open model. Linear, so that the mapping lives until [[Model.close]] however long the GPU reads it.
 pub linear struct Model { pub weights: metal.Mapping, priv index: Index }
 
+/// Views of the file in order. The GPU always needs both ends; each section for the Neural Engine has a view of its own in between.
+pub struct Buffers { priv views: Vec<View> }
+@derive(Copy) priv struct View { from: u64, buffer: metal.Buffer }
+
+pub fn Buffers.whole(file: metal.Buffer) -> Buffers { Buffers { views: [View { from: 0, buffer: file }] } }
+
+/// Other packs can share matrices or lay them out differently. Never cut a tensor.
+pub fn Model.buffers(m: Model, gpu: metal.Gpu, cuts: [u64]) -> Buffers needs { metal.Sys } fails { metal.Error } {
+    let from: u64 = 0
+    for at in cuts {
+        if at <= from || !m.boundary(at) { return Buffers.whole(gpu.wrap(m.weights)?) }
+        from = at
+    }
+    let views: Vec<View> = []
+    from = 0
+    for at in cuts {
+        views.push(View { from, buffer: gpu.wrap(m.weights, from, .Some(at))? })
+        from = at
+    }
+    views.push(View { from, buffer: gpu.wrap(m.weights, from)? })
+    Buffers { views }
+}
+
+priv fn Model.boundary(m: Model, at: u64) -> bool {
+    for name in m.index.tensors.keys_view() {
+        if m.index.tensors.get_view(name) is .Some(t) && t.at < at && t.at + t.len > at { return false }
+    }
+    true
+}
+
+pub fn Buffers.bind(b: Buffers, e: metal.Encoder, index: u64, at: u64) needs { metal.Sys } {
+    let i = b.views.len() - 1
+    while at < b.views[i].from { i -= 1 }
+    e.set_buffer(index, b.views[i].buffer, at - metal.page(b.views[i].from))
+}
+
+/// Buffers to reach at load and those for a short recording or a fallback.
+pub fn Buffers.residency(b: Buffers) -> (Vec<metal.Buffer>, Vec<metal.Buffer>) {
+    let last = b.views.len() - 1
+    if last == 0 { return ([b.views[0].buffer], []) }
+    ([b.views[0].buffer, b.views[last].buffer], [v.buffer for v in b.views[1..last]])
+}
+
 /// What `index.json` says. `prompts` goes by language and mode, as in `ko verbatim`.
 priv struct Index { priv tensors: Map<str, Tensor>, priv prompts: Map<str, Vec<u32>>, priv end: u32 }
 

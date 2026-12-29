@@ -148,9 +148,9 @@ priv fn transcribe(files: [str], language: Option<str>, mode: model.Mode, folder
         for file in files[1..] { answer(mut engine, m, Request { file: file.clone(), language: spoken.clone(), mode }, audio.read(file)?, settings, encoder, timing)? }
         return
     }
-    let used = std.sync.Channel.new<()>(1)
+    let used = std.sync.Channel.new<Use>(1)
     defer std.sync.Channel.release(move used)
-    let memory = engine.memory
+    let memory = engine.memory.clone()
     scope {
         let ready = fork { keep_ready(memory, used) }
         defer std.tasks.Task.join_ok(move ready)
@@ -159,17 +159,20 @@ priv fn transcribe(files: [str], language: Option<str>, mode: model.Mode, folder
 }
 
 /// Answers requests from standard input until it ends, and says on `used` when the engine was last at work.
-priv fn answer_lines(mut engine: Engine, m: model.Model, settings: schedule.Settings, encoder: Option<neural.Encoder>, timing: bool, used: std.sync.Channel<()>)
+priv fn answer_lines(mut engine: Engine, m: model.Model, settings: schedule.Settings, encoder: Option<neural.Encoder>, timing: bool, used: std.sync.Channel<Use>)
     needs { neural.Sys, metal.Sys, audio.Sys, std.sys.Host, std.Unsafe, std.tasks.Tasks }
     fails { neural.Error, metal.Error, model.Error, audio.Error, std.sys.IoError, BadLine, std.Malformed, std.io.TooLong }
 {
     defer std.sync.Channel.close(used)
     let lines = std.io.StdinLineReader.new(std.io.Options {})
-    let _ = used.try_send(())
+    let _ = used.send(.Idle)
     while lines.next_line()? is .Some(line) {
         let r = Request.parse(line)?
-        answer(mut engine, m, r, audio.read(r.file)?, settings, encoder, timing)?
-        let _ = used.try_send(())
+        let samples = audio.read_reporting(r.file, { seconds =>
+            if settings.may_share(seconds) { let _ = used.send(.Busy) }
+        })?
+        answer(mut engine, m, r, samples, settings, encoder, timing)?
+        let _ = used.send(.Idle)
     }
 }
 
@@ -181,7 +184,9 @@ priv fn answer(mut engine: Engine, m: model.Model, r: Request, samples: [f32], s
     let prompt = m.prompt(r.language, r.mode)?
     let start = std.perf.now_ns()
     // Nobody else holds the progress, so nobody stops it.
-    let heard = engine.hear(settings, encoder, samples, audio.split(samples), prompt, schedule.Progress.new()) catch { Stopped {} => return, _ => ? }
+    let parts = audio.split(samples)
+    let shared = if settings.uses_neural(parts) { settings.shared() } else { settings }
+    let heard = engine.hear(shared, encoder, samples, parts, prompt, schedule.Progress.new()) catch { Stopped {} => return, _ => ? }
     let texts: Vec<str> = [said.text() for said in heard.said]
     let text = decoder.join(texts, r.language)
     let cut: Vec<u64> = [i for i in 0..heard.said.len() if heard.said[i].cut]

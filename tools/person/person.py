@@ -211,8 +211,9 @@ exec -a "$0" {VEIN} "$@"
     pictures.mkdir(parents=True, exist_ok=True)
     if not a.new:
         if not a.without_model:
-            for part in ("model", "encoder"):
-                (SUPPORT / part).symlink_to(MODEL / part)
+            # A link would count pages wired by another Vein against this one too.
+            subprocess.run(["/bin/cp", "-cR", MODEL / "model", SUPPORT], check=True)
+            (SUPPORT / "encoder").symlink_to(MODEL / "encoder")
             shutil.copy(MODEL / "tuning.json", SUPPORT)
         (MAC / "mac.plist").write_bytes(
             plistlib.dumps({"mac": True, "microphone": True} | {f"compiled model{i}": True for i in range(5)})

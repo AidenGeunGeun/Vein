@@ -89,7 +89,7 @@ priv struct Layer {
 }
 
 pub struct Encoder {
-    priv weights: metal.Buffer
+    priv weights: model.Buffers
     priv turn: metal.Buffer
     priv layers: Vec<Layer>
     priv out_norm: u64
@@ -126,7 +126,7 @@ pub fn Encoder.load(gpu: metal.Gpu, m: model.Model, weights: Weights) -> Encoder
     turn.write_floats(0, turns())
     let plain: metal.Constant = .Bool { index: 0, value: weights.multiply != .Simdgroups }
     Encoder {
-        weights: weights.buffer, turn, sub, layers
+        weights: weights.buffers.clone(), turn, sub, layers
         out_norm: m.vector("enc.out_norm", WIDTH)?
         norm: gpu.pipeline("encoder_norm", [plain])?
         attention: gpu.pipeline("encoder_attention", [plain])?
@@ -282,7 +282,6 @@ pub fn Stream.new(gpu: metal.Gpu, groups: u64) -> Stream needs { metal.Sys } fai
     }
 }
 
-pub fn Encoder.memory(e: Encoder) -> Vec<metal.Buffer> { [e.weights, e.turn] }
 pub fn Stream.memory(s: Stream) -> Vec<metal.Buffer> { [s.residual, s.input, s.squares, s.wide, s.narrow] }
 
 /// Lays out clips of these many encoder frames, up to 512 each, for what is recorded next.
@@ -324,8 +323,8 @@ pub fn Encoder.subsample(e: Encoder, enc: metal.Encoder, s: Stream, clip: Clip, 
     enc.set_buffer(0, mel.buffer, mel.at)
     enc.set_buffer(1, s.wide, 0)
     for i in 0..2 {
-        enc.set_buffer(2 + 2 * i, e.weights, e.sub.kernels[i])
-        enc.set_buffer(3 + 2 * i, e.weights, e.sub.biases[i])
+        e.weights.bind(enc, 2 + 2 * i, e.sub.kernels[i])
+        e.weights.bind(enc, 3 + 2 * i, e.sub.biases[i])
     }
     enc.set_words(6, [mel.frames.to_u32()])
     enc.dispatch(metal.Size { w: 8, h: SUB_CHANNELS / 32, d: groups2 * GROUP }, metal.Size { w: 32 })
@@ -335,8 +334,8 @@ pub fn Encoder.subsample(e: Encoder, enc: metal.Encoder, s: Stream, clip: Clip, 
     enc.set_pipeline(e.sub.down)
     enc.set_buffer(0, s.narrow, 0)
     enc.set_buffer(1, s.wide, 0)
-    enc.set_buffer(2, e.weights, e.sub.kernels[2])
-    enc.set_buffer(3, e.weights, e.sub.biases[2])
+    e.weights.bind(enc, 2, e.sub.kernels[2])
+    e.weights.bind(enc, 3, e.sub.biases[2])
     enc.set_words(4, [frames2.to_u32()])
     enc.dispatch(metal.Size { w: 4, h: SUB_CHANNELS / 32, d: groups * GROUP }, metal.Size { w: 32 })
     enc.barrier()
@@ -368,7 +367,7 @@ priv fn Encoder.next_norm(e: Encoder, b: Block) -> u64 {
 priv fn Encoder.normalize(e: Encoder, enc: metal.Encoder, s: Stream, b: Block) needs { metal.Sys } {
     enc.set_pipeline(e.norm)
     enc.set_buffer(0, s.residual, 0)
-    enc.set_buffer(1, e.weights, e.layers[b.layer].norms[b.kind.index()])
+    e.weights.bind(enc, 1, e.layers[b.layer].norms[b.kind.index()])
     enc.set_buffer(2, s.input, 0)
     enc.set_buffer(3, s.squares, 0)
     enc.dispatch(metal.Size { w: s.groups, h: WIDTH / 32 }, metal.Size { w: 32 })
@@ -383,7 +382,7 @@ priv fn Encoder.block(e: Encoder, enc: metal.Encoder, s: Stream, b: Block) needs
     }
     // Adds to the residual stream and leaves the next block's input.
     enc.set_buffer(7, s.input, 0)
-    enc.set_buffer(8, e.weights, e.next_norm(b))
+    e.weights.bind(enc, 8, e.next_norm(b))
     enc.set_buffer(9, s.squares, 0)
     e.multiply(enc, e.layers[b.layer].project[b.kind.index()], input, s.residual, 0, s.clips(), scale)
     enc.barrier()
@@ -406,10 +405,10 @@ priv fn Encoder.hidden(e: Encoder, enc: metal.Encoder, s: Stream, b: Block) need
             let third = s.groups * WIDTH * GROUP * 2
             let (query_squares, key_squares) = (s.groups * SQUARES, s.groups * SQUARES * 3 / 2)
             enc.set_buffer(10, e.turn, 0)
-            enc.set_buffer(8, e.weights, layer.q_norm)
+            e.weights.bind(enc, 8, layer.q_norm)
             enc.set_buffer(9, s.squares, query_squares)
             e.expand(enc, s, layer.queries, 0)
-            enc.set_buffer(8, e.weights, layer.k_norm)
+            e.weights.bind(enc, 8, layer.k_norm)
             enc.set_buffer(9, s.squares, key_squares)
             e.expand(enc, s, layer.keys, third)
             e.expand(enc, s, first, 2 * third)
@@ -429,8 +428,8 @@ priv fn Encoder.hidden(e: Encoder, enc: metal.Encoder, s: Stream, b: Block) need
             e.expand(enc, s, first, 0)
             enc.barrier()
             enc.set_pipeline(e.depthwise)
-            enc.set_buffer(2, e.weights, layer.depthwise)
-            enc.set_buffer(3, e.weights, layer.depthwise_bias)
+            e.weights.bind(enc, 2, layer.depthwise)
+            e.weights.bind(enc, 3, layer.depthwise_bias)
             for clip in s.clips {
                 enc.set_buffer(0, s.wide, clip.group * WIDTH * GROUP * 2)
                 enc.set_buffer(1, s.narrow, clip.group * WIDTH * GROUP * 2)
@@ -448,7 +447,7 @@ pub fn Encoder.finish(e: Encoder, enc: metal.Encoder, s: Stream, clip: Clip, out
 {
     enc.set_pipeline(e.finish)
     enc.set_buffer(0, s.residual, clip.group * WIDTH * GROUP * 4)
-    enc.set_buffer(1, e.weights, e.out_norm)
+    e.weights.bind(enc, 1, e.out_norm)
     enc.set_buffer(2, out, at)
     enc.dispatch(metal.Size { w: clip.frames }, metal.Size { w: 32 })
     enc.barrier()
@@ -501,9 +500,9 @@ priv fn Encoder.multiply(e: Encoder, enc: metal.Encoder, w: Weight, x: metal.Buf
     needs { metal.Sys }
 {
     enc.set_buffer(0, x, 0)
-    enc.set_buffer(1, e.weights, w.at)
-    if w.scales is .Some(scales) { enc.set_buffer(2, e.weights, scales) }
-    enc.set_buffer(3, e.weights, w.bias)
+    e.weights.bind(enc, 1, w.at)
+    if w.scales is .Some(scales) { e.weights.bind(enc, 2, scales) }
+    e.weights.bind(enc, 3, w.bias)
     enc.set_buffer(4, y, at)
     for clip in clips {
         let (first, end, whole) = (clip.group, clip.group + clip.groups(), clip.groups() / w.pipelines.groups)

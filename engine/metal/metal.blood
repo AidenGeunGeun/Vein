@@ -49,6 +49,7 @@ pub shareable extern service Sys {
     @objc("newBufferWithLength:options:") priv fn buffer(d: Obj, len: u64, options: u64) -> Option<Obj>
     @objc("newBufferWithBytesNoCopy:length:options:deallocator:") priv fn wrap(d: Obj, bytes: u64, len: u64, options: u64, free: Option<Obj>) -> Option<Obj>
     @objc("contents") priv fn contents(b: Obj) -> std.ffi.MutPtr<u8>
+    @objc("setPurgeableState:") priv fn purgeable(b: Obj, state: u64) -> u64
 
     @objc("newCommandQueue") priv fn queue(d: Obj) -> Option<Obj>
     @objc("commandBuffer") priv fn commands(q: Obj) -> Obj
@@ -217,13 +218,22 @@ pub fn Mapping.bytes(m: Mapping, at: u64, len: u64) -> Vec<u8> needs { Sys, std.
 
 /// A buffer over a file mapping, without copying it. Metal does not keep the mapping alive: its owner must outlive the
 /// last command that reads the buffer.
-pub fn Gpu.wrap(g: Gpu, m: Mapping) -> Buffer needs { Sys } fails { Error } {
-    let len = (m.len + PAGE - 1) / PAGE * PAGE
-    let .Some(obj) = Sys.wrap(g.device, m.at, len, 0, .None) else { fail Error { what: "cannot map $len bytes for the GPU" } }
+pub fn Gpu.wrap(g: Gpu, m: Mapping, from: u64 = 0, to: Option<u64> = .None) -> Buffer needs { Sys } fails { Error } {
+    let end = to ?? m.len
+    assert from < end && end <= m.len
+    let base = page(from)
+    let len = page(end + PAGE - 1) - base
+    let .Some(obj) = Sys.wrap(g.device, m.at + base, len, 0, .None) else { fail Error { what: "cannot map $len bytes for the GPU" } }
     Buffer { obj: g.hand_over(obj), len }
 }
 
+/// A buffer wrapped from this offset begins at the start of its page.
+pub fn page(at: u64) -> u64 { at / PAGE * PAGE }
+
 pub fn Buffer.release(b: Buffer) needs { Sys } { Sys.release(b.obj) }
+
+/// Metal may discard the contents of an idle scratch buffer. Make it nonvolatile again before either unit touches it.
+pub fn Buffer.idle(b: Buffer, idle: bool) needs { Sys } { let _ = Sys.purgeable(b.obj, if idle { 3 } else { 2 }) }
 
 /// The address of a shared buffer, for C and Core ML.
 pub fn Buffer.pointer(b: Buffer) -> std.ffi.MutPtr<u8> needs { Sys } { Sys.contents(b.obj) }

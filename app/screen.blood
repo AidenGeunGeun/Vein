@@ -171,14 +171,15 @@ priv fn next(mut w: window.Window, progress: schedule.Progress, mut desired: Des
     }
 }
 
-/// The transcript on the page: its recording as the list has it, its file as it was right before it was read, and since when Vein does not find
-/// it any more.
-priv struct Reading { priv recording: Recording, priv file: Option<std.sys.Stat>, priv page: window.Page, priv gone: Option<u64> = .None }
+/// The transcript on the page: its recording as the list has it, its file and its original as they were right before they were read, and since
+/// when Vein does not find it any more.
+priv struct Reading { priv recording: Recording, priv file: Option<std.sys.Stat>, priv original: Option<std.sys.Stat>, priv page: window.Page, priv gone: Option<u64> = .None }
 
 priv fn file_at(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } { try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) }
+priv fn original_file(id: str) -> Option<std.sys.Stat> needs { std.sys.Env, std.sys.Fs } { if is_id(id) { file_at(original_at(id)) } else { .None } }
 
 /// Whether the page has to be read again. People and other programs write in the file, and macOS says nothing of that.
-priv fn Reading.is_stale(r: Reading) -> bool needs { std.sys.Fs, std.sys.Clock } { file_at(r.recording.path) != r.file || r.gone is .Some(_) && !r.may_return() }
+priv fn Reading.is_stale(r: Reading) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock } { file_at(r.recording.path) != r.file || original_file(r.recording.id) != r.original || r.gone is .Some(_) && !r.may_return() }
 
 /// Some programs take a file away, or empty it, before they write it anew. For so long the page and its row stay.
 priv fn Reading.may_return(r: Reading) -> bool needs { std.sys.Clock } { std.sys.Clock.now() - (r.gone ?? std.sys.Clock.now()) < 2_000_000_000 }
@@ -273,19 +274,22 @@ priv fn show(mut w: window.Window, progress: schedule.Progress, mut opened: str,
     for r in all { if r.id == opened { w.select(r.id); opened = "" } }
     let selected = w.selected() ?? ""
     let page = window.Page {}
+    let before = reading.clone()
     let saved = all.filter({ r => r.state is .Saved }).len()
     reading = .None
     for r in all { if r.id == selected {
         if held is .Some(h) && h.recording.id == r.id { page = h.page.clone(); reading = held.clone(); break }
-        let file = file_at(r.path)
+        let (file, original) = (file_at(r.path), original_file(r.id))
         page = page_of(r, saved - std.num.min(saved, 1))
-        if !r.path.is_empty() { reading = .Some(Reading { recording: r.clone(), file, page: page.clone() }) }
+        if !r.path.is_empty() { reading = .Some(Reading { recording: r.clone(), file, original, page: page.clone() }) }
     } }
     // Whoever records sees that there, as long as they look at nothing else.
     if page.id.is_empty() {
         for r in all { if r.state is .Recording { page = window.Page { id: r.id.clone(), pending: .Some(window.Pending { title: window.WORDS.now_recording, quiet: window.WORDS.text_later }) } } }
     }
     window.Window.read(mut w, page)
+    // Reading when each word is said takes a while, so only when something is new.
+    if reading is .Some(r) && r.gone is .None && !(before is .Some(b) && b.file == r.file && b.original == r.original && b.page == r.page) { window.Window.follow(mut w, words_on(r.page, r.recording.path)) }
 }
 
 priv fn row_of(r: Recording, today: str, yesterday: str) -> window.Row {

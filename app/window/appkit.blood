@@ -389,6 +389,9 @@ pub shareable extern service Sys {
     @objc("setLineFragmentPadding:") priv fn set_padding(c: Obj, points: f64)
     @objc("glyphIndexForCharacterAtIndex:") priv fn glyph(l: Obj, character: u64) -> u64
     @objc("lineFragmentRectForGlyphAtIndex:effectiveRange:") priv fn line_at(l: Obj, glyph: u64, range: u64) -> Rect
+    @objc("lineFragmentRectForGlyphAtIndex:effectiveRange:") priv fn line_with(l: Obj, glyph: u64, mut range: Range) -> Rect
+    @objc("glyphRangeForCharacterRange:actualCharacterRange:") priv fn glyphs(l: Obj, move letters: Range, exactly: u64) -> Range
+    @objc("boundingRectForGlyphRange:inTextContainer:") priv fn room_of(l: Obj, move glyphs: Range, container: Obj) -> Rect
     @objc("isEditable") priv fn is_editable(t: Obj) -> bool
     @objc("selectedRange") priv fn selection(t: Obj) -> Range
     @objc("setSelectedRange:") priv fn select(t: Obj, move range: Range)
@@ -455,6 +458,7 @@ pub shareable extern service Sys {
     @objc("setMask:") priv fn set_mask(l: Obj, mask: Option<Obj>)
     @objc("filters") priv fn filters(l: Obj) -> Option<Obj>
     @objc("setFilters:") priv fn set_filters(l: Obj, filters: Option<Obj>)
+    @objc("setCompositingFilter:") priv fn mix(l: Obj, how: Obj)
     @objc("filterWithType:") priv fn filter(c: Class, kind: Obj) -> Obj
     @objc("addAnimation:forKey:") priv fn add_animation(l: Obj, animation: Obj, key: Option<Obj>)
     @objc("animationKeys") priv fn running(l: Obj) -> Option<Obj>

@@ -82,7 +82,7 @@ pub struct Words {
     priv file: str = "File"
     priv edit: str = "Edit"
     priv view: str = "View"
-    priv sidebar: str = "Sidebar"
+    priv sidebar: str = "Sidebar", priv highlight: str = "Highlight Spoken Words"
     priv window: str = "Window"
     priv about: str = "About Vein"
     /// The menu, the button once there is one, and the row in the settings.

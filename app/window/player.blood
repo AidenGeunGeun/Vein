@@ -23,6 +23,9 @@ fn Player.open() -> Player needs { Sys } {
     Player { voice: Sys.new(Sys.player_class()), speed: SPEEDS.find_index({ s => s.0 == kept }) ?? 0 }
 }
 
+/// Whether it has come to its end, and rests there.
+fn Player.is_over(p: Player) -> bool { !p.plays && p.at > p.end - 0.1 }
+
 fn Player.pace(p: Player) -> f64 { SPEEDS[p.speed].0 }
 
 /// Takes the sound of another page, so many seconds after its beginning.
@@ -54,8 +57,8 @@ fn Player.pause(mut p: Player) needs { Sys } {
 /// At the end it begins anew.
 fn Player.play(mut p: Player) needs { Sys, std.sys.Fs } {
     let .Some(sound) = p.sound else { return }
+    if p.is_over() { p.go(0.0) }
     p.plays = true
-    if p.at > p.end - 0.1 { p.go(0.0) }
     if Sys.playing(p.voice) is .None {
         p.why = ""
         // As the engine opens it, so that a time in the text is here in the sound.
@@ -99,7 +102,10 @@ fn Player.follow(mut p: Player) -> bool needs { Sys } {
     }
     let at = Sys.seconds(Sys.moment(p.voice))
     // On its way, macOS still tells the place it comes from.
-    let comes = match p.jump { .Under { since } => (at - p.at).abs() > 1.0 && Sys.time() - since < 2.0, _ => false }
+    let comes = match p.jump {
+        .Under { since } => { let gone = Sys.time() - since; (at < p.at - NEAR || at > p.at + p.pace() * gone + NEAR) && gone < 2.0 }
+        _ => false
+    }
     if comes { return true }
     p.jump = .There
     p.at = at
@@ -110,6 +116,7 @@ fn Player.follow(mut p: Player) -> bool needs { Sys } {
 }
 priv const READY: i64 = 1
 priv const FAILED: i64 = 2
+priv const NEAR: f64 = 0.1
 priv const THOUSANDTHS: i32 = 1000
 
 priv fn Player.fail(mut p: Player) needs { Sys } {

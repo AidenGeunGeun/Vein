@@ -46,7 +46,7 @@ fn Command.of(number: i64) -> Command {
 }
 /// Whether what is on the stage stays when the person chooses this.
 fn Command.stays(number: i64) -> bool {
-    if number == PROMPT_COMMAND || number == LIGHT_COMMAND || number == MICROPHONES_COMMAND { return true }
+    if number == PROMPT_COMMAND || number == LIGHT_COMMAND || number == WORDS_ON_COMMAND || number == MICROPHONES_COMMAND { return true }
     Command.of(number) is .Turn { .. } | .Speed | .TuneAgain | .Settings
 }
 /// What the window does by itself.
@@ -54,6 +54,7 @@ priv const SIDEBAR_COMMAND: i64 = 20
 priv const PLAY_COMMAND: i64 = 21
 priv const SPEED_COMMAND: i64 = 22
 priv const LIGHT_COMMAND: i64 = 23
+priv const WORDS_ON_COMMAND: i64 = 57
 /// In all recordings: to the field and back, to the first place, on and back in the text, and away from it all.
 priv const LOOK_COMMAND: i64 = 24
 priv const ENTER_COMMAND: i64 = 25
@@ -111,6 +112,7 @@ priv fn menu_bar(languages: [str]) -> Obj needs { Sys } {
     let _ = add(file, Item { title: w.close.clone(), call: c"performClose:", key: "w" })
     let view = menu(w.view, [])
     let _ = add(view, Item { title: w.sidebar.clone(), call: CHOOSE, key: "s", tag: SIDEBAR_COMMAND, keys: COMMAND_AND_CONTROL })
+    let _ = add(view, Item { title: w.highlight.clone(), call: CHOOSE, tag: WORDS_ON_COMMAND })
     // AppKit puts its own commands for windows into this one.
     let windows = menu(w.window, [Item { title: w.minimize.clone(), call: c"performMiniaturize:", key: "m" }])
     Sys.set_windows_menu(app(), windows)

@@ -1,0 +1,155 @@
+/// The word that one hears: which one that is at every moment, and the light red that goes along behind it.
+namespace window
+
+/// A word that stands in the text of a page, and when it is said, in seconds. AppKit counts the letters.
+@derive(Copy, Eq) pub struct Word { pub paragraph: u64, pub from: u64, pub len: u64, pub start: f64, pub end: f64 }
+
+/// From `at` on one follows this word, and none in a long silence.
+@derive(Copy, Eq) struct Turn { at: f64, word: Option<Word> }
+
+/// A silence as long as that is one in which nobody waits for the next word. In a shorter one the last word keeps its mark, which would only blink.
+priv const LONG_SILENCE: f64 = 2.0
+
+/// Whom one follows from moment to moment, where each sentence has its words in their order. Both sides of a call can speak at once: then it is
+/// whoever began last, and after a remark the other one again.
+fn turns(move said: Vec<Vec<Word>>) -> Vec<Turn> {
+    said.retain { s => !s.is_empty() }
+    said.sort_by({ (a: Vec<Word>, b: Vec<Word>) -> Ordering => a[0].start.cmp(b[0].start) })
+    let heard: Vec<Turn> = []
+    // The sentences that go on, the last one on top, each with its next word.
+    let open: Vec<(u64, u64)> = []
+    let now = 0.0
+    for i in 0..=said.len() {
+        let begins = if i < said.len() { said[i][0].start } else { f64.INFINITY }
+        while !open.is_empty() {
+            let (s, next) = open[open.len() - 1]
+            let words = said[s]
+            let end = words[words.len() - 1].end
+            let until = std.num.min(end, begins)
+            if next > 0 && now < until && words[next - 1].end > now { hear(mut heard, now, words[next - 1]) }
+            while next < words.len() && words[next].start < until {
+                hear(mut heard, std.num.max(now, words[next].start), words[next])
+                next += 1
+            }
+            now = std.num.max(now, until)
+            open[open.len() - 1] = (s, next)
+            if end > begins { break }
+            let _ = open.pop() ?? break
+        }
+        if i < said.len() { open.push((i, 0)); now = std.num.max(now, begins) }
+    }
+    let all: Vec<Turn> = []
+    for i in 0..heard.len() {
+        all.push(heard[i])
+        let over = std.num.max(heard[i].at, if heard[i].word is .Some(w) { w.end } else { 0.0 })
+        if i + 1 == heard.len() || heard[i + 1].at - over >= LONG_SILENCE { all.push(Turn { at: over, word: .None }) }
+    }
+    all
+}
+
+/// Of words that begin at one moment the last one counts.
+priv fn hear(mut heard: Vec<Turn>, at: f64, word: Word) {
+    if !heard.is_empty() && heard[heard.len() - 1].at >= at { let _ = heard.pop() ?? return }
+    heard.push(Turn { at, word: .Some(word) })
+}
+
+/// The last turn that has begun by then.
+fn turn_at(turns: [Turn], seconds: f64) -> Option<u64> {
+    let (from, to) = (0u64, turns.len())
+    while from < to {
+        let middle = (from + to) / 2
+        if turns[middle].at <= seconds { from = middle + 1 } else { to = middle }
+    }
+    if from == 0 { .None } else { .Some(from - 1) }
+}
+
+/// Whether the light red is there. It is, until the person turns it off.
+fn marks_words() -> bool needs { Sys } { !Sys.is_set(Sys.defaults(Sys.defaults_class()), string(NO_MARKS)) }
+fn mark_words(on: bool) needs { Sys } { Sys.set_on(Sys.defaults(Sys.defaults_class()), !on, string(NO_MARKS)) }
+priv const NO_MARKS: str = "SpokenWordsPlain"
+
+/// How much red lies behind the word, on light paper and on dark.
+priv const TINT: [f64; 2] = [0.17, 0.42]
+
+/// Lays the light red behind these letters of the text, or nowhere. With `moves` it slides there within a line and appears anew in another.
+/// The areas lie over the text, but mix with it so that the ink stays as it is. They hang on the container of the text, after the letters
+/// that they mark, because macOS arranges the text for another width while the loop waits.
+priv fn tint(text: Obj, letters: Option<Range>, moves: bool) needs { Sys } {
+    let all = tints(text)
+    let left: Vec<Obj> = [t for t in all if Sys.alpha(t) > 0.0]
+    // With less motion it is at once at the next word, and only fades in a silence.
+    let feel = if moves && !calm() { ANSWER } else { AT_ONCE }
+    if letters is .Some(range) { for at in areas(text, range) {
+        if left.find_index({ t => Sys.frame(t).at.y == at.at.y }) is .Some(i) && left.try_remove(i) is .Some(same) {
+            if feel.seconds == 0.0 { Sys.end_animations(layer(same)) }
+            slide(same, at, feel, 0)
+            continue
+        }
+        let free = all.find_index({ t => Sys.alpha(t) == 0.0 })
+        let area = if free is .Some(i) { all[i] } else { let new = open_tint(text); all.push(new); new }
+        Sys.end_animations(layer(area))
+        place(area, at, 0)
+        fade(area, strength(text), feel)
+    } }
+    for t in left {
+        if !moves { Sys.end_animations(layer(t)) }
+        fade(t, 0.0, if !moves { AT_ONCE } else if letters is .None { INTRODUCE } else { feel })
+    }
+    let (from, len): (f64, f64) = if letters is .Some(range) { (range.at.to_f64(), range.len.to_f64()) } else { (0.0, 0.0) }
+    let known: Vec<Obj> = [number(from), number(len)]
+    known.append_move(all)
+    keep(Sys.container(text), known)
+}
+
+priv fn tints(text: Obj) -> Vec<Obj> needs { Sys } { let known = kept(Sys.container(text)); if known.is_empty() { [] } else { known[2..].to_vec() } }
+
+/// Lays it anew where the same letters are now.
+priv fn tint_again(text: Obj) needs { Sys } {
+    let known = kept(Sys.container(text))
+    if known.is_empty() || Sys.integer(known[1]) == 0 { return }
+    tint(text, .Some(Range { at: Sys.integer(known[0]).to_u64(), len: Sys.integer(known[1]).to_u64() }), false)
+}
+
+priv fn open_tint(text: Obj) -> Obj needs { Sys } {
+    let t = veil(RED, square(0.0, 0.0, 0.0), 0)
+    Sys.set_corners(layer(t), MARK_CORNERS)
+    Sys.set_alpha(t, 0.0)
+    Sys.mix(layer(t), string(mixing(text)))
+    // Below the pictures of the text that lie over it for a moment.
+    Sys.add_below(text, t, BEHIND, .None)
+    t
+}
+
+/// On light paper it darkens, and on dark it lightens. So neither changes the ink.
+priv fn mixing(text: Obj) -> str needs { Sys } { if is_light(text) { "multiplyBlendMode" } else { "screenBlendMode" } }
+priv fn strength(text: Obj) -> f64 needs { Sys } { TINT[if is_light(text) { 0 } else { 1 }] }
+
+/// The window became light or dark.
+priv fn tint_for_paper(text: Obj) needs { Sys } {
+    for t in tints(text) {
+        Sys.mix(layer(t), string(mixing(text)))
+        if Sys.alpha(t) > 0.0 { Sys.set_alpha(t, strength(text)) }
+    }
+}
+
+/// Where these letters stand, with an area for each line.
+priv fn areas(text: Obj, letters: Range) -> Vec<Rect> needs { Sys } {
+    let (layout, container, margin) = (Sys.layout(text), Sys.container(text), Sys.margin(text))
+    let glyphs = Sys.glyphs(layout, letters, 0)
+    let all: Vec<Rect> = []
+    let at = glyphs.at
+    while at < glyphs.at + glyphs.len {
+        let line = Range { at: 0, len: 0 }
+        let y = Sys.line_with(layout, at, mut line).at.y
+        let end = std.num.min(line.at + line.len, glyphs.at + glyphs.len)
+        if end <= at { break }
+        let part = Sys.room_of(layout, Range { at, len: end - at }, container)
+        all.push(around(Rect { at: Point { x: margin.w + part.at.x, y: margin.h + y }, size: part.size }))
+        at = end
+    }
+    all
+}
+
+/// The area that marks letters, a little wider than they are and not as high as their line.
+priv fn around(letters: Rect) -> Rect { Rect { at: Point { x: letters.at.x - 3.0, y: letters.at.y + 2.0 }, size: Size { w: letters.size.w + 6.0, h: TEXT_LINE - 4.0 } } }
+priv const MARK_CORNERS: f64 = 4.0

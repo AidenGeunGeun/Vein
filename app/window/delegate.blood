@@ -216,6 +216,7 @@ priv fn can_play(text: Obj, letter: u64) -> bool needs { Sys } {
 priv fn can_choose(this: Obj, item: Obj) -> bool needs { Sys } {
     let wanted = std.num.min(Sys.tag(item), AGAIN)
     if [Command.Open.number(), Command.Quit.number(), Command.Settings.number()].any({ n => n == wanted }) || Sys.tag(item) >= SPEAK { return true }
+    if wanted == WORDS_ON_COMMAND { Sys.set_state(item, if marks_words() { 1 } else { 0 }); return true }
     // The button is the one or the other.
     if wanted == Command.Record.number() || wanted == Command.Stop.number() { return wanted == Sys.tag(parts(this).record_button) }
     // Nobody reads about a newer Vein while this one works, or while it fetches that one.

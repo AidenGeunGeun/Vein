@@ -110,7 +110,12 @@ pub fn Window.next(mut w: Window, seconds: f64) -> Option<Event> needs { Sys, st
         let pool = Sys.pool_push()
         defer Pool.close(move pool)
         let look = std.num.min(std.num.min(w.keep_up(), w.keep_place(false)), end - Sys.time())
-        let e = Sys.next_event(app(), ANY, Sys.from_now(Sys.date_class(), look), string("kCFRunLoopDefaultMode"), true) ?? { if Sys.time() >= end { return .None }; continue }
+        let e = Sys.next_event(app(), ANY, Sys.from_now(Sys.date_class(), look), string("kCFRunLoopDefaultMode"), true) ?? {
+            if Sys.time() >= end { return .None }
+            // What the sound moves now is not the doing of the last key.
+            keep_still(false)
+            continue
+        }
         let kind = Sys.event_type(e)
         if kind == APPLICATION_DEFINED {
             if Window.ours(mut w, e) is .Some(event) { return .Some(event) }
@@ -160,6 +165,7 @@ fn Window.ours(mut w: Window, e: Obj) -> Option<Event> needs { Sys, std.sys.Fs }
             PLAY_COMMAND => { w.play(); .None }
             SPEED_COMMAND => { w.faster(); .None }
             LIGHT_COMMAND => { w.turn_round(); .None }
+            WORDS_ON_COMMAND => { w.toggle_words(); .None }
             LOOK_COMMAND => { w.look(); .None }
             ENTER_COMMAND => { w.enter(); .None }
             NEXT_COMMAND => { w.step(.Next); .None }
@@ -187,7 +193,7 @@ fn Window.ours(mut w: Window, e: Obj) -> Option<Event> needs { Sys, std.sys.Fs }
             }
         }
         HELD => { w.hold(Sys.event_number(e).to_f64() / 1000.0); .None }
-        TURNED => { w.arrange(); .None }
+        TURNED => { w.arrange(); tint_for_paper(w.reader.text); .None }
         ON_STAGE => { if Sys.event_number(e) == LEAVE_COMMAND || !w.click_show() { w.turn_away() }; .None }
         SOUGHT => { w.go(Sys.event_number(e).to_f64() / 1000.0); .None }
         LISTEN_TO => { w.listen(Sys.event_number(e).to_u64()); .None }

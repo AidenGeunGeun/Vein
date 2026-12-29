@@ -75,6 +75,52 @@ test "any change of what a transcript says is known, and a new name is none" {
     }
 }
 
+/// What stands on the page of the first recording in the list, where Vein says something itself first.
+priv fn on_page() -> window.Page needs { std.sys.Env, std.sys.Fs, window.Sys } fails { std.sys.IoError } {
+    let page = window.Page { sound: .Some(window.Sound { path: "/a.m4a", seconds: 50 }), paragraphs: [window.Paragraph { note: "Contains a language Vein does not know" }] }
+    for p in spoken(written(found()?.path)?) { page.paragraphs.push(window.Paragraph { at: .Some(p.at.seconds), text: p.text.clone() }) }
+    page
+}
+
+/// The part of a text that has these letters, as AppKit counts them.
+priv fn part(text: str, from: u64, len: u64) -> str {
+    let ends = [i for i in 0..=text.len() if text.is_char_boundary(i)]
+    let (start, end) = (ends.filter { i => window.letters(text[0..i]) == from }[0], ends.filter { i => window.letters(text[0..i]) == from + len }[0])
+    text[start..end].clone()
+}
+
+test "every word of the original is found in the text of the page, and none once that says something else" {
+    provide { std.sys.Host, window.Sys } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            let said = call()
+            said.said[0].words[1].text = " 🛩\u{fe0f}𝑉²"
+            store(heard_job(), said)?
+            let (page, path) = (on_page()?, found()?.path)
+            let words: Vec<window.Word> = []
+            for s in words_on(page, path) { words.append_move(s.clone()) }
+            assert [part(page.paragraphs[w.paragraph].text, w.from, w.len) for w in words] == ["오늘은", "🛩\u{fe0f}𝑉²", "버전입니다.", "한", "번", "더?", "다음", "문장.", "네,", "今日は。", "Then", "\"stop.\""]
+            assert (words[1].start - (1000.0 + 5333.0) / 16000.0).abs() < 0.001
+            // The page does not say yet what the file does.
+            let old = page.clone()
+            old.paragraphs[1].text = "오늘은"
+            assert words_on(old, path).is_empty()
+            let (text, json) = (std.sys.Fs.read_text(path)?, std.sys.Fs.read_text(original_at(ID))?)
+            std.sys.write_text(path, text.replace("다음 ", ""))?
+            assert words_on(on_page()?, path).is_empty()
+            std.sys.write_text(path, text)?
+            for bad in ["", json.replace("\"version\"", "\"was\""), json.replace(ID, "8k2m9xqa")] {
+                std.sys.write_text(original_at(ID), bad)?
+                assert words_on(page, path).is_empty()
+            }
+            std.sys.Fs.remove(original_at(ID))?
+            assert words_on(page, path).is_empty()
+        }
+    }
+}
+
 test "a recording without words has an original too, and what somebody writes there is a change" {
     provide { std.sys.Host, window.Sys } {
         let home = std.r#test.TempDir.with_prefix("vein")?

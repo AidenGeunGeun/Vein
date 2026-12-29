@@ -1,0 +1,28 @@
+namespace window
+
+/// Words of one sentence, each with its place in the paragraph, its start and its end.
+priv fn sentence(paragraph: u64, words: [(u64, f64, f64)]) -> Vec<Word> { [Word { paragraph, from, len: 1, start, end } for (from, start, end) in words] }
+
+/// The paragraph and the letter that one follows at a moment.
+priv fn followed(turns: [Turn], at: f64) -> Option<(u64, u64)> {
+    let i = turn_at(turns, at) ?? return .None
+    if turns[i].word is .Some(w) { .Some((w.paragraph, w.from)) } else { .None }
+}
+
+test "one follows whoever began last, and after a remark the other one again" {
+    let all = turns([sentence(1, [(0, 3.0, 3.4), (5, 3.4, 4.0)]), sentence(0, [(0, 1.0, 2.0), (5, 2.0, 5.0), (9, 5.0, 6.0)])])
+    assert followed(all, 0.9) is .None
+    assert [followed(all, t) for t in [1.0f64, 2.5, 3.0, 3.5, 4.0, 5.5]] == [Option.Some((0, 0)), .Some((0, 5)), .Some((1, 0)), .Some((1, 5)), .Some((0, 5)), .Some((0, 9))]
+}
+
+test "a word keeps its mark in a breath, but not in a long silence or after the last one" {
+    let all = turns([sentence(0, [(0, 1.0, 1.5), (3, 3.0, 3.5)]), sentence(1, [(0, 9.0, 9.5)])])
+    assert followed(all, 2.9) == .Some((0, 0)) && followed(all, 3.4) == .Some((0, 3))
+    assert followed(all, 3.6) is .None && followed(all, 8.9) is .None && followed(all, 9.0) == .Some((1, 0)) && followed(all, 9.6) is .None
+}
+
+test "times that make no sense hold nothing up" {
+    let all = turns([[], sentence(0, [(0, 2.0, 2.0), (3, 2.0, 2.5), (6, 1.0, 1.2), (9, 2.6, 3.0)]), sentence(1, [(0, 2.8, 2.8)])])
+    for i in 1..all.len() { assert all[i].at >= all[i - 1].at }
+    assert followed(all, 2.7) == .Some((0, 9)) && followed(all, 3.1) is .None
+}

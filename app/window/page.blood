@@ -109,7 +109,7 @@ fn Page.spots(p: Page, phrase: Phrase) -> Vec<Spot> {
 }
 
 /// AppKit counts those beyond the first 65,536 twice.
-priv fn letters(text: str) -> u64 {
+pub fn letters(text: str) -> u64 {
     let n: u64 = 0
     for c in text.chars() { n += width(c) }
     n
@@ -131,9 +131,12 @@ priv fn two(n: u64) -> str {
 /// are `took`, and `times` stand beside the paragraphs. They are used again for every page,
 /// because AppKit does not free all that belongs to a label once it leaves the window. `veil` lies over the text while another one
 /// condenses, and `leaving` holds a picture of the lines that leave while the page runs. `scroll` keeps the ID of the recording and the seconds of the paragraphs. `heard` is the paragraph that one hears, whose time is red.
+/// `turns` says which word that is at every moment, where Vein knows, and `word` is the one that is marked now, since the turn `now`,
+/// unless the person has turned the `marks` off.
 /// `spots` are marked because the person looks for them, and the one they are at more than the others, `bright`.
 pub struct Reader {
     priv scroll: Obj, priv text: Obj, priv labels: Vec<Obj>, priv took: Obj, priv times: Vec<Obj>, priv veil: Obj, priv leaving: Obj, priv shown: Page, priv heard: Option<u64> = .None
+    priv turns: Vec<Turn> = [], priv now: Option<u64> = .None, priv word: Option<Word> = .None, priv marks: bool
     priv spots: Vec<Spot> = [], priv bright: u64 = 0
 }
 
@@ -180,7 +183,7 @@ fn Reader.open(delegate: Obj) -> Reader needs { Sys } {
     keep(text, [])
     Sys.observe(Sys.notifications(Sys.center_class()), delegate, Sys.selector(ROOM_CHANGED), string("NSViewFrameDidChangeNotification"), .Some(text))
     // Most of the time nothing else holds the two veils.
-    Reader { scroll, text, labels: [title, about, speed], took, times: [], veil: Sys.retain(veil(PAPER, square(0.0, 0.0, 0.0), 0)), leaving: Sys.retain(veil(CLEAR, square(0.0, 0.0, 0.0), 0)), shown: Page {} }
+    Reader { scroll, text, labels: [title, about, speed], took, times: [], veil: Sys.retain(veil(PAPER, square(0.0, 0.0, 0.0), 0)), leaving: Sys.retain(veil(CLEAR, square(0.0, 0.0, 0.0), 0)), shown: Page {}, marks: marks_words() }
 }
 
 /// Shows a page: at the first of the `spots` in it, or else at the `place` where one has read it, or at the paragraph that one hears `at` seconds.
@@ -196,7 +199,8 @@ fn Reader.show(mut r: Reader, page: Page, spots: [Spot], at: Option<f64>, place:
     // Whoever reads does not want to see it go because a word was corrected.
     let condenses = anew && (other || r.shown.paragraphs.is_empty()) && !Sys.is_still(Sys.transaction_class()) && Sys.visible(r.text).size.h > 0.0
     if condenses { r.cover(other) }
-    r.hear(.None, false)
+    r.hear(.None, false, .Jumps)
+    r.turns = []
     let used = page.paragraphs.len()
     while r.times.len() < used {
         let time = written(Sys.delegate(app()), LISTEN, "Regular")
@@ -249,7 +253,7 @@ fn Reader.show(mut r: Reader, page: Page, spots: [Spot], at: Option<f64>, place:
     r.shown = page.clone()
     r.choose(chosen)
     if anew && reads is .Some(_) { r.go_back(reads) }
-    r.hear(at, false)
+    r.hear(at, false, .Jumps)
     r.light(spots, if other { 0 } else { r.bright })
     if other {
         if r.on() is .Some(spot) { r.point(spot, AT_ONCE) }
@@ -272,18 +276,60 @@ fn Reader.allow(mut r: Reader, sounds: bool) needs { Sys } {
     }
 }
 
-/// Marks the paragraph that one hears `at` seconds. The text goes along, unless the person has scrolled the one before out of sight. With
-/// `there` they have asked for this place, and it is shown in any case.
-fn Reader.hear(mut r: Reader, at: Option<f64>, there: bool) needs { Sys } {
-    let now: Option<u64> = if at is .Some(seconds) { r.shown.heard_at(seconds) } else { .None }
-    if now == r.heard && !there { return }
-    let along = there || r.heard is .Some(before) && r.in_sight(before, false)
-    if r.heard is .Some(before) { r.mark(before, "Regular", QUIET) }
-    r.heard = now
-    if now is .Some(i) {
-        r.mark(i, "Medium", RED)
-        if along && !r.in_sight(i, true) { r.go_to(r.start(i), MOVE) }
-    } else if there { r.go_to(0.0, MOVE) }
+/// How the sound came to where it is: it plays on, it rests, somebody went there, or it is over.
+@derive(Copy) enum Course { Goes, Rests, Jumps, Over }
+
+/// Marks the paragraph that one hears `at` seconds, and the word where Vein knows it. The text goes along, unless the person has scrolled
+/// what they heard before out of sight. With `there` they have asked for this place, and it is shown in any case.
+fn Reader.hear(mut r: Reader, at: Option<f64>, there: bool, course: Course) needs { Sys } {
+    let word: Option<Word> = if at is .Some(seconds) && !(course is .Over) { r.word_at(seconds, course) } else { r.now = .None; .None }
+    let now: Option<u64> = if word is .Some(w) { .Some(w.paragraph) } else if at is .Some(seconds) { r.shown.heard_at(seconds) } else { .None }
+    let (other, other_word) = (now != r.heard, word != r.word)
+    if !other && !other_word && !there { return }
+    let goes = course is .Goes
+    let along = there || if other { r.heard is .Some(before) && r.in_sight(before, false) } else { goes && r.before() is .Some(before) && r.sees(r.line(before.spot())) }
+    if other {
+        if r.heard is .Some(before) { r.mark(before, "Regular", QUIET) }
+        r.heard = now
+        if now is .Some(i) { r.mark(i, "Medium", RED) }
+    }
+    if other_word {
+        r.word = word
+        tint(r.text, if word is .Some(w) { .Some(Range { at: r.letter(w.spot()), len: w.len }) } else { .None }, goes)
+    }
+    if !along { return }
+    // Inside a paragraph the word has to be in sight, and where one begins all of it, if there is room.
+    if word is .Some(w) && w.from > 0 { r.point(w.spot(), MOVE) }
+    else if now is .Some(i) { if !r.in_sight(i, true) { r.go_to(r.start(i), MOVE) } }
+    else if there { r.go_to(0.0, MOVE) }
+}
+
+priv fn Word.spot(w: Word) -> Spot { Spot { paragraph: w.paragraph, from: w.from, len: w.len } }
+
+/// The word to mark so many seconds into the recording.
+priv fn Reader.word_at(mut r: Reader, seconds: f64, course: Course) -> Option<Word> {
+    if !r.marks { return .None }
+    let turn = turn_at(r.turns, seconds)
+    if !(course is .Jumps) && turn == r.now { return r.word }
+    r.now = turn
+    let next = if turn is .Some(i) { i + 1 } else { 0 }
+    // The time of a paragraph is the whole second before its first word. Who goes there does not want the word before it.
+    if course is .Jumps && r.turns.get_cloned(next) is .Some(Turn { word: .Some(w), .. }) && w.from == 0 && (r.shown.paragraphs[w.paragraph].at ?? 0).to_f64() <= seconds { return .None }
+    if turn is .Some(i) { r.turns[i].word } else { .None }
+}
+
+/// The word that one heard before the last turn, also from before a silence.
+priv fn Reader.before(r: Reader) -> Option<Word> {
+    let i = r.now ?? return .None
+    while i > 0 { i -= 1; if r.turns[i].word is .Some(w) { return .Some(w) } }
+    .None
+}
+
+/// In how many seconds of the recording another word is to be marked.
+fn Reader.until_next(r: Reader, seconds: f64) -> f64 {
+    if !r.marks { return HUGE }
+    let next = if turn_at(r.turns, seconds) is .Some(i) { i + 1 } else { 0 }
+    if next < r.turns.len() { r.turns[next].at - seconds } else { HUGE }
 }
 
 priv fn Reader.mark(r: Reader, i: u64, weight: str, name: str) needs { Sys } {
@@ -422,10 +468,7 @@ fn mark_behind(this: Obj, _method: Selector, areas: [Rect], move _letters: Range
         let how = kept(this).find_index({ mark => mark.raw == given.raw })
         if how is .None { return Sys.fill_all(areas, areas.len(), OVER_ALL) }
         Sys.fill_with(Sys.paler(color(INK), MARKS[how ?? 0]))
-        for area in areas {
-            let round = Rect { at: Point { x: area.at.x - 3.0, y: area.at.y + 2.0 }, size: Size { w: area.size.w + 6.0, h: TEXT_LINE - 4.0 } }
-            Sys.fill(Sys.rounded(Sys.bezier_class(), round, 4.0, 4.0))
-        }
+        for area in areas { Sys.fill(Sys.rounded(Sys.bezier_class(), around(area), MARK_CORNERS, MARK_CORNERS)) }
     }
 }
 
@@ -434,12 +477,21 @@ priv fn Reader.letter(r: Reader, s: Spot) -> u64 needs { Sys } { Sys.tag(r.times
 
 /// Brings a place into sight, with as much of what was said before it as there is room for.
 fn Reader.point(r: Reader, spot: Spot, feel: Feel) needs { Sys } {
-    let line = line_of(r.text, r.letter(spot))
-    let seen = Sys.visible(r.text)
-    let room = seen.size.h - TOP - SOFT - TEXT_LINE
-    if line >= seen.at.y + TOP && line <= seen.at.y + TOP + room { return }
+    let line = r.line(spot)
+    if r.sees(line) { return }
     let start = r.start(spot.paragraph)
-    r.go_to(if line - start <= room { start } else { line }, feel)
+    r.go_to(if line - start <= r.room() { start } else { line }, feel)
+}
+
+priv fn Reader.line(r: Reader, spot: Spot) -> f64 needs { Sys } { line_of(r.text, r.letter(spot)) }
+
+/// How far below the first line that can be read the last one starts.
+priv fn Reader.room(r: Reader) -> f64 needs { Sys } { Sys.visible(r.text).size.h - TOP - SOFT - TEXT_LINE }
+
+/// Whether the line that starts there can be read.
+priv fn Reader.sees(r: Reader, line: f64) -> bool needs { Sys } {
+    let top = Sys.visible(r.text).at.y + TOP
+    line >= top && line <= top + r.room()
 }
 
 /// Lets what is so far down run to the top of the page.
@@ -610,4 +662,5 @@ priv fn arrange(text: Obj) needs { Sys } {
         let sign = if Sys.image_place(time) == BEFORE_TITLE { SIGN } else { 0.0 }
         Sys.set_frame(time, roomy(Point { x: left - TIMES - PADDING - sign, y: line_of(text, Sys.tag(time).to_u64()) + 6.0 }, size(time)))
     }
+    tint_again(text)
 }

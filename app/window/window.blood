@@ -282,20 +282,42 @@ pub fn Window.read(mut w: Window, to: Page) needs { Sys } {
     Reader.show(mut w.reader, if page.pending is .Some(_) { Page { id: page.id.clone(), pending: page.pending.clone() } } else { page }, spots, w.heard(page.id), if at is .Some(_) { .None } else { w.memory.of(page.id).reads })
     if w.sounds() != sounded || page.text().is_empty() == had_text || page.pending is .Some(_) != (waited is .Some(_)) { w.arrange() }
     w.reader.allow(page.sound is .Some(_) && w.foot.clock is .None)
-    if at is .Some(seconds) { w.reader.hear(.Some(seconds.to_f64()), true) }
+    if at is .Some(seconds) { w.reader.hear(.Some(seconds.to_f64()), true, .Jumps) }
+}
+
+/// Takes when each word of the page is said.
+pub fn Window.follow(mut w: Window, move said: Vec<Vec<Word>>) needs { Sys } {
+    let pool = Sys.pool_push()
+    defer Pool.close(move pool)
+    w.reader.turns = turns(move said)
+    w.reader.hear(w.heard(w.reader.shown.id), false, if w.player.is_over() { .Over } else { .Jumps })
 }
 
 /// Whether there is a sound that can be heard. While Vein records it cannot, so that nothing of it gets into the recording.
 fn Window.sounds(w: Window) -> bool { w.player.sound is .Some(_) && w.foot.clock is .None }
 
 /// Lets the page and its foot keep up with the sound. Returns after how many seconds they have to again, which is as long as the line
-/// takes for half a point.
+/// takes for half a point, or until the next word.
 fn Window.keep_up(mut w: Window) -> f64 needs { Sys } {
+    let jumps = !(w.player.jump is .There)
     let goes_on = w.player.follow()
     let .Some(sound) = w.player.sound else { return HUGE }
     w.deck.tell(w.player, AT_ONCE)
-    w.reader.hear(w.heard(w.reader.shown.id), false)
-    if goes_on { std.num.clamp(sound.seconds.to_f64() / (2.0 * w.player.pace() * Sys.frame(w.deck.line.room).size.w), 0.03, 0.25) } else { HUGE }
+    let heard = w.heard(w.reader.shown.id)
+    w.reader.hear(heard, false, if jumps { .Jumps } else { w.course() })
+    if !goes_on { return HUGE }
+    let word = if heard is .Some(at) && w.seen() { w.reader.until_next(at) } else { HUGE }
+    std.num.clamp(std.num.min(sound.seconds.to_f64() / (2.0 * Sys.frame(w.deck.line.room).size.w), word) / w.player.pace(), 0.03, 0.25)
+}
+
+priv fn Window.course(w: Window) -> Course { if w.player.is_over() { .Over } else if !(w.player.jump is .There) { .Jumps } else if w.player.plays { .Goes } else { .Rests } }
+
+/// Marks the words that one hears from now on, or no more.
+fn Window.toggle_words(mut w: Window) needs { Sys } {
+    mark_words(!marks_words())
+    w.reader.marks = marks_words()
+    w.reader.now = .None
+    w.answer(false)
 }
 
 /// How far the person has heard a recording that can be heard now, where they have begun to.
@@ -305,7 +327,7 @@ priv fn Window.heard(w: Window, id: str) -> Option<f64> { if w.sounds() && w.pla
 fn Window.answer(mut w: Window, there: bool) needs { Sys } {
     w.deck.tell(w.player, MOVE)
     let id = w.reader.shown.id.clone()
-    w.reader.hear(if there && w.sounds() && w.player.id == id { .Some(w.player.at) } else { w.heard(id) }, there)
+    w.reader.hear(if there && w.sounds() && w.player.id == id { .Some(w.player.at) } else { w.heard(id) }, there, w.course())
 }
 
 /// Not while Vein records, also when the finger was on the button before.

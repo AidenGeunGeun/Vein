@@ -310,7 +310,7 @@ fn Window.keep_up(mut w: Window) -> f64 needs { Sys } {
     std.num.clamp(std.num.min(sound.seconds.to_f64() / (2.0 * Sys.frame(w.deck.line.room).size.w), word) / w.player.pace(), 0.03, 0.25)
 }
 
-priv fn Window.course(w: Window) -> Course { if w.player.is_over() { .Over } else if !(w.player.jump is .There) { .Jumps } else if w.player.plays { .Goes } else { .Rests } }
+priv fn Window.course(w: Window) -> Course { if w.player.is_over() { .Over } else if !(w.player.jump is .There) { .Jumps } else if w.player.plays { .Goes { pace: w.player.pace() } } else { .Rests } }
 
 /// Marks the words that one hears from now on, or no more.
 fn Window.toggle_words(mut w: Window) needs { Sys } {

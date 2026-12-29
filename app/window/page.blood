@@ -277,8 +277,8 @@ fn Reader.allow(mut r: Reader, sounds: bool) needs { Sys } {
     }
 }
 
-/// How the sound came to where it is: it plays on, it rests, somebody went there, or it is over.
-@derive(Copy) enum Course { Goes, Rests, Jumps, Over }
+/// How the sound came to where it is: it plays on, so many times as fast as it was, it rests, somebody went there, or it is over.
+@derive(Copy) enum Course { Goes { pace: f64 }, Rests, Jumps, Over }
 
 /// Marks the paragraph that one hears `at` seconds, and the word where Vein knows it. The text goes along, unless the person has scrolled
 /// what they heard before out of sight. With `there` they have asked for this place, and it is shown in any case.
@@ -287,7 +287,7 @@ fn Reader.hear(mut r: Reader, at: Option<f64>, there: bool, course: Course) need
     let now: Option<u64> = if word is .Some(w) { .Some(w.paragraph) } else if at is .Some(seconds) { r.shown.heard_at(seconds) } else { .None }
     let (other, other_word) = (now != r.heard, word != r.word)
     if !other && !other_word && !there { return }
-    let goes = course is .Goes
+    let goes = course is .Goes { .. }
     let along = there || if other { r.heard is .Some(before) && r.in_sight(before, false) } else { goes && r.before() is .Some(before) && r.sees(r.line(before.spot())) }
     if other {
         if r.heard is .Some(before) { r.mark(before, "Regular", QUIET) }
@@ -296,7 +296,9 @@ fn Reader.hear(mut r: Reader, at: Option<f64>, there: bool, course: Course) need
     }
     if other_word {
         r.word = word
-        tint(r.text, if word is .Some(w) { .Some(Range { at: r.letter(w.spot()), len: w.len }) } else { .None }, goes)
+        // It moves in the time of the sound, or at a higher speed the next words would come before it is there.
+        let feel = if course is .Goes { pace } { Feel { seconds: ANSWER.seconds / pace } } else { AT_ONCE }
+        tint(r.text, if word is .Some(w) { .Some(Range { at: r.letter(w.spot()), len: w.len }) } else { .None }, feel)
     }
     if !along { return }
     // Inside a paragraph the word has to be in sight, and where one begins all of it, if there is room.

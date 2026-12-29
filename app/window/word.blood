@@ -73,14 +73,15 @@ priv const NO_MARKS: str = "SpokenWordsPlain"
 /// How much red lies behind the word, on light paper and on dark.
 priv const TINT: [f64; 2] = [0.17, 0.42]
 
-/// Lays the light red behind these letters of the text, or nowhere. With `moves` it slides there within a line and appears anew in another.
+/// Lays the light red behind these letters of the text, or nowhere. With a `feel` it slides there within a line and appears anew in another.
 /// The areas lie over the text, but mix with it so that the ink stays as it is. They hang on the container of the text, after the letters
 /// that they mark, because macOS arranges the text for another width while the loop waits.
-priv fn tint(text: Obj, letters: Option<Range>, moves: bool) needs { Sys } {
+priv fn tint(text: Obj, letters: Option<Range>, move feel: Feel) needs { Sys } {
     let all = tints(text)
     let left: Vec<Obj> = [t for t in all if Sys.alpha(t) > 0.0]
+    let moves = feel.seconds > 0.0
     // With less motion it is at once at the next word, and only fades in a silence.
-    let feel = if moves && !calm() { ANSWER } else { AT_ONCE }
+    if calm() { feel = AT_ONCE }
     if letters is .Some(range) { for at in areas(text, range) {
         if left.find_index({ t => Sys.frame(t).at.y == at.at.y }) is .Some(i) && left.try_remove(i) is .Some(same) {
             if feel.seconds == 0.0 { Sys.end_animations(layer(same)) }
@@ -109,7 +110,7 @@ priv fn tints(text: Obj) -> Vec<Obj> needs { Sys } { let known = kept(Sys.contai
 priv fn tint_again(text: Obj) needs { Sys } {
     let known = kept(Sys.container(text))
     if known.is_empty() || Sys.integer(known[1]) == 0 { return }
-    tint(text, .Some(Range { at: Sys.integer(known[0]).to_u64(), len: Sys.integer(known[1]).to_u64() }), false)
+    tint(text, .Some(Range { at: Sys.integer(known[0]).to_u64(), len: Sys.integer(known[1]).to_u64() }), AT_ONCE)
 }
 
 priv fn open_tint(text: Obj) -> Obj needs { Sys } {

@@ -38,35 +38,36 @@ fn packets(_converter: u64, mut count: u32, mut data: List, mut descriptions: u6
 
 priv struct Aac { priv url: Ref, priv format: Format, priv cookie: u64, priv size: u32, priv first: u64, priv end: u64 }
 
-fn File.parallel(f: File, t: Ref) -> Option<Vec<f32>> needs { Sys, std.tasks.Tasks } {
+/// Makes `samples` those of the only track of a file. False, with `samples` as they were, if that takes the ordinary reader.
+fn File.parallel(f: File, t: Ref, mut samples: Vec<f32>) -> bool needs { Sys, std.tasks.Tasks } {
     // AudioFileOpenURL cannot choose a track.
-    if f.kind != "video/quicktime" || !(end_of(t) >= 120.0) || Sys.count(Sys.tracks(f.asset, string("soun"))) != 1 { return .None }
+    if f.kind != "video/quicktime" || !(end_of(t) >= 120.0) || Sys.count(Sys.tracks(f.asset, string("soun"))) != 1 { return false }
     let descriptions = items(Sys.formats(t))
-    if descriptions.len() != 1 { return .None }
+    if descriptions.len() != 1 { return false }
     let format = stream_format(descriptions)
     // No rate conversion or HE-AAC. Variable packet sizes require the descriptions supplied by packets().
     if format.id != 0x61616320 || format.rate != 48000.0 || !(format.channels is 1 | 2) ||
-        format.packet_frames != FRAMES.to_u32() || format.packet_bytes != 0 { return .None }
+        format.packet_frames != FRAMES.to_u32() || format.packet_bytes != 0 { return false }
     let segments = items(Sys.segments(t))
-    if segments.len() != 1 { return .None }
+    if segments.len() != 1 { return false }
     let times = Sys.mapping(segments[0])
     let file: Option<Ref> = .None
-    if Sys.open_stream(f.url, 1, 0, mut file) != 0 { return .None }
-    let stream = file ?? return .None
+    if Sys.open_stream(f.url, 1, 0, mut file) != 0 { return false }
+    let stream = file ?? return false
     defer Sys.close_stream(stream)
     let (table, size) = (Table {}, 16u32)
-    if Sys.table(stream, 0x706e666f, mut size, mut table) != 0 || table.frames <= 0 || table.priming < 0 || table.tail < 0 { return .None }
+    if Sys.table(stream, 0x706e666f, mut size, mut table) != 0 || table.frames <= 0 || table.priming < 0 || table.tail < 0 { return false }
     let (count, eight) = (0i64, 8u32)
-    if Sys.number_of(stream, PACKETS, mut eight, mut count) != 0 || count <= 0 || count.to_u64() > f.size { return .None }
+    if Sys.number_of(stream, PACKETS, mut eight, mut count) != 0 || count <= 0 || count.to_u64() > f.size { return false }
     let duration = table.frames.to_f64() / format.rate
     if Sys.seconds(times.target.start) != 0.0 || Sys.seconds(times.source.start) != table.priming.to_f64() / format.rate ||
-        Sys.seconds(times.source.duration) != duration || Sys.seconds(times.target.duration) != duration || end_of(t) != duration { return .None }
+        Sys.seconds(times.source.duration) != duration || Sys.seconds(times.target.duration) != duration || end_of(t) != duration { return false }
     let first = table.priming.to_u64()
     let end = first + table.frames.to_u64()
-    if (end + table.tail.to_u64()) % FRAMES != 0 || (end + table.tail.to_u64()) / FRAMES != count.to_u64() { return .None }
+    if (end + table.tail.to_u64()) % FRAMES != 0 || (end + table.tail.to_u64()) / FRAMES != count.to_u64() { return false }
     let bytes = 0u64
     let cookie = Sys.cookie(descriptions[0], mut bytes)
-    if cookie == 0 || bytes == 0 || bytes > std.u32.MAX.to_u64() { return .None }
+    if cookie == 0 || bytes == 0 || bytes > std.u32.MAX.to_u64() { return false }
     let aac = Aac { url: f.url, format, cookie, size: bytes.to_u32(), first, end }
     let filter = low_pass()
     let output = Vec.filled((end - first + 2) / 3, 0.0f32)
@@ -76,7 +77,9 @@ fn File.parallel(f: File, t: Ref) -> Option<Vec<f32>> needs { Sys, std.tasks.Tas
     std.tasks.par_for_chunks_mut(mut output, run, { i, mut part => {
         if !failed.load(.Relaxed) && !aac.read(i * run, filter, mut part) { failed.store(true, .Relaxed) }
     } })
-    if failed.load(.Relaxed) { .None } else { .Some(output) }
+    if failed.load(.Relaxed) { give_back(mut output); return false }
+    samples = move output
+    true
 }
 
 /// Share the file and scratch space, but start a fresh decoder every 30 s: even a reset changes the samples.

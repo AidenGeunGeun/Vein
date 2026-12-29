@@ -98,6 +98,8 @@ pub shareable extern service Sys {
     priv fn allocate(count: u64, bytes: u64) -> u64 = "calloc"
     priv fn zero(at: u64, bytes: u64) = "bzero"
     priv fn free(at: u64) = "free"
+    priv fn address(@ptr mut of: [f32], from: u64, bytes: u64) -> u64 = "memcpy"
+    priv fn map(at: u64, bytes: u64, access: i32, kind: i32, file: i32, offset: u64) -> u64 = "mmap"
     priv fn thin(x: u64, every: i64, @ptr filter: [f32], @ptr mut out: [f32], n: u64, taps: u64) = "vDSP_desamp"
 
     priv fn pick(@ptr x: [f32], every: i64, @ptr filter: [f32], @ptr mut out: [f32], n: u64, taps: u64) = "vDSP_desamp"
@@ -124,10 +126,10 @@ pub const RATE: u64 = 16000
     NoSound
 }
 
-/// What one hears when a file is played, as 16 kHz mono.
-pub struct Sound {
-    pub samples: Vec<f32>
-    /// What the file should hold and does not give. It reaches to the end, unless only one of several tracks breaks off.
+/// What a file should hold and does not give.
+@derive(Copy)
+pub struct Loss {
+    /// It reaches to the end, unless only one of several tracks breaks off.
     pub missing: Option<Part>
     /// Whether it ends in the middle of the sound, so that nobody knows how much came after that.
     pub breaks_off: bool
@@ -150,7 +152,8 @@ pub linear struct File {
 pub fn look(path: str) -> (Option<std.time.Timestamp>, f64) needs { Sys, std.sys.Fs } fails { Unreadable, std.sys.IoError } {
     let file = File.open(path)?
     defer file.close()
-    if file.tracks.find_index({ t => !read_track(file.asset, t, 1).is_empty() }) is .None { fail empty(file.tracks) }
+    let some: Vec<f32> = []
+    if file.tracks.find_index({ t => read_track(file.asset, t, 1, mut some) > 0 }) is .None { fail empty(file.tracks) }
     let length = file.seconds()
     let entry = Sys.creation_date(file.asset) ?? return (.None, length)
     let seconds = Sys.since_1970(Sys.date(entry) ?? return (.None, length))
@@ -163,23 +166,28 @@ priv fn File.seconds(f: File) -> f64 needs { Sys } {
     length
 }
 
-/// Reads any file that macOS plays. Follow AVFoundation's timeline so that a time in the text is that time in the player
-/// too: with cuts made without encoding again, and with all the tracks one hears together. `ExtAudioFile` reads the first track up to
-/// the first cut and says nothing about the rest. With a name it reads the track of that name, which nobody hears if it is switched off.
-pub fn File.read(file: File, name: Option<str> = .None) -> Sound needs { Sys, std.sys.Fs, std.tasks.Tasks } fails { Unreadable, std.sys.IoError } {
+/// Room for all of a file, so that its samples never have to move. What stays empty takes no memory.
+pub fn File.room(f: File) -> u64 needs { Sys } { room_for(f.seconds()) }
+pub fn room_for(seconds: f64) -> u64 { ((seconds + 1.0) * RATE.to_f64()).to_u64() }
+
+/// Adds what one hears when a file is played to `samples`, as 16 kHz mono. It reads any file that macOS plays. Follow AVFoundation's timeline
+/// so that a time in the text is that time in the player too: with cuts made without encoding again, and with all the tracks one hears
+/// together. `ExtAudioFile` reads the first track up to the first cut and says nothing about the rest. With a name it reads the track of that
+/// name, which nobody hears if it is switched off.
+pub fn File.read(file: File, mut samples: Vec<f32>, name: Option<str> = .None) -> Loss needs { Sys, std.sys.Fs, std.tasks.Tasks } fails { Unreadable, std.sys.IoError } {
     let tracks = if name is .Some(n) { file.named(n) } else { file.tracks.clone() }
-    let sound = Sound { samples: [], missing: .None, breaks_off: false }
+    let loss = Loss { missing: .None, breaks_off: false }
+    let begin = samples.len()
     for t in tracks {
-        let heard = file.parallel(t) ?? read_track(file.asset, t, ALL)
-        if end_of(t) > 0.0 { sound.lack(heard.len(), (end_of(t) * RATE.to_f64()).to_u64()) }
-        sound.add(move heard)
+        let heard = if begin == 0 && file.parallel(t, mut samples) { samples.len() } else { read_track(file.asset, t, ALL, mut samples, begin) }
+        if end_of(t) > 0.0 { loss.lack(heard, (end_of(t) * RATE.to_f64()).to_u64()) }
     }
-    let read = sound.samples.len()
+    let read = samples.len() - begin
     if read == 0 { fail empty(tracks) }
     let (more, broken) = file.rest()?
-    sound.lack(read, (read.to_f64() * (1.0 + more)).to_u64())
-    sound.breaks_off = (broken || !file.closed()?) && sound.missing is .None
-    sound
+    loss.lack(read, (read.to_f64() * (1.0 + more)).to_u64())
+    loss.breaks_off = (broken || !file.closed()?) && loss.missing is .None
+    loss
 }
 
 pub fn File.has_track(f: File, name: str) -> bool needs { Sys } { !f.named(name).is_empty() }
@@ -205,30 +213,35 @@ pub fn read(path: str) -> Vec<f32> needs { Sys, std.sys.Fs, std.tasks.Tasks } fa
 
 /// Tells how long the file claims to be before decoding it.
 pub fn read_reporting(path: str, tell: |f64|) -> Vec<f32> needs { Sys, std.sys.Fs, std.tasks.Tasks } fails { Error } {
-    let sound = try {
+    let samples: Vec<f32> = []
+    let loss = try {
         let file = File.open(path)?
         defer file.close()
         tell(file.seconds())
-        file.read()?
+        samples.reserve(file.room())
+        file.read(mut samples)?
     } catch {
         std.sys.IoError { kind, .. } => fail Error { what: "$path: ${kind.message()}" }
         why => fail Error { what: "cannot read $path: $why" }
     }
-    if sound.missing is .Some(_) || sound.breaks_off { fail Error { what: "cannot read all of $path" } }
-    sound.samples
+    if loss.missing is .Some(_) || loss.breaks_off { fail Error { what: "cannot read all of $path" } }
+    samples
 }
 
 /// Notes that one track was read up to `read`, and should go on to `end`. Less than a second is no loss: the ends of tracks and
 /// what their headers say differ by some hundredths.
-priv fn Sound.lack(mut s: Sound, read: u64, end: u64) {
+priv fn Loss.lack(mut l: Loss, read: u64, end: u64) {
     if end < read + RATE { return }
-    let more = s.missing ?? Part { start: read, end }
-    s.missing = .Some(Part { start: std.num.min(more.start, read), end: std.num.max(more.end, end) })
+    let more = l.missing ?? Part { start: read, end }
+    l.missing = .Some(Part { start: std.num.min(more.start, read), end: std.num.max(more.end, end) })
 }
 
-priv fn Sound.add(mut s: Sound, move track: Vec<f32>) {
-    if track.len() > s.samples.len() { std.mem.swap(mut s.samples, mut track) }
-    for i in 0..track.len() { s.samples[i] += track[i] }
+/// Lays a piece of a track over what other tracks have from `at` on.
+priv fn lay(mut samples: Vec<f32>, at: u64, piece: [f32]) {
+    let over = std.num.min(samples.len() - at, piece.len())
+    for i in 0..over { samples[at + i] += piece[i] }
+    samples.items.reserve(piece.len() - over)
+    samples.items.copy_from_slice(at + over, piece, over, piece.len() - over)
 }
 
 /// Opens a file. Without exact times macOS refuses a wave and ends some mp3 too early.
@@ -378,8 +391,9 @@ fn stream_format(descriptions: [Ref]) -> Format needs { Sys } {
     format
 }
 
-/// One track from the start of the file on, with silence where it has none. What cannot be read ends it, and so does having `enough`.
-priv fn read_track(asset: Ref, t: Ref, enough: u64) -> Vec<f32> needs { Sys } {
+/// Lays one track into `samples` from `begin` on, with silence where it has none, and returns how long it is. What cannot be read ends it, and
+/// so does having `enough`.
+priv fn read_track(asset: Ref, t: Ref, enough: u64, mut samples: Vec<f32>, begin: u64 = 0) -> u64 needs { Sys } {
     let descriptions = items(Sys.formats(t))
     let format = stream_format(descriptions)
     // On its own way down to 16 kHz AVFoundation loses 3 dB at 6.4 kHz, inside the speech the model hears. On its way up to 48 kHz it
@@ -390,20 +404,24 @@ priv fn read_track(asset: Ref, t: Ref, enough: u64) -> Vec<f32> needs { Sys } {
         (string("AVLinearPCMBitDepthKey"), number(32)), (string("AVLinearPCMIsFloatKey"), truth(true))
         (string("AVLinearPCMIsNonInterleaved"), truth(false)), (string("AVLinearPCMIsBigEndianKey"), truth(false))
     ])
-    let .Some(reader) = Sys.init_reader(Sys.alloc(Sys.reader_class()), asset, 0) else { return [] }
+    let .Some(reader) = Sys.init_reader(Sys.alloc(Sys.reader_class()), asset, 0) else { return 0 }
     let _ = Sys.autorelease(reader)
     let output = Sys.autorelease(Sys.init_output(Sys.alloc(Sys.output_class()), Sys.array(Sys.array_class(), [t], 1), settings))
     Sys.add_output(reader, output)
-    if !Sys.start(reader) { return [] }
+    if !Sys.start(reader) { return 0 }
 
-    if thinned {
-        let all = Thinned.new()
-        while all.samples.len() < enough && next(output, format.id == SPATIAL) is .Some(mono) { all.add(move mono) }
-        return all.end()
+    let (all, length) = (Thinned.new(), 0u64)
+    while length < enough && next(output, format.id == SPATIAL) is .Some(mono) {
+        let piece = if thinned { all.add(move mono) } else { move mono }
+        lay(mut samples, begin + length, piece)
+        length += piece.len()
     }
-    let out: Vec<f32> = []
-    while out.len() < enough && next(output, format.id == SPATIAL) is .Some(mono) { out.append_move(move mono) }
-    out
+    if thinned {
+        let last = all.end()
+        lay(mut samples, begin + length, last)
+        length += last.len()
+    }
+    length
 }
 priv const ALL: u64 = 1 << 63
 priv const SPATIAL: u32 = 0x61706163 // 'apac'
@@ -462,24 +480,38 @@ priv fn low_pass() -> Vec<f32> {
 }
 
 /// Sound that comes piece by piece at 48 kHz, as the model hears it. `near` is what the next samples still need.
-pub struct Thinned { priv filter: Vec<f32>, priv near: Vec<f32>, priv samples: Vec<f32> }
+pub struct Thinned { priv filter: Vec<f32>, priv near: Vec<f32> }
 
-pub fn Thinned.new() -> Thinned { Thinned { filter: low_pass(), near: Vec.filled(TAPS / 2, 0.0f32), samples: [] } }
+pub fn Thinned.new() -> Thinned { Thinned { filter: low_pass(), near: Vec.filled(TAPS / 2, 0.0f32) } }
 
-pub fn Thinned.add(mut t: Thinned, move sound: Vec<f32>) needs { Sys } {
+/// What is ready with this piece.
+pub fn Thinned.add(mut t: Thinned, move sound: Vec<f32>) -> Vec<f32> needs { Sys } {
     t.near.append_move(move sound)
-    if t.near.len() < TAPS { return }
+    if t.near.len() < TAPS { return [] }
     let n = (t.near.len() - TAPS) / 3 + 1
     let picked = Vec.filled(n, 0.0f32)
     Sys.pick(t.near, 3, t.filter, mut picked, n, TAPS)
-    t.samples.append_move(move picked)
     t.near = t.near.slice(3 * n, t.near.len())
+    picked
 }
 
-pub fn Thinned.end(move t: Thinned) -> Vec<f32> needs { Sys } {
-    t.add(Vec.filled(TAPS / 2, 0.0f32))
-    t.samples
+/// What is left at the end.
+pub fn Thinned.end(move t: Thinned) -> Vec<f32> needs { Sys } { t.add(Vec.filled(TAPS / 2, 0.0f32)) }
+
+/// Gives the memory of samples back to macOS, by mapping empty pages in their place. Once freed, blocks as large as a recording stay in the
+/// footprint of Vein (docs/evidence.md).
+pub fn give_back(mut samples: Vec<f32>) needs { Sys } {
+    // C gets the address of no samples from Blood, not that of their memory.
+    if samples.is_empty() { samples.push(0.0) }
+    let at = Sys.address(mut samples, 0, 0)
+    let (first, end) = ((at + PAGE - 1) / PAGE * PAGE, (at + samples.cap() * 4) / PAGE * PAGE)
+    if end > first { let _ = Sys.map(first, end - first, READ_AND_WRITE, FIXED_PRIVATE_EMPTY, -1, 0) }
+    samples = []
 }
+priv const PAGE: u64 = 16384
+priv const READ_AND_WRITE: i32 = 3
+/// `MAP_FIXED | MAP_PRIVATE | MAP_ANON`
+priv const FIXED_PRIVATE_EMPTY: i32 = 0x1012
 
 priv fn string(s: str) -> Ref needs { Sys } {
     let bytes: [u8] = s

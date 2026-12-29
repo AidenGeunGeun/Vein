@@ -61,6 +61,31 @@ reading). Of the 145 words that Vein puts more than 0.3 s later than whisper, 12
 - In FLEURS with 0.4–4 s pauses added, first words began 0.03 s before the sound got loud (median). With both units 9/289 were over 0.2 s late, 5 over 0.5 s early (one by 3.3 s), 80 more absent.
   **Beside an omitted sentence, a word can be 15 s off.** Cohere puts about one in ten first words in the pause. Vein limits frames of silence up to a hundred times larger than others.
 
+### The memory of a recording, 2026-12-29
+
+**A recording now takes its own size in memory once, and almost nothing after its transcript.** The app in `person`, 62:39 of sound per device, measured with
+`bench/memory.sh` in MB. "Held" adds dirty memory, wired files and the Neural Engine. "At rest" is dirty memory about 25 s after the transcript, with
+the policy below 16 GiB forced on this Mac. Sound lies in macOS's `Malloc Large`, along with little else.
+
+| | Held at the peak | `Malloc Large` at the peak | Dirty at rest | `Malloc Large` at rest |
+|---|---|---|---|---|
+| One device | 5,611 → 4,861 | 1,016 → 268 | 971 → 455 | 556 → 27 |
+| Two devices, kept apart | 6,231 → 5,229 | 1,620 → 502 | 889 → 493 | 499 → 37 |
+| Two devices, mixed | 6,466 → 5,119 | 1,855 → 502 | 677 → 488 | 272 → 37 |
+| An m4a from outside | 5,380 → 4,859 | 822 → 265 | 390 → 390 | 3 → 3 |
+
+- An hour is 230 MB as 16 kHz floats. The old peaks came from arrays that grew by doubling, copies made to cut out silence, and freed blocks that
+  macOS's `free` keeps for reuse and still counts as ours. With the undocumented `MallocLargeCache=0`, the old app held
+  225 MB of it while transcribing and 0 at rest.
+- How much `free` keeps differs from run to run: one device left 257 to 662 MB, the m4a nothing.
+- Before we free the sound, we map empty pages over it. That took effect at once. `MADV_FREE` left the footprint as it was, and after
+  `MADV_FREE_REUSABLE` macOS no longer counted the block when it was used again.
+- The model hears the same: samples of our own recordings are identical to the bit. Some files from outside differ from run to run, in the old build
+  too, by up to 3.6e-7 where the lengths agree, and the new one adds nothing to that. A file with two audible tracks came out 341 samples
+  (one AAC packet) short in some runs of the old build. We have not found out why. Text and times were identical in all four rows.
+- It is no slower. `vein transcribe` took 11.76 s before and 11.57 after for the m4a, 11.92 and 11.75 for a wave (medians of 12, alternating
+  turns, High Power Mode).
+
 ### Five sections, and the form for M1 to M3, 2026-12-25
 
 **Layers 37 to 45 on the Neural Engine move no error rate by more than 0.11 points, and neither does leaving out the 8-bit inputs.** Every clip went

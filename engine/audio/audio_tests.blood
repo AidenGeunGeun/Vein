@@ -95,7 +95,7 @@ priv fn write_wave(path: str, rate: u32, channels: u16, samples: [u16], more: u3
     std.sys.Fs.write(path, wav.into_vec())?
 }
 
-priv fn wave(rate: u32, channels: u16, samples: [u16], more: u32 = 0) -> Sound
+priv fn wave(rate: u32, channels: u16, samples: [u16], more: u32 = 0) -> (Vec<f32>, Loss)
     needs { Sys, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, Unreadable }
 {
     let dir = std.r#test.TempDir.with_prefix("vein-audio")?
@@ -105,7 +105,9 @@ priv fn wave(rate: u32, channels: u16, samples: [u16], more: u32 = 0) -> Sound
     write_wave(path, rate, channels, samples, more)?
     let file = File.open(path)?
     defer file.close()
-    file.read()?
+    let heard: Vec<f32> = []
+    let loss = file.read(mut heard)?
+    (heard, loss)
 }
 
 test "parallel AAC keeps the samples before, on and after every join at their times" {
@@ -126,9 +128,9 @@ test "parallel AAC keeps the samples before, on and after every join at their ti
             let _ = std.sys.Process.run(c)?
             let file = File.open(path)?
             defer file.close()
-            let decoded = file.parallel(file.tracks[0])
-            if rate == 44100 { assert decoded is .None; continue }
-            let .Some(got) = decoded else { assert false; return }
+            let got: Vec<f32> = []
+            assert file.parallel(file.tracks[0], mut got) == (rate == 48000)
+            if rate == 44100 { continue }
             assert got.len() == samples.len()
             for i in 0..samples.len() { assert (got[i] > 0.4) == (samples[i] != 0) }
         }
@@ -138,12 +140,12 @@ test "parallel AAC keeps the samples before, on and after every join at their ti
 test "every channel of a file is heard" {
     provide { std.sys.Host, Sys, std.tasks.PoolTasks } {
         let left_and_right: Vec<u16> = [if i % 2 == 0 { 0u16 } else { (i / 2 * 32).to_u16() } for i in 0..2000]
-        let got = wave(16000, 2, left_and_right)?
-        assert got.missing is .None
-        assert got.samples.len() == 1000 && got.samples[999] == 999.0 * 32.0 / 32768.0 / 2.0
+        let (got, loss) = wave(16000, 2, left_and_right)?
+        assert loss.missing is .None
+        assert got.len() == 1000 && got[999] == 999.0 * 32.0 / 32768.0 / 2.0
         // The same on both, one of them the wrong way round.
         let turned: Vec<u16> = [if i % 2 == 0 { 8192u16 } else { 57344 } for i in 0..2000]
-        assert wave(16000, 2, turned)?.samples[999].abs() == 0.25
+        assert wave(16000, 2, turned)?.0[999].abs() == 0.25
     }
 }
 
@@ -167,10 +169,10 @@ test "parallel AAC hears a right channel alone and leaves cancelling channels to
             let _ = std.sys.Process.run(c)?
             let file = File.open(path)?
             defer file.close()
-            let decoded = file.parallel(file.tracks[0])
-            if inverted { assert decoded is .None; continue }
-            let .Some(got) = decoded else { assert false; return }
-            let ordinary = read_track(file.asset, file.tracks[0], ALL)
+            let (got, ordinary): (Vec<f32>, Vec<f32>) = ([], [])
+            assert file.parallel(file.tracks[0], mut got) != inverted
+            if inverted { continue }
+            let _ = read_track(file.asset, file.tracks[0], ALL, mut ordinary)
             assert got.len() == ordinary.len()
             for i in 60 * RATE..61 * RATE { assert (got[i] - ordinary[i]).abs() < 0.001 }
         }
@@ -183,7 +185,7 @@ test "sound of another rate keeps its times" {
             // Two seconds, of which the last half is loud.
             let half: u64 = rate.to_u64() / 2
             let sound: Vec<u16> = [if i < 3 * half { 0 } else { 16000 } for i in 0..4 * half]
-            let got = wave(rate, 1, sound)?.samples
+            let got = wave(rate, 1, sound)?.0
             assert near(got.len(), 2 * RATE)
             let .Some(rise) = got.find_index({ x => x > 0.25 }) else { assert false; return }
             assert near(rise, 3 * RATE / 2)
@@ -193,12 +195,12 @@ test "sound of another rate keeps its times" {
 
 test "a file whose end is missing says how much" {
     provide { std.sys.Host, Sys, std.tasks.PoolTasks } {
-        let got = wave(16000, 1, Vec.filled(2 * RATE, 100u16), 6 * RATE.to_u32())?
-        assert got.samples.len() == 2 * RATE
-        let .Some(missing) = got.missing else { assert false; return }
+        let (got, loss) = wave(16000, 1, Vec.filled(2 * RATE, 100u16), 6 * RATE.to_u32())?
+        assert got.len() == 2 * RATE
+        let .Some(missing) = loss.missing else { assert false; return }
         assert missing.start == 2 * RATE && near(missing.end, 5 * RATE)
         // More than 2 GB is as true a length as any.
-        assert wave(16000, 1, Vec.filled(2 * RATE, 100u16), 3_000_000_000)?.missing is .Some(_)
+        assert wave(16000, 1, Vec.filled(2 * RATE, 100u16), 3_000_000_000)?.1.missing is .Some(_)
     }
 }
 

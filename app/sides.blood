@@ -12,26 +12,20 @@ struct Side { device: Option<record.Device>, stretches: Vec<Stretch>, end: u64 }
 /// that of the recording, and it is `silent` if nothing in it sounds at all.
 struct Audible { samples: Vec<f32> = [], parts: Vec<audio.Part> = [], sides: Vec<Side> = [], end: u64 = 0, silent: bool = true }
 
-fn Audible.add(mut a: Audible, device: Option<record.Device>, move sound: Vec<f32>) needs { audio.Sys } {
+/// Takes the samples from `begin` on as all that `device` brought, and closes them up over its silence.
+fn Audible.add(mut a: Audible, device: Option<record.Device>, begin: u64) needs { audio.Sys } {
+    let sound: [f32] = a.samples.view_of()[begin..]
     a.end = std.num.max(a.end, sound.len())
     a.silent = a.silent && sound.all({ x => x == 0.0 })
-    let places = audio.occupied(sound)
-    if a.samples.is_empty() && places.len() == 1 && places[0].start == 0 && places[0].end == sound.len() {
-        a.samples = move sound
-        a.finish_side(device, 0, [Stretch { at: 0, from: 0, len: a.samples.len() }])
-    } else { a.join(device, sound, places, { p => p.start }) }
-}
-
-/// Joins `places` of `sound` to what is heard. `origin` says where in the recording one lies.
-priv fn Audible.join(mut a: Audible, device: Option<record.Device>, sound: [f32], places: [audio.Part], origin: |audio.Part| -> u64) needs { audio.Sys } {
-    let begin = a.samples.len()
     let stretches: Vec<Stretch> = []
-    for p in places {
-        let (at, len) = (a.samples.len(), p.end - p.start)
-        stretches.push(Stretch { at, from: origin(p), len })
-        a.samples.items.reserve(len)
-        a.samples.items.copy_from_slice(at, sound, p.start, len)
+    let at = begin
+    for p in audio.occupied(sound) {
+        let len = p.end - p.start
+        a.samples.copy_within(at, begin + p.start, len)
+        stretches.push(Stretch { at, from: p.start, len })
+        at += len
     }
+    a.samples.truncate(at)
     a.finish_side(device, begin, move stretches)
 }
 
@@ -159,14 +153,16 @@ fn Audible.probe(a: Audible, hear: |Audible| -> Vec<vein.Said> fails E) -> Probe
     if places.is_empty() { return .Apart }
     let few = Audible {}
     for side in a.sides {
-        let inside: Vec<audio.Part> = []
+        let (begin, stretches): (u64, Vec<Stretch>) = (few.samples.len(), [])
         for p in places {
             for s in side.stretches {
                 let (from, until) = (std.num.max(s.from, p.start), std.num.min(s.from + s.len, p.end))
-                if from < until { inside.push(audio.Part { start: s.at + from - s.from, end: s.at + until - s.from }) }
+                if from >= until { continue }
+                stretches.push(Stretch { at: few.samples.len(), from, len: until - from })
+                few.samples.append_copy(a.samples.slice(s.at + from - s.from, s.at + until - s.from))
             }
         }
-        few.join(side.device, a.samples, inside, { p => side.stretches[side.stretch_at(p.start)].place(p.start) })
+        few.finish_side(side.device, begin, move stretches)
     }
     let said = hear(few)?
     let all = few.sentences(said)

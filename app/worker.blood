@@ -233,7 +233,9 @@ priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model
     defer metal.Pool.close(move pool)
     let prompt = m.prompt(job.spoken().code, .Clean)?
     let take = take(job)?
-    let audible = take.audible(job, true)?
+    let audible = Audible {}
+    defer audio.give_back(mut audible.samples)
+    take.read(job, true, mut audible)?
     let sides: Sides = if take.both { .Apart } else { .One }
     let encoder: Option<neural.Encoder> = if tuned.uses_neural(audible.parts) {
         neural_encoder(!job.recorded() && audible.samples.len() >= vein.COLD_SECONDS * audio.RATE)
@@ -248,7 +250,7 @@ priv fn write_out(progress: schedule.Progress, mut engine: vein.Engine, m: model
             .Together => {
                 sides = .Together
                 let balanced: Option<f32> = try gain.recv()
-                audible = take.audible(job, false, balanced)?
+                take.read(job, false, mut audible, balanced)?
             }
             .Apart => {}
             .Whole { said } => whole = .Some(said)

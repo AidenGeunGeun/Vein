@@ -7,6 +7,12 @@ priv fn room(seconds: u64, speech: [(f64, f64)]) -> Vec<f32> {
     all
 }
 
+priv fn Audible.bring(mut a: Audible, device: Option<record.Device>, sound: Vec<f32>) needs { audio.Sys } {
+    let begin = a.samples.len()
+    a.samples.append_copy(sound)
+    a.add(device, begin)
+}
+
 /// What the engine would say if it heard these words at these seconds of what it gets.
 priv fn heard_in(a: Audible, words: [(f64, str)]) -> Vec<vein.Said> {
     let all: Vec<vein.Said> = [vein.Said { part, words: [], cut: false } for part in a.parts]
@@ -21,8 +27,8 @@ priv fn heard_in(a: Audible, words: [(f64, str)]) -> Vec<vein.Said> {
 test "a remark over a video is heard without the video, together with the others, and stands where it was said" {
     provide { audio.Sys } {
         let a = Audible {}
-        a.add(.Some(.Mac), room(200, [(0.0, 200.0)]))
-        a.add(.Some(.Microphone), room(200, [(60.0, 61.0), (150.0, 151.0)]))
+        a.bring(.Some(.Mac), room(200, [(0.0, 200.0)]))
+        a.bring(.Some(.Microphone), room(200, [(60.0, 61.0), (150.0, 151.0)]))
         // One second around each remark, and no part has sound of both.
         assert a.samples.len() == 206 * audio.RATE && a.parts[a.parts.len() - 1] == audio.Part { start: 200 * audio.RATE, end: 206 * audio.RATE }
         // Of a remark in which the model finds no word it hears the stretch again.
@@ -45,7 +51,7 @@ test "only a whole sentence of the Mac at the same moment is an echo" {
 test "a remark in letters that nobody at this Mac writes is heard again, and the likeliest text is the one" {
     provide { audio.Sys } {
         let a = Audible {}
-        a.add(.Some(.Microphone), room(200, [(60.0, 61.0), (150.0, 151.0)]))
+        a.bring(.Some(.Microphone), room(200, [(60.0, 61.0), (150.0, 151.0)]))
         let said = heard_in(a, [(1.0, "Okay, 켰어."), (4.1, " 執念完全")])
         assert a.foreign(said, ["en", "ko"]) == [audio.Part { start: 3 * audio.RATE, end: 6 * audio.RATE }]
         assert a.foreign(said, ["en", "zh", "ko"]).is_empty()
@@ -66,7 +72,7 @@ test "a remark in letters that nobody at this Mac writes is heard again, and the
 test "words are missing up to the end of a piece that did not fit, also if none of it is left, and never before its last word ends" {
     provide { audio.Sys } {
         let a = Audible {}
-        a.add(.None, room(40, [(0.0, 40.0)]))
+        a.bring(.None, room(40, [(0.0, 40.0)]))
         let said = [
             vein.Said { part: audio.Part { start: 0, end: 10 * audio.RATE }, words: [vein.Word { text: "Well.", start: audio.RATE, end: 2 * audio.RATE }], split: true }
             vein.Said { part: audio.Part { start: 10 * audio.RATE, end: 20 * audio.RATE }, words: [], split: true, cut: true }
@@ -93,8 +99,8 @@ test "what somebody says into a leak stays, and only the echo goes" {
 /// Whether two minutes become one text if the microphone hears the Mac at these seconds: the model writes the same words for both then.
 priv fn one_text(leaks: [(f64, f64)]) -> bool needs { audio.Sys } {
     let a = Audible {}
-    a.add(.Some(.Mac), room(120, [(0.0, 120.0)]))
-    a.add(.Some(.Microphone), room(120, leaks))
+    a.bring(.Some(.Mac), room(120, [(0.0, 120.0)]))
+    a.bring(.Some(.Microphone), room(120, leaks))
     a.probe({ few => [vein.Said { part, words: [vein.Word { text: "the same long sentence.", start: part.start + audio.RATE, end: part.start + 2 * audio.RATE }] } for part in few.parts] }) is .Together
 }
 

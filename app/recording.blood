@@ -133,8 +133,9 @@ fn spans(gaps: [record.Gap]) -> Vec<Span> {
     out
 }
 
-/// Sound that can be transcribed, and what is known to be missing from it. Only with `both` it can be heard one device at a time.
-struct Take { sound: str, gaps: Vec<Span> = [], ended: record.End = .Stopped, both: bool = false }
+/// Sound that can be transcribed, about how long it is, and what is known to be missing from it. Only with `both` it can be heard one device at
+/// a time.
+struct Take { sound: str, seconds: f64 = 0.0, gaps: Vec<Span> = [], ended: record.End = .Stopped, both: bool = false }
 
 /// Notes what cannot be read in the sound itself.
 fn Take.lack(mut t: Take, s: Span) { if !t.gaps.contains(s) { t.gaps.push(s) } }
@@ -145,7 +146,7 @@ fn take(job: Job) -> Take needs { record.Recorder, Machine } fails { std.sys.IoE
     if job.recorded() {
         let f = record.Recorder.measure(job.source) catch { why => fail Problem.recorder(why, again) }
         if f.seconds == 0.0 { fail Problem.unreadable(.NoSound, job.source, again) }
-        return Take { sound: record.sound_in(job.source), gaps: spans(f.gaps), ended: f.end, both: f.both }
+        return Take { sound: record.sound_in(job.source), seconds: f.seconds, gaps: spans(f.gaps), ended: f.end, both: f.both }
     }
     let take = Take { sound: job.source.clone() }
     // Transcribed again, a recording of our own still has its gaps.
@@ -159,29 +160,34 @@ priv fn Take.devices(t: Take, apart: bool) -> Vec<Option<record.Device>> {
     if apart && t.both { [.Some(.Mac), .Some(.Microphone)] } else { [.None] }
 }
 
-/// Reads what each device brought, or all that one hears.
-fn Take.audible(mut t: Take, job: Job, apart: bool, gain: Option<f32> = .None) -> Audible needs { Readiness, record.Recorder, audio.Sys, Machine, std.tasks.Tasks } fails { std.sys.IoError, Problem } {
+/// Reads what each device brought, or all that one hears, in place of what `all` held.
+fn Take.read(mut t: Take, job: Job, apart: bool, mut all: Audible, gain: Option<f32> = .None) needs { Readiness, record.Recorder, audio.Sys, Machine, std.tasks.Tasks } fails { std.sys.IoError, Problem } {
     Readiness.sound_busy(true)
     defer Readiness.sound_busy(false)
     let again = "vein transcribe ${job.id}"
-    let all = Audible {}
+    all.samples.clear()
+    all = Audible { samples: std.mem.take(mut all.samples) }
     if job.recorded() {
+        all.samples.reserve(t.devices(apart).len() * audio.room_for(t.seconds))
         for device in t.devices(apart) {
-            let thinned = audio.Thinned.new()
-            record.Recorder.read(job.source, device, gain, { piece => thinned.add(piece.to_vec()) }) catch { why => fail Problem.recorder(why, again) }
-            all.add(device, thinned.end())
+            let (thinned, begin) = (audio.Thinned.new(), all.samples.len())
+            record.Recorder.read(job.source, device, gain, { piece => all.samples.append_copy(thinned.add(piece.to_vec())) }) catch { why => fail Problem.recorder(why, again) }
+            all.samples.append_copy(thinned.end())
+            all.add(device, begin)
         }
-        return all
+        return
     }
     try {
         let file = audio.File.open(job.source)?
         defer file.close()
         if apart { t.both = file.has_track(record.Device.Microphone.track()) }
+        all.samples.reserve(t.devices(apart).len() * file.room())
         for device in t.devices(apart) {
-            let sound = file.read(if device is .Some(d) { .Some(d.track()) } else { .None })?
-            all.add(device, std.mem.take(mut sound.samples))
-            if sound.breaks_off { t.ended = .Interrupted }
-            let missing = sound.missing ?? continue
+            let begin = all.samples.len()
+            let loss = file.read(mut all.samples, if device is .Some(d) { .Some(d.track()) } else { .None })?
+            all.add(device, begin)
+            if loss.breaks_off { t.ended = .Interrupted }
+            let missing = loss.missing ?? continue
             t.lack(Span { from: Time.of(missing.start), until: Time.of(missing.end) })
             all.end = std.num.max(all.end, missing.end)
         }
@@ -189,7 +195,6 @@ fn Take.audible(mut t: Take, job: Job, apart: bool, gain: Option<f32> = .None) -
         std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
         why => fail Problem.unreadable(why, job.source, again)
     }
-    all
 }
 
 /// The device of a source that the person has to do something about first, so that they see one question of macOS at a time, and none

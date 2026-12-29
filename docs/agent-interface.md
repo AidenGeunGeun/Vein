@@ -69,7 +69,7 @@ echo removal and a second listen to uncertain passages, not the raw decoder outp
   The two sides of a call can overlap.
 - `side` is `mac` or `microphone`, only where `sides` is `apart`. `one` and `together` mean the same as in the header above.
 - `gaps` lists where the recording itself has no sound, in whole seconds. `missing_until`: the model lost the words from the end of this
-  sentence to there. `ended` is `stopped`, `disk_full` or `interrupted`.
+  sentence to there. Vein 0.2.0 and 0.2.1 could write a time shortly before that end. `ended` is `stopped`, `disk_full` or `interrupted`.
 - `heard` is `speech`, `unknown` (a language that Vein possibly does not support), `no_speech` or `no_sound`. The last two have no sentences.
 - `language` is the setting, not what was spoken. A reader has to refuse a `version` that it does not know.
 

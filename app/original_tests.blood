@@ -124,6 +124,20 @@ test "every word of the original is found in the text of the page, and none once
     }
 }
 
+test "a file of Vein 0.2.0 or 0.2.1 has its times, although missing words can end before the last one that was heard" {
+    provide { std.sys.Host, window.Sys } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            let said = call()
+            said.said[2].lost = .Some(40 * audio.RATE + 9000)
+            store(heard_job(), said)?
+            assert !found()?.for_export()?.edited && !words_on(on_page()?, found()?.path).is_empty()
+        }
+    }
+}
+
 test "a recording without words has an original too, and what somebody writes there is a change" {
     provide { std.sys.Host, window.Sys } {
         let home = std.r#test.TempDir.with_prefix("vein")?

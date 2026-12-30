@@ -31,7 +31,7 @@ make full            # 2 min: all tests, error rates and speed
 ## Rules
 
 - Blood is not in your training data. Read `blood guide`, `blood guide list` and the
-  [language skill](https://github.com/anomalyco/blood/blob/v0.0.27/skills/blood/SKILL.md) before you write any.
+  [language skill](https://github.com/anomalyco/blood/blob/v0.0.28/skills/blood/SKILL.md) before you write any.
 - `workspace.blood` pins the version of Blood. New versions break old code.
 - Check with `make quick` while you work, with all tests of the part you changed when you are done, and with `make full` only before a release.
 - Try an idea on a few minutes of sound, not on a whole speech set.

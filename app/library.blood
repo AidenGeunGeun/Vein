@@ -38,7 +38,7 @@ priv fn start_of(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError 
     let bytes = std.bytes.Bytes.new()
     let _ = std.sys.Fs.read_at(file, 0, HEADER_ROOM, mut bytes)?
     let start = std.text.from_utf8_lossy(bytes)
-    if start.starts_with("---\n") && !start.contains(HEADER_END) { std.text.from_utf8_lossy(std.sys.Fs.read(path)?) } else { start }
+    if (start.starts_with("---\n") || start.starts_with("---\r\n")) && body_start(start) is .None { std.text.from_utf8_lossy(std.sys.Fs.read(path)?) } else { start }
 }
 
 /// What a transcript's file holds. Whoever changed it can have left letters in parts.

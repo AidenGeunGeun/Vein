@@ -39,7 +39,18 @@ One command alternated loaded engines, sound in memory to text. Clips are median
 ### Memory during transcription, 2026-12-29
 
 **An hour from one device takes 3.4 GB at the peak on a Mac below 16 GiB, against 5.5 in 0.2.1.** The app in `person` on an M4 Pro, 36 layers, 62:39 of
-sound per device, with that policy forced. An 8 GB Mac itself, and whether it still swaps, has not been measured.
+sound per device, with that policy forced.
+
+**The same on a real 8 GB M1,** by [JTCorrin](https://github.com/AidenGeunGeun/Vein/issues/3#issuecomment-8218709326), an hour from one device beside everyday apps, one run each:
+
+| | 0.1.5, 40 layers | 0.2.2, 45 layers |
+|---|---|---|
+| Time, with loading | 38.7 s | 31.1 s |
+| GB held at the peak, and 25 s after the transcript | not measured | 3.41, 0.20 |
+| Worst memory pressure | critical | warning |
+| Swap added while it transcribed | 1.3 GB | none |
+
+The tuning after an update is the exception: it loads all weights for the GPU alone, held 4.96 GB and reached critical pressure for a moment.
 
 | GB held at the peak, and 23 s after the transcript | 0.2.1 | 0.2.2 |
 |---|---|---|
@@ -93,7 +104,7 @@ through the Neural Engine of the M4 Pro. Cohere's original in fp32 has 4.00, 4.3
 11.1, 11.2, 11.5 and 12.4 (medians of four, busy GPU). At half Neural Engine speed, 26 to 28 layers took 8.2 to 8.4 s for half an hour of the class.
 
 - **Shorter tuning, 2026-12-28.** Nine parts find the same fastest split as 18: 36 layers, 27 at half Neural Engine speed, 22 at a third (simulated slowdowns). In the app
-  `vein tune` took 12 s instead of 18 to 20. Not tested on a fanless Mac.
+  `vein tune` took 12 s instead of 18 to 20. On the fanless 8 GB M1 `keep` took 37 s instead of 151 and no longer throttled.
 - **Two equal settings:** one won all three turns in 1 of 8 races. So `keep` takes five turns on different sound; three races of equal settings kept nothing.
 - The Neural Engine pays from 15 s: GPU alone / both, 139/155 ms at 12 s, 168/171 at 14, 202/187 at 17 (Korean, medians of five turns). Four tunings chose 15 s and two 10.
 - **Wrong text:** over 50% of a part's letters wrong. Correct parts differed by at most 19%, parts swapped within a language by at least 74%.

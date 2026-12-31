@@ -11,8 +11,8 @@ seconds of sound become text in a second, with the model loaded.
 | Apple M4 Pro | 16 GPU cores | 48 GB | macOS 27.4 | Vein 0.2.0 | 100x on the GPU alone | 270x with 36 layers on the Neural Engine |
 | Apple M5 | 8 GPU cores | 16 GB | macOS 27.3 | Vein 0.2.0 | 134x on the GPU alone | 257x with 37 layers on the Neural Engine |
 
-- **On 8 GB:** the M1 took 38.7 s for 1:02:39 of sound, with loading. Vein grew to 2.8 GB, macOS reported critical memory pressure and swapped
-  1.3 GB more, with everyday apps open ([issue 3](https://github.com/AidenGeunGeun/Vein/issues/3)).
+- **On 8 GB:** with Vein 0.2.2 the M1 took 31.1 s for 1:02:39 of sound, with loading and everyday apps open. It chose 45 layers and 103x for itself.
+  [How much memory that takes](evidence.md#memory-during-transcription-2026-12-29).
 - The M1 Pro and M5 results come from [discussion 9](https://github.com/AidenGeunGeun/Vein/discussions/9). Both M1 results used the longer benchmark.
 - **Don't compare speeds across 0.2.0.** `vein tune` now uses just under five minutes of audio instead of nine. The same engine
   [scored lower on the shorter clip](evidence.md#the-search-for-the-fastest-settings-2026-12-25) on the M4 Pro.

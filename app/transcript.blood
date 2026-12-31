@@ -143,7 +143,7 @@ fn About.read(text: str) -> Option<About> {
             date: fields.get("date")?
             length: Time.parse(fields.get("length")?)?
             language: fields.get("language")?
-            source: std.json.decode<str>(fields.get("source")?)?
+            source: source_in(fields.get("source")?)?
             missing: spans_in(fields, "missing")
             gaps: spans_in(fields, "gaps")
             ended: std.json.decode<record.End>(fields.get("ended") ?? "") ?? .Stopped
@@ -154,6 +154,11 @@ fn About.read(text: str) -> Option<About> {
             sides: match (fields.get("sides") ?? "").split(" ")[0] { "apart" => .Apart, "together" => .Together, _ => .One }
         })
     } catch { std.NotFound { .. } | std.Malformed { .. } | std.Overflow { .. } | std.json.Bad { .. } => .None }
+}
+
+/// Vein writes the path as JSON. Programs that write the header again as YAML may leave out the quotes.
+priv fn source_in(text: str) -> str fails { std.json.Bad } {
+    if text.starts_with("/") { text.trim_end().clone() } else { std.json.decode<str>(text)? }
 }
 
 priv fn spans_in(fields: Map<str, str>, name: str) -> Vec<Span> {

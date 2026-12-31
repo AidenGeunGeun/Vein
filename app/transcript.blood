@@ -206,12 +206,15 @@ fn spoken(text: str) -> Vec<Paragraph> { [p.clone() for p in all_paragraphs(text
 /// One for each of the [[starts_in]] a text, also where nothing is said.
 priv fn all_paragraphs(text: str) -> Vec<Paragraph> {
     let starts = starts_in(text)
-    let apart = About.read(text) is .Some(about) && about.sides is .Apart
+    let about = About.read(text)
+    let apart = about is .Some(a) && a.sides is .Apart
+    // Anywhere else a person wrote it.
+    let nothing = if about is .Some(a) { match a.heard { .NoSpeech => NO_SPEECH, .NoSound => NO_SOUND, .Speech | .Unknown => "" } } else { "" }
     let said: Vec<Paragraph> = []
     for i in 0..starts.len() {
         let end = if i + 1 < starts.len() { starts[i + 1].at } else { text.len() }
         let p = text[starts[i].at..end].trim()
-        for nothing in [NO_SPEECH, NO_SOUND] { if p.ends_with(nothing) { p = p[0..p.len() - nothing.len()].trim() } }
+        if p.ends_with(nothing) { p = p[0..p.len() - nothing.len()].trim() }
         let words = if time_of(p) is .Some(_) { p[(p.find("]") ?? 0) + 1..p.len()].trim() } else { p.clone() }
         let lost: Option<Lost> = .None
         for side in SIDES {

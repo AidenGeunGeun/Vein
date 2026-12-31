@@ -61,7 +61,7 @@ test "any change of what a transcript says is known, and a new name is none" {
             for t in harmless { std.sys.write_text(e.path, t)?; assert !found()?.for_export()?.edited }
             let edits: Vec<(str, str)> = [
                 ("오늘은 ", ""), ("3.5 버전", "3.5버전"), ("다음 문장.", ""), ("[0:00:21] Mic: 네, 今日は。\n", ""), ("Mic: 네", "네"), ("[0:00:21]", "[0:00:22]"), ("\n[0:00:40]", "")
-                (" [mac missing until 0:00:48]", ""), ("[0:00:12] [microphone missing until 0:00:20]\n", ""), ("until 0:00:20", "until 0:00:19"), ("sides: apart", "side: apart"), ("id: $ID", "id: 8k2m9xqa"), ("---\n\n", "---\n\nSeen by me.\n\n")
+                (" [mac missing until 0:00:48]", ""), ("[0:00:12] [microphone missing until 0:00:20]\n", ""), ("until 0:00:20", "until 0:00:19"), ("sides: apart", "side: apart"), ("id: $ID", "id: 8k2m9xqa"), ("---\n\n", "---\n\nSeen by me.\n\n"), ("今日は。", "今日は。 $NO_SOUND")
             ]
             for (was, is_now) in edits {
                 assert text.contains(was)

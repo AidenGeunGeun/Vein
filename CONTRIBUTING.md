@@ -34,6 +34,19 @@ and the error as Vein words it. Never attach the recording or its transcript.
 
 For memory, run `bench/memory.sh PID` with Vein's PID from Activity Monitor. Press Ctrl-C when Vein is at rest and include the header, `peak` and `last`.
 
+## What fits Vein
+
+Open an issue before you work against one of these:
+
+- **Long recordings in, a good transcript out.** No live text, no speaker names, no summaries.
+- **One model, all in Blood, as fast as the chip allows,** with the GPU and the Neural Engine. The GPU alone has to be excellent too.
+- **No slower mode to choose.** Every Mac finds its best settings by measuring, also one with 8 GB.
+- **Nothing leaves the Mac.** Vein downloads its model and its updates, and sends nothing.
+- **A window with almost no words,** and the same ones on every Mac. If a button needs an explaining sentence, the button is wrong.
+- **Agents are users too.** Except for playback, what the window can do the command can do.
+- **What was recorded is kept,** also when the Mac falls asleep, Vein crashes or the disk is full.
+- **Few parts, each of them finished.**
+
 ## Building
 
 Open Xcode once, then follow [Build it](README.md#build-it) in the README. If `xcodebuild` asks for Xcode, run
@@ -52,7 +65,6 @@ For a non-interactive build, install it first with `blood toolchain install` and
 | `make` | `build/vein`, the standalone engine, with all kernels in `build/vein.metallib` |
 | `make quick` | **the quick checks, for every edit**: 10 s |
 | `make full` | **the long checks, only before a release**: 2 min |
-| `make app UPDATES=app/Updates.plist` | the app as it is released, with Sparkle: only that one updates itself, and it needs a Developer ID |
 | `make person` | `build/bin/person`, which uses [the window](#changing-the-window) as a person does |
 
 ### Two kinds of checks
@@ -80,10 +92,10 @@ build/vein transcribe ~/Library/Application\ Support/Vein/model/clip.flac --timi
 ```
 
 `--timing` answers in JSON, with how long it took. `--layers 36` also encodes on the Neural Engine. For a single file under
-70 s it skips opening the installed encoder ([why](docs/metal-kernels.md#the-neural-engine)). Name its folder with `--neural` to open it anyway.
+70 s it skips opening the installed encoder ([why](docs/engine.md#the-neural-engine)). Name its folder with `--neural` to open it anyway.
 
-Without a certificate, `make app` signs ad hoc, and macOS asks for recording permission again after every build
-([details](docs/macos-audio.md#signing)).
+Without a certificate, `make app` signs ad hoc, and macOS asks for recording permission again after every build. With a self-signed certificate
+for code signing that your keychain trusts, it asks once.
 
 ## Making it faster
 
@@ -95,12 +107,12 @@ Without a certificate, `make app` signs ad hoc, and macOS asks for recording per
 | `engine/chips.blood` | settings to begin with on every chip |
 | `tools/coreml` | Neural Engine layers |
 
-Read [docs/metal-kernels.md](docs/metal-kernels.md) first. It covers the chip's limits, what was tried and what did not help. Two small programs show
+Read [docs/engine.md](docs/engine.md) first. It covers the chip's limits, how Vein uses them and what did not help. Two small programs show
 where the time goes: `blood build vein_measure.main -o build/vein-measure` unit by unit, and `blood build decoder_measure.main -o build/decoder-measure`
 in the decoder.
 
 **Most wanted: numbers from M5 and M6 GPUs, and int8 inputs there.** Vein has
-[a kernel for their matrix hardware](docs/metal-kernels.md#the-second-kernel-for-m5-and-m6), written without one. Time it on yours:
+[a kernel for their matrix hardware](docs/engine.md#the-second-kernel-for-m5-and-m6), written without one. Time it on yours:
 
 ```sh
 for kernel in simdgroups tensor32 tensor64 simdgroups tensor32 tensor64; do
@@ -109,9 +121,9 @@ done
 ```
 
 The kernel multiplies fp16 inputs by int8 weights. Int8 by int8 is about twice as fast there
-([numbers](docs/evidence.md#matrix-hardware-in-the-gpus-of-m5-and-m6)), so the missing piece is a form with int8 inputs too. Half of
+([numbers](docs/engine.md#matrix-rates-on-m5-and-m6)), so the missing piece is a form with int8 inputs too. Half of
 the matrices on the Neural Engine already have them, through Core ML, at
-[nearly the same error rate](docs/evidence.md#five-sections-and-the-form-for-m1-to-m3-2026-12-25). `matmul2d` still runs on older
+[nearly the same error rate](tools/pack/model-page.md#what-was-changed). `matmul2d` still runs on older
 chips without the speedup, so any Mac can check the text.
 
 ### Is it faster?
@@ -154,7 +166,7 @@ These are bugs, however small they look:
 - **The same build gives different text for the same audio.** Two threads write to one address, like an edge tile added by two simdgroups.
 - **A clip's text depends on the rest of the batch.** State leaks from one clip into another.
 - **NaN, repeating loops or empty output.** fp16 tops out at 65,504, and one encoder channel hits 32,400
-  ([more traps](docs/metal-kernels.md#accuracy-traps)).
+  ([more traps](docs/engine.md#accuracy-traps)).
 
 ## Changing the window
 
@@ -181,26 +193,12 @@ with `--chip` Vein names another chip but stays as fast as on yours. A newer Vei
 Vein call something new of macOS, such as another way to play a sound, pretend that in [`tools/person/mac.m`](tools/person/mac.m) too. Until
 then the sandbox lets it fail.
 
-## Releasing
-
-Raise `CFBundleShortVersionString` in `app/Info.plist` and run `make full`. If its numbers are as good as those of the release before, keep them
-(`python -m eval.full speech --keep`, as in the `Makefile`), push main, and run `tools/release.sh draft`. It builds and signs the image, sends it
-to Apple for notarization, checks it and the signed feed `appcast.xml`, and attaches both to a GitHub draft. Without `draft` it skips GitHub,
-but still submits the image to Apple with a Developer ID. For a local image without notarization, run `make dmg UPDATES=app/Updates.plist`.
-
-`tools/release.sh publish` publishes the draft and updates the [Homebrew tap](https://github.com/AidenGeunGeun/homebrew-tap) with the version
-and checksum. Keep `appcast.xml` on every release: installed copies of Vein check the latest release once a day.
-
-The private key for updates exists once and must have a copy elsewhere: without it, no installed Vein takes another update.
-
 ## Sending code
 
 - One change per pull request, checked with the commands above. Open an issue first for large changes.
-- `blood guide` and `blood guide list` are Blood's manual, and [docs/blood.md](docs/blood.md) lists what surprised us.
-- The window has almost no words, on purpose. If a button needs an explaining sentence, the button is wrong.
+- `blood guide` and `blood guide list` are Blood's manual. [AGENTS.md](AGENTS.md#blood-traps-that-corrupt-silently) has the traps that cost us the most.
 - Python: in `tools`, `uv run ruff format . ../bench`, `uv run ruff check . ../bench` and `uv run basedpyright`. `tools/coreml` has its own
   environment, so run the last one there too.
 - No recordings or transcripts of real people.
 
-[Issues](https://github.com/AidenGeunGeun/Vein/issues) have what is open, [docs/why.md](docs/why.md) why Vein is built this way, and
-[tools/pack/model-page.md](tools/pack/model-page.md) how the model is made.
+[Issues](https://github.com/AidenGeunGeun/Vein/issues) have what is open, and [tools/pack/model-page.md](tools/pack/model-page.md) how the model is made.

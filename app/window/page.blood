@@ -48,7 +48,7 @@ pub fn ends(all: [Paragraph], paragraph: u64, length: f64) -> f64 {
     std.num.max(from, std.num.min(until, from + SLOWEST * to_say(q.text)))
 }
 
-/// Seconds that people take to say this. In nine languages 25 words took 0.7 to 1.7 times as long (docs/evidence.md).
+/// Seconds that people take to say this. In nine languages 25 words took 0.7 to 1.7 times as long.
 priv fn to_say(text: str) -> f64 {
     let seconds = 0.0
     // Korean, Chinese and Japanese write a syllable or more as one letter.

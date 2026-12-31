@@ -3,7 +3,7 @@
 #   Makes everything one engine of engines.py needs, under WORK: its source at the revision measured, its build and
 #   driver, its weights. What is already there stays. `audio` makes the clips, and in SPEECH (WORK/speech unless set)
 #   the test sets they come from. After `venv`, a step of `needs` below also works by itself. -n only names the steps.
-#   docs/metal-kernels.md has the commands for a whole comparison.
+#   docs/benchmarks.md has the commands for a whole comparison.
 # Builds and PyTorch use CORES, or 2 of them. The engines are kept to 6, the share of the CPU this work
 # has: by their own option in engines.py, or by a patch.
 # Needs Xcode, cmake, ffmpeg, uv, and blood on the PATH.

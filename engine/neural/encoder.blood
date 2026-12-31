@@ -20,7 +20,7 @@ priv struct Section { priv model: Model, priv first: u64, priv input: Layout, pr
 priv fn port(layer: u64) -> str { if layer == 0 { "mel" } else { "stage_$layer" } }
 
 /// Whether Vein uses the Neural Engine of this chip: M1 to M5 and the A18 Pro. On an M6 Apple's compiler can fill the disk and goes
-/// on after the app has ended (docs/evidence.md), and what a chip that we do not know does, nobody has seen.
+/// on after the app has ended (docs/macs.md), and what a chip that we do not know does, nobody has seen.
 pub fn allowed(gpu: metal.Gpu) -> bool needs { metal.Sys } { is_known(gpu.name()) }
 
 priv fn is_known(chip: str) -> bool {

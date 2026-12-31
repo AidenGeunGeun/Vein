@@ -136,7 +136,7 @@ pub fn Engine.hear(
     for i in 0..texts.len() { heard.said[i].words = words(texts[i], heard.said[i].part) }
     in_order(mut heard.said)
     // Where only the room is left, the model sometimes makes up a sentence, because of what it heard before. Heard again with less around it,
-    // the same sound gives it no word or another one each time, and a real remark never none (docs/evidence.md).
+    // the same sound gives it no word or another one each time, and a real remark never none (docs/benchmarks.md).
     let doubtful = [r for r in lone_sentences(heard.said) if r.end - r.start + 2 * PAUSE <= audio.LONGEST && audio.is_quiet(samples, r)]
     if doubtful.is_empty() { return heard }
     let near: Vec<audio.Part> = []

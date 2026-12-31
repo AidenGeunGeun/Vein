@@ -12,10 +12,10 @@ seconds of sound become text in a second, with the model loaded.
 | Apple M5 | 8 GPU cores | 16 GB | macOS 27.3 | Vein 0.2.0 | 134x on the GPU alone | 257x with 37 layers on the Neural Engine |
 
 - **On 8 GB:** with Vein 0.2.2 the M1 took 31.1 s for 1:02:39 of sound, with loading and everyday apps open. It chose 45 layers and 103x for itself.
-  [How much memory that takes](evidence.md#memory-during-transcription-2026-12-29).
+  [How much memory that takes](benchmarks.md#memory).
 - The M1 Pro and M5 results come from [discussion 9](https://github.com/AidenGeunGeun/Vein/discussions/9). Both M1 results used the longer benchmark.
 - **Don't compare speeds across 0.2.0.** `vein tune` now uses just under five minutes of audio instead of nine. The same engine
-  [scored lower on the shorter clip](evidence.md#the-search-for-the-fastest-settings-2026-12-25) on the M4 Pro.
+  scores lower on the shorter clip.
 - Vein's kernels were tuned on the M4 Pro. Other chips may have more room for improvement.
 - `vein tune` also compares the text with what is said in its clip. "Wrong text" in a line is a fault: Vein then leaves the Neural Engine
   alone, or, where the GPU's text is wrong too, says so over every transcript.
@@ -27,12 +27,12 @@ with `measured` comes from somebody's Mac. The others are arithmetic from an M4 
 GPU, 30 ms for its text, and 2.6 ms for each layer on the Neural Engine:
 
 - a layer on the GPU by the chip's arithmetic rate, cores times clock. From the M5 on by 70% of the best published rate of fp16 by int8 on its
-  matrix hardware, because Vein's [second kernel](metal-kernels.md#the-second-kernel-for-m5-and-m6) uses that;
+  matrix hardware, because Vein's [second kernel](engine.md#the-second-kernel-for-m5-and-m6) uses that;
 - the text by the memory bandwidth that the GPU reached in published tests, or the stated one;
 - a layer on the Neural Engine by its published speed in fp16 or int8, whichever its form of the model uses.
 
-The prepared cut is the one where both units would take equally long. Nobody has checked how far off that is, least of all for the Ultras, which
-have two Neural Engines, and for M5 and M6. How to better a row is in [CONTRIBUTING.md](../CONTRIBUTING.md#better-settings-for-your-chip).
+The prepared cut is the one where both units would take equally long. On the M1, M1 Pro and M5 in the table it was three layers from what the
+tuning chose. The Ultras, which have two Neural Engines, are the least certain. How to better a row is in [CONTRIBUTING.md](../CONTRIBUTING.md#better-settings-for-your-chip).
 
 ## Why "no Neural Engine" on an M6
 

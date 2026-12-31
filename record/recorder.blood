@@ -304,7 +304,7 @@ pub layer Recorder.Live: Recorder needs { std.sys.Clock, std.sys.Fs, std.tasks.T
     let desk: std.sync.Mutex<Desk> = std.sync.Mutex.new(Desk {})
     let over: std.sync.Channel<str> = std.sync.Channel.unbounded<str>()
     defer release_folders(move over)
-    /// Hear of each time that the device is turned on. They are no semaphores, which would wake whoever waits 20 times a second (docs/blood.md).
+    /// Hear of each time that the device is turned on. They are no semaphores, which would wake whoever waits 20 times a second.
     let mac: std.sync.Channel<()> = std.sync.Channel.unbounded<()>()
     defer release_bell(move mac)
     let microphone: std.sync.Channel<()> = std.sync.Channel.unbounded<()>()

@@ -2,7 +2,6 @@
 
 Through the command `vein`, or `/Applications/Vein.app/Contents/Helpers/vein` where nobody has put it on the PATH. Without arguments it says
 what Vein is doing and prints one page with everything an agent has to know. That page is `PAGE` in `app/guide.blood`, and is not repeated here.
-What the rules rest on is in [evidence.md](evidence.md#agents-and-command-lines). Rules marked (opinion) have no published source.
 
 ## Shape
 
@@ -43,7 +42,7 @@ and copies requested with `--keep`. Files opened from Finder normally stay in pl
   `microphone 0:31:10-0:31:44`: the other was heard there. A side that was off is not missing.
   Without any speech the header says `speech: none`, and `sound: none` where all of it is exact silence.
 - `speech: unknown language` means that at least one in ten parts of the recording hit the decoder's limit at first, so Vein possibly does not
-  support the language ([measured](evidence.md#languages-that-the-model-does-not-know-2026-12-24)). Don't trust the text. Those places
+  support the language ([measured](benchmarks.md#unsupported-languages)). Don't trust the text. Those places
   are not listed as missing.
 - Files without this header are left alone and not listed.
 - The window, search, copy and `vein transcript` use the **current Markdown**. Correct it in place or replace the file, preserving the
@@ -64,7 +63,7 @@ echo removal and a second listen to uncertain passages, not the raw decoder outp
 ```
 
 - This is one UTF-8 JSON object. Times are in seconds from the start of playback. Word boundaries are
-  [estimates](evidence.md#when-a-word-is-said-2026-12-26), sometimes off by seconds. A word can have the same start and end.
+  [estimates](benchmarks.md#word-times), sometimes off by seconds. A word can have the same start and end.
 - `sentences` are in reading order. Join each sentence's `words[].text` without inserting spaces: the words include spacing and punctuation.
   The two sides of a call can overlap.
 - `side` is `mac` or `microphone`, only where `sides` is `apart`. `one` and `together` mean the same as in the header above.
@@ -106,7 +105,7 @@ path as `file`, plus a `note` if the transcript has warnings.
 ## Files from other programs
 
 Vein transcribes what a player would play of a file. AVFoundation reads it, as in QuickTime, so a time in the text is the time in the
-player. How each kind of file fared is in [evidence.md](evidence.md).
+player. [Benchmarks](benchmarks.md#files-from-other-programs) say how each kind of file fared.
 
 - What macOS opens, Vein opens; there is no list of endings, and one that lies does no harm. Every track that is switched on is
   mixed in, for example the Mac's sound and the microphone in a screen recording. A track that is switched off stays out, unless
@@ -149,7 +148,7 @@ player. How each kind of file fared is in [evidence.md](evidence.md).
 
 - Vein works only from a volume that can be written to. Its disk image is none, and macOS runs a download that nobody has moved from a
   read-only folder that is new at each start, which would leave 1.5 GB of compiled encoder behind each time
-  ([metal-kernels.md](metal-kernels.md)). There the app shows one picture, and a click on it moves Vein to Applications. It never listens
+  ([why](engine.md#the-neural-engine)). There the app shows one picture, and a click on it moves Vein to Applications. It never listens
   or downloads there, and every command answers `not_installed`.
 - The copy in Applications must lose the mark of a download, `com.apple.quarantine`, or macOS goes on running it from such folders.
   `ditto --noqtn` leaves the mark on files that carry it themselves (measured, macOS 27.4), so Vein removes it with `xattr`.
@@ -186,8 +185,8 @@ player. How each kind of file fared is in [evidence.md](evidence.md).
 - One page has every command with its options, because agents given such a page did better than those that had to ask for help. Every line of it
   costs all of them, so add one only for what they turn out to miss. A test compares it with the parser. Only `tune` has a help of its own.
 - `vein transcript ID --from TIME` begins with whoever is still speaking then, which may be the paragraph before a remark.
-- A transcript is Markdown, whole paragraphs, with the command for the next part as its last line. A page has 20,000 bytes: what agents show of
-  one output [differs](evidence.md#agents-and-command-lines), and one that is cut unnoticed is a wrong answer.
+- A transcript is Markdown, whole paragraphs, with the command for the next part as its last line. A page has 20,000 bytes, because
+  agents cut long outputs at different lengths, and one that is cut unnoticed is a wrong answer.
 - Everything else is JSON, one recording on each line, so that `grep` and `head` work as well as `jq`. `next` and what else there is come before
   the recordings. Only what is needed next is in it; output changes only add fields.
 - `next` holds an exact command wherever there is one to run. A recording that is only saved has none, or an agent
@@ -201,7 +200,7 @@ player. How each kind of file fared is in [evidence.md](evidence.md).
 - If a second transcription failed, `state` reports that failure. `vein transcript ID` still reads the saved text.
   A plain `vein transcribe ID` won't retry the replacement. `--keep` is for bringing in audio before the first transcription.
 - What changes, ends or deletes something needs an ID. `quit` refuses while there is work. Deleting moves to the Trash.
-- A command that waits for transcripts returns after 50 s, or what `--wait` says, and `next` waits on (opinion, set below common timeouts).
+- A command that waits for transcripts returns after 50 s, or what `--wait` says, and `next` waits on (below common timeouts).
 - `status` says under `displays` what the person has open, has selected and reads, or null, and never names the newest recording instead.
   `reads` is the first paragraph in sight, `at` where the sound stands or plays, and `playing` is there while it does.
 - `open ID --at TIME` shows them a place and answers with it as `at`. Nothing plays, and the keyboard stays where it is. The place waits for
@@ -227,15 +226,3 @@ Exit status 3 comes with `tell_person`, a sentence to pass on.
 - **Recording:** no question of macOS appears unless `--ask` is given, because nobody may be there to answer it. Then `record` and `source` wait
   a minute for each answer. After a refusal only System Settings helps, and Vein has to start anew before it sees that change. No command
   opens System Settings: that would take the keyboard, again with each try.
-
-## Testing
-
-- `blood test app` compares the page with the parser, and runs every example of the help for tuning and the `next` of typical errors, through the real parser.
-- With agents: give several of them only a goal and the text that people copy for theirs (`introduction` in `app/guide.blood`). Judge from the
-  app's final state, never from the agent's report. When one fails, fix the page or the error, not the prompt.
-- An agent does whatever gets its task done: asked to show something, it opened windows on the real screen, and the person took one for
-  their Vein (2026-12-25). So its app runs on [`person`](../CONTRIBUTING.md#changing-the-window), and the agent itself in a `sandbox-exec` that
-  denies the services for windows, sound, clipboard, Apple events and starting apps, and its own memory. Try each of them in there first.
-- The prompt for tuning (2026-12-25): with nothing else to go by, Claude Code and Codex found two settings that we had made wrong and proved it
-  with `keep`, 159x to 286x and 317x. Where all were right, Claude raced 16 others in 7 minutes, kept none and opened no pull request.
-  Until the help said that other work slows both sides, agents waited up to 45 minutes for a quiet Mac.

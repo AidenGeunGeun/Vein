@@ -54,7 +54,7 @@ pub struct Paragraph { pub at: Time, pub text: str, pub lost: Option<Lost> = .No
 @derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case") pub enum Heard { Speech, Unknown, NoSpeech, NoSound }
 
 /// In a language it does not know, the model often repeats itself until the decoder has no room left. In the others it hardly ever does, so
-/// a tenth of the parts is enough to tell (docs/evidence.md), whatever their pieces gave.
+/// a tenth of the parts is enough to tell (docs/benchmarks.md), whatever their pieces gave.
 fn Heard.of(said: [vein.Said]) -> Heard {
     let (parts, full): (u64, u64) = (0, 0)
     for i in 0..said.len() {

@@ -194,7 +194,7 @@ struct Over { race: Race, answer: Answer }
 struct Table { jobs: Vec<Job> = [], alone: Tuning = .No, tuning: Tuning = .No, contest: Contest = .None, times: Vec<(str, f64)> = [], over: Vec<Over> = [], attended: u64 = 0, since: u64 = 0 }
 
 priv fn release(move table: std.sync.Mutex<Table>) { let _ = std.sync.Mutex.into_inner(move table) }
-/// Whoever waits for hours waits on a channel: a semaphore would wake them 20 times a second (docs/blood.md).
+/// Whoever waits for hours waits on a channel: a semaphore would wake them 20 times a second.
 fn release_bell(move bell: std.sync.Channel<()>) { std.sync.Channel.release(move bell) }
 
 pub layer Desk.Live: Desk needs { window.Sys, std.sys.Clock } {

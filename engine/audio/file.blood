@@ -499,7 +499,7 @@ pub fn Thinned.add(mut t: Thinned, move sound: Vec<f32>) -> Vec<f32> needs { Sys
 pub fn Thinned.end(move t: Thinned) -> Vec<f32> needs { Sys } { t.add(Vec.filled(TAPS / 2, 0.0f32)) }
 
 /// Gives the memory of samples back to macOS, by mapping empty pages in their place. Once freed, blocks as large as a recording stay in the
-/// footprint of Vein (docs/evidence.md).
+/// footprint of Vein.
 pub fn give_back(mut samples: Vec<f32>) needs { Sys } {
     // C gets the address of no samples from Blood, not that of their memory.
     if samples.is_empty() { samples.push(0.0) }

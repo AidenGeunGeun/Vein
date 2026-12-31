@@ -1,5 +1,5 @@
 /// Finds words in the titles and texts of all recordings. Nothing is prepared for it: reading and searching 300 hours of text takes
-/// less time than typing a letter (docs/evidence.md).
+/// less time than typing a letter.
 namespace app
 
 /// The time of a paragraph in which the words stand, and a little of the text around them.

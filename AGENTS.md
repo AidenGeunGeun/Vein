@@ -4,14 +4,11 @@ A macOS app and engine, written in Blood, that transcribes speech with one model
 
 ## Where to look
 
-- [docs/why.md](docs/why.md): what is decided, and why
-- [docs/evidence.md](docs/evidence.md): every number we rely on, with its source
-- [docs/metal-kernels.md](docs/metal-kernels.md): how to be fast on the GPU
+- [CONTRIBUTING.md](CONTRIBUTING.md): what fits Vein, and building, checking and measuring it
+- [docs/engine.md](docs/engine.md): why Vein is fast, and what to know before changing a kernel
+- [docs/benchmarks.md](docs/benchmarks.md): speed, memory and accuracy, and how they were measured
 - [docs/macs.md](docs/macs.md): how fast Vein is on other Macs
-- [docs/blood.md](docs/blood.md): what Blood can and cannot do here
-- [docs/macos-audio.md](docs/macos-audio.md): recording and permissions
 - [docs/agent-interface.md](docs/agent-interface.md): the `vein` command
-- [CONTRIBUTING.md](CONTRIBUTING.md): building, checking, measuring, releasing
 - [tools/pack/model-page.md](tools/pack/model-page.md): how the model is made
 
 Each fact lives in one of these files.
@@ -41,7 +38,7 @@ make full            # 2 min: all tests, error rates and speed
 - Ask the person before you record on their Mac or trigger a permission prompt.
 - Keep recordings and transcripts of real people out of the repository.
 - Open the Neural Engine's encoder only from paths that did so before. macOS keeps a hidden copy of 1.6 GB for every new one
-  ([how to delete it](docs/metal-kernels.md#the-neural-engine)).
+  ([how to delete it](docs/engine.md#the-neural-engine)).
 - Compare speeds in alternating turns within one command, on the same Mac with the same sound. The Mac does not have to be quiet.
 - After a kernel change, look for NaN, overflow and garbage, and judge by the error rate: rounding may change words. Large errors that differ
   between runs are a bug.

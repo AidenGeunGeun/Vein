@@ -16,6 +16,18 @@ test "a phrase is found whatever its capitals, at the bytes of the text itself" 
     }
 }
 
+test "a straight and a curly apostrophe find each other, at the bytes of the text itself" {
+    provide { Sys } {
+        for (typed, text, place) in [("l'élève", "Et L’ÉLÈVE, là", (3u64, 14u64)), ("l’élève", "Et L'élève, là", (3, 12)), ("don’t", "‘I don’t’", (5, 12))] {
+            assert places(typed, text) == [place]
+        }
+        assert places("don't", "Don’t, don't, DON’T") == [(0, 7), (9, 14), (16, 23)]
+        // While a keyboard still puts letters together, too.
+        assert finds("l’", "é", "l'élève")
+        assert !finds("don't", "", "dont")
+    }
+}
+
 test "letters in parts are put together, and no others are touched" {
     provide { Sys } {
         for (parts, whole) in [("\u{1109}\u{1161}\u{110c}\u{1175}\u{11ab} Café", "사진 Café"), ("사진 Cafe\u{301}", "사진 Café"), ("か\u{3099}", "が"), ("\u{627}\u{654}", "\u{623}"), ("\u{f9e4}", "\u{7406}"), ("\u{9c7}\u{9be}", "\u{9cb}")] {

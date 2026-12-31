@@ -131,3 +131,10 @@ test "reading from a time begins with whoever is still speaking then" {
     assert page(text, at(10), .Some(at(13)), 1_000_000).text == "[0:00:10] Mic: 네."
     assert page(text, at(31), .None, 1_000_000).text.starts_with("[0:00:30]")
 }
+
+test "a line that begins with a number in brackets is no new paragraph" {
+    let text = "---\nid: 7k2m9xqa\ndate: 2026-12-22 14:00:12\nlength: 0:00:40\nlanguage: en\nsource: \"/a.m4a\"\n---\n\n[0:00:10] See the paper.\n[1] Smith 2020\n\n[0:00:20] Next.\n"
+    let all = spoken(text)
+    assert [p.at.seconds for p in all] == [10, 20]
+    assert all[0].text == "See the paper.\n[1] Smith 2020"
+}

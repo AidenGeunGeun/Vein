@@ -291,8 +291,11 @@ transcribe.cpp and CrispASR would take 8, but only for their mel features.
 
 Not covered, though they may be fast:
 
-- TranscribeKit: its licence restricts with which tools one may use it. It publishes 91 to 125 times real time on an M5 Pro.
-- cohere-transcribe-rs (tyrchen): its licence binds derivative work, which conflicts with ours.
+- [TranscribeKit](https://github.com/zlichtman/TranscribeKit), which publishes 91 to 125 times real time on an M5 Pro, and
+  [cohere-transcribe-rs](https://github.com/tyrchen/cohere-transcribe-rs), 41 times with the small Nano model on 5 s there. We have not timed them yet.
+  Both have the MITNC-1.0 licence. It gives Anthropic no rights, Claude included as far as it works for Anthropic's benefit, but says that others may
+  use the work "with their own chosen tools or services for their own non-Anthropic purposes". What is derived from it, "benchmarks" too, has to
+  keep that section, so their code cannot go into Vein under MIT alone.
 - FlashASR: only its weights are public, not its program. transcribe2kr.cpp divides the work in the same way.
 - TypeWhisper's Metal engine, Glade and Argmax's CohereKit Pro: no program that can be had without an account.
 

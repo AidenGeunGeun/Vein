@@ -41,6 +41,13 @@ One command alternated loaded engines, sound in memory to text. Clips are median
 **An hour from one device takes 3.4 GB at the peak on a Mac below 16 GiB, against 5.5 in 0.2.1.** The app in `person` on an M4 Pro, 36 layers, 62:39 of
 sound per device, with that policy forced.
 
+| GB held at the peak, and 23 s after the transcript | 0.2.1 | 0.2.2 |
+|---|---|---|
+| Below 16 GiB, one device | 5.48, 0.94 | 3.37, 0.11 |
+| Below 16 GiB, two devices apart | 6.41, 0.99 | 3.79, 0.17 |
+| From 16 GiB on, one device | 5.47, 2.92 | 4.82, 2.65 |
+| From 16 GiB on, two devices apart | 6.40, 3.12 | 5.08, 2.72 |
+
 **The same on a real 8 GB M1,** by [JTCorrin](https://github.com/AidenGeunGeun/Vein/issues/3#issuecomment-8218709326), an hour from one device beside everyday apps, one run each:
 
 | | 0.1.5, 40 layers | 0.2.2, 45 layers |
@@ -52,15 +59,8 @@ sound per device, with that policy forced.
 
 The tuning after an update is the exception: it loads all weights for the GPU alone, held 4.96 GB and reached critical pressure for a moment.
 
-| GB held at the peak, and 23 s after the transcript | 0.2.1 | 0.2.2 |
-|---|---|---|
-| Below 16 GiB, one device | 5.48, 0.94 | 3.37, 0.11 |
-| Below 16 GiB, two devices apart | 6.41, 0.99 | 3.79, 0.17 |
-| From 16 GiB on, one device | 5.47, 2.92 | 4.82, 2.65 |
-| From 16 GiB on, two devices apart | 6.40, 3.12 | 5.08, 2.72 |
-
 - `bench/memory.sh` adds dirty memory, wired files and the Neural Engine's memory, not what macOS can take back. Clone the model first: pages that another process has wired count too.
-- At the peak of the first row 1.80 GB are the Neural Engine's, 0.76 weights for the GPU (2.23 before), 0.45 graphics, 0.25 the sound (0.87 before). From 16 GiB on
+- On the M4 Pro, at the peak of the first row, 1.80 GB are the Neural Engine's, 0.76 weights for the GPU (2.23 before), 0.45 graphics, 0.25 the sound (0.87 before). From 16 GiB on
   the GPU keeps all weights for five minutes.
 - **The sound was in memory several times:** its array grew by doubling, was copied to cut out silence, and `free` keeps large blocks, which macOS counts as ours. Now there is
   one array, and we map empty pages over it before we free it. `MADV_FREE` left the footprint as it was, and after `MADV_FREE_REUSABLE` macOS didn't count the block when it was used again.

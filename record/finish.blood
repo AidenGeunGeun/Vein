@@ -255,7 +255,7 @@ struct Track {
     priv block: std.ffi.MutPtr<f32>
 }
 
-priv fn Track.open(device: Device, folder: str, lines: [Line]) -> Track needs { Files } fails { Error } {
+priv fn Track.open(device: Device, folder: str, lines: [Line]) -> Track needs { std.sys.Fs, Files } fails { Error } {
     let pieces: Vec<Piece> = []
     // Seconds that a file is said to have by its rate, which the marks correct.
     let rate: f64 = 1.0
@@ -278,6 +278,8 @@ priv fn Track.open(device: Device, folder: str, lines: [Line]) -> Track needs { 
     for n in 0..pieces.len() {
         let i = pieces.len() - 1 - n
         let p = pieces[i].from
+        // After a power failure its header can be missing too, and Core Audio does not open it.
+        if (try std.sys.Fs.stat(pieces[i].path)) is .Ok(file) && file.len < HEAD { continue }
         pieces[i].until = std.num.min(p + (length(pieces[i].path)? * RATE.to_f64() / pieces[i].pace).round().to_u64(), next)
         // The file of one that took over just before Vein crashed may be empty.
         if pieces[i].until > p { next = p }

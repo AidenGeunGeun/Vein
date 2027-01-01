@@ -541,6 +541,28 @@ test "sound that came late, just before a crash, is kept" {
     }
 }
 
+test "a file that was only begun when the power failed takes nothing from the one before" {
+    provide { std.sys.Host, Files, std.Unsafe } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        let folder = home.path().clone()
+        note(folder, .Began { source: .Microphone })?
+        for at in [0.0f64, 1.0] { note(folder, .Stretch { device: .Microphone, at, rate: 48000.0 })? }
+        {
+            let s = Stretch.open(sound_path(folder, .Microphone, 0), 48000.0, 0)?
+            defer Stretch.close(move s)
+            let _ = s.write(0.0, 0, Vec.filled(48000, 0.1f32))?
+        }
+        // Not even its header has reached the disk.
+        std.sys.write_text(sound_path(folder, .Microphone, 1), "")?
+        let f = measure_whole(folder)?
+        assert f.seconds == 1.0 && f.end == .Interrupted
+        let read: Vec<f32> = []
+        read_whole(folder, .None, .None, { piece => read.append_copy(piece.to_vec()) })?
+        assert read.len() == 48000 && read.all({ x => (x - 0.1).abs() < 0.001 })
+    }
+}
+
 @tag("slow")
 test "a tap that dies in the middle of a sound is opened anew, and what it lost is told" {
     provide { Lab } {

@@ -44,6 +44,15 @@ priv fn head(rate: f64) -> std.bytes.Bytes {
     b
 }
 
+/// Puts back the header that a loss of power took from a file, without which Core Audio does not open it. Before 0.2.3 the log could name a file
+/// whose header was not there for good.
+fn mend(path: str, rate: f64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move file)
+    let start = std.bytes.Bytes.new()
+    if std.sys.Fs.read_at(file, 0, HEAD, mut start)? < HEAD || start.byte(0) == 0 { let _ = std.sys.Fs.write_at(file, 0, head(rate).view_of())? }
+}
+
 /// Where the next sample is due: in the file, by the device's count, and on the clock of the host.
 @derive(Copy) priv struct Due { frame: u64, counted: Option<f64>, awake: u64 }
 
@@ -69,11 +78,12 @@ linear struct Stretch {
     priv first: Option<(u64, u64)>
 }
 
-/// `awake` is the moment that the file begins with.
+/// `awake` is the moment that the file begins with. The header outlasts a loss of power before the log can name the file.
 fn Stretch.open(path: str, rate: f64, awake: u64) -> Stretch needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = std.sys.Fs.open(path, .Truncate)?
     errdefer std.sys.Fs.close_quiet(move file)
     std.sys.Fs.write_all(file, head(rate))?
+    std.sys.Fs.sync(file, .Stable)?
     Stretch { file, rate, due: Due { frame: 0, counted: .None, awake }, first: .None }
 }
 

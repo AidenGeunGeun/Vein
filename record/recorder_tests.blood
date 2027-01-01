@@ -541,7 +541,7 @@ test "sound that came late, just before a crash, is kept" {
     }
 }
 
-test "a file that was only begun when the power failed takes nothing from the one before" {
+test "a file whose beginning went with the power takes no sound with it" {
     provide { std.sys.Host, Files, std.Unsafe } {
         let home = std.r#test.TempDir.with_prefix("vein")?
         defer home.close()?
@@ -554,12 +554,47 @@ test "a file that was only begun when the power failed takes nothing from the on
             let _ = s.write(0.0, 0, Vec.filled(48000, 0.1f32))?
         }
         // Not even its header has reached the disk.
-        std.sys.write_text(sound_path(folder, .Microphone, 1), "")?
-        let f = measure_whole(folder)?
-        assert f.seconds == 1.0 && f.end == .Interrupted
+        for lost in [Vec<u8>.new(), Vec.filled(30, 0u8)] {
+            std.sys.Fs.write(sound_path(folder, .Microphone, 1), lost)?
+            let f = measure_whole(folder)?
+            assert f.seconds == 1.0 && f.end == .Interrupted
+            let read: Vec<f32> = []
+            read_whole(folder, .None, .None, { piece => read.append_copy(piece.to_vec()) })?
+            assert read.len() == 48000 && read.all({ x => (x - 0.1).abs() < 0.001 })
+        }
+        // The sound has, but not what the file begins with.
+        {
+            let s = Stretch.open(sound_path(folder, .Microphone, 1), 48000.0, 0)?
+            defer Stretch.close(move s)
+            let _ = s.write(0.0, 0, Vec.filled(48000, 0.1f32))?
+        }
+        let bytes = std.sys.Fs.read(sound_path(folder, .Microphone, 1))?
+        for i in 0..4096 { bytes[i] = 0 }
+        std.sys.Fs.write(sound_path(folder, .Microphone, 1), bytes)?
         let read: Vec<f32> = []
         read_whole(folder, .None, .None, { piece => read.append_copy(piece.to_vec()) })?
-        assert read.len() == 48000 && read.all({ x => (x - 0.1).abs() < 0.001 })
+        assert read.len() == 96000 && read[51000..].all({ x => (x - 0.1).abs() < 0.001 })
+        // One before it has sound, which must not become silence without a word.
+        std.sys.Fs.write(sound_path(folder, .Microphone, 0), Vec.filled(4096, 0u8))?
+        assert (try measure_whole(folder)) is .Err(_)
+    }
+}
+
+test "a file that the log names has its header, whenever the power fails" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.SimDisk, std.sim.SimEnvStore, std.sim.SimHost } {
+        let named: u64 = 0
+        for seed in 0u64..100 {
+            std.sim.Env.seed(seed)
+            let folder = "/$seed"
+            std.sys.Fs.make_dir_all(folder)?
+            let path = sound_path(folder, .Microphone, 0)
+            let s = Stretch.open(path, 48000.0, 0)?
+            defer Stretch.close(move s)
+            note(folder, .Stretch { device: .Microphone, at: 0.0, rate: 48000.0 })?
+            std.sim.Env.disk_crash()
+            if (std.sys.Fs.read_text(log_path(folder)) ?? "").contains("Stretch") { named += 1; assert std.sys.Fs.read(path)?.len() == HEAD && std.sys.Fs.read(path)?[0] == 'c' }
+        }
+        assert named > 0
     }
 }
 

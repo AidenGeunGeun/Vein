@@ -285,6 +285,10 @@ test "what is taken back is saved, also after the next start, until somebody wan
                 assert named(progress, [again.clone()])[0].state is .Done
                 let _ = carry_out(progress, wish(again, false))
                 assert named(progress, [again.clone()])[0].state is .Done
+                // Where another file has taken the place of its own, it says so.
+                assert !named(progress, [again.clone()])[0].note.contains("written after")
+                std.sys.write_text(done.source, WAVE)?
+                assert named(progress, [again.clone()])[0].note.contains("written after")
                 // A copy that is taken in for this would go when it is taken back.
                 assert import(progress, again, .None, .None, true, true).error is .Some(p) && p.code == "not_kept" && !p.next.contains("transcribe")
                 let _ = carry_out(progress, .Cancel { id: .Some(again.clone()) })

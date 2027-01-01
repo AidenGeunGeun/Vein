@@ -125,15 +125,25 @@ priv const NO_SPEECH: str = "(no speech)"
 priv const NO_SOUND: str = "(no sound)"
 priv const UNKNOWN: str = "unknown language"
 
-const HEADER_END: str = "\n---\n"
+/// The byte after the closing line, including the spaces and the line ending that another program left there.
+fn body_start(text: str) -> Option<u64> {
+    let at: u64 = 0
+    while at < text.len() {
+        let line = text.find_from("\n---", at) ?? return .None
+        at = line + 4
+        at = text.skip_bytes(at, { c => c == ' ' || c == '\t' || c == '\r' })
+        if at < text.len() && text.byte(at) == '\n' { return .Some(at + 1) }
+    }
+    .None
+}
 
 /// The header at the start of `text`, unless it is not one of ours.
 fn About.read(text: str) -> Option<About> {
-    let end = text.find(HEADER_END) ?? return .None
+    let end = body_start(text) ?? return .None
     let fields: Map<str, str> = Map.new()
     for line in text[0..end].lines() {
         let colon = line.find(": ") ?? continue
-        fields.insert(line[0..colon].clone(), line[colon + 2..line.len()].clone())
+        fields.insert(line[0..colon].clone(), line[colon + 2..line.len()].trim().clone())
     }
     // Other places take the date apart, and a person may have edited it.
     if !shaped(fields.get("date") ?? "", "0000-00-00 00:00:00") { return .None }
@@ -242,7 +252,7 @@ fn Paragraph.shown(p: Paragraph) -> window.Paragraph {
 
 /// The first one starts right after the header, whether it has a time or not. Lines without a time belong to the one before.
 priv fn starts_in(text: str) -> Vec<Start> {
-    let at = try { text.find(HEADER_END)? + HEADER_END.len() } catch { std.NotFound { .. } => 0 }
+    let at = body_start(text) ?? 0
     let starts = [Start { at, time: Time { seconds: 0 } }]
     while at < text.len() {
         let end = text.find_from("\n", at) ?? text.len()

@@ -132,6 +132,16 @@ test "reading from a time begins with whoever is still speaking then" {
     assert page(text, at(31), .None, 1_000_000).text.starts_with("[0:00:30]")
 }
 
+test "line endings of Windows, and spaces at the end of lines, hide no header" {
+    for end in ["\r\n", " \n", "\t \r\n"] {
+        let text = lecture([Paragraph { at: at(3), text: "Hello" }], [], .Interrupted).replace("\n", end)
+        let .Some(about) = About.read(text) else { assert false; return }
+        assert about.id == "7k2m9xqa" && about.date == "2026-12-22 14:00:12" && about.ended is .Interrupted
+        let said = all_paragraphs(text)
+        assert said.len() == 1 && said[0].text == "Hello"
+    }
+}
+
 test "a plain absolute source path survives a header rewrite" {
     let text = "---\nid: 7k2m9xqa\ndate: 2026-12-22 14:00:12\nlength: 0:00:04\nlanguage: en\nsource: /tmp/my talk.m4a\n---\n"
     let .Some(about) = About.read(text) else { assert false; return }

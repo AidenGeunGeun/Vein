@@ -142,6 +142,7 @@ pub linear struct File {
     priv url: Ref
     priv asset: Ref
     priv tracks: Vec<Ref>
+    priv others: Vec<Ref>
     priv kind: str
     priv start: std.bytes.Bytes
     priv size: u64
@@ -178,16 +179,21 @@ pub fn File.read(file: File, mut samples: Vec<f32>, name: Option<str> = .None) -
     let tracks = if name is .Some(n) { file.named(n) } else { file.tracks.clone() }
     let loss = Loss { missing: .None, breaks_off: false }
     let begin = samples.len()
-    for t in tracks {
-        let heard = if begin == 0 && file.parallel(t, mut samples) { samples.len() } else { read_track(file.asset, t, ALL, mut samples, begin) }
-        if end_of(t) > 0.0 { loss.lack(heard, (end_of(t) * RATE.to_f64()).to_u64()) }
-    }
+    for t in tracks { file.add(t, begin, mut samples, mut loss) }
+    // A screen recording can have a silent track for the Mac, and that of the microphone switched off.
+    if name is .None && samples[begin..].all({ x => x == 0.0 }) { for t in file.others { file.add(t, begin, mut samples, mut loss) } }
     let read = samples.len() - begin
     if read == 0 { fail empty(tracks) }
     let (more, broken) = file.rest()?
     loss.lack(read, (read.to_f64() * (1.0 + more)).to_u64())
     loss.breaks_off = (broken || !file.closed()?) && loss.missing is .None
     loss
+}
+
+/// Lays a whole track into `samples` from `begin` on.
+priv fn File.add(f: File, t: Ref, begin: u64, mut samples: Vec<f32>, mut loss: Loss) needs { Sys, std.tasks.Tasks } {
+    let heard = if begin == 0 && f.parallel(t, mut samples) { samples.len() } else { read_track(f.asset, t, ALL, mut samples, begin) }
+    if end_of(t) > 0.0 { loss.lack(heard, (end_of(t) * RATE.to_f64()).to_u64()) }
 }
 
 pub fn File.has_track(f: File, name: str) -> bool needs { Sys } { !f.named(name).is_empty() }
@@ -257,7 +263,7 @@ pub fn File.open(path: str) -> File needs { Sys, std.sys.Fs } fails { Unreadable
     let options: Vec<(Ref, Ref)> = [(string("AVURLAssetPreferPreciseDurationAndTimingKey"), truth(true))]
     if !kind.is_empty() { options.push((string("AVURLAssetOutOfBandMIMETypeKey"), string(kind))) }
     let asset = Sys.autorelease(Sys.init_asset(Sys.alloc(Sys.asset_class()), url, pairs(options)))
-    let tracks = audible(asset)
+    let (tracks, others) = audible(asset)
     if tracks.is_empty() {
         if Sys.count(Sys.all_tracks(asset)) > 0 { fail .NoSound }
         let why: Option<Ref> = .None
@@ -265,7 +271,7 @@ pub fn File.open(path: str) -> File needs { Sys, std.sys.Fs } fails { Unreadable
         fail if why is .Some(e) && Sys.code(e) == NOT_RECOGNIZED { Unreadable.UnknownKind } else { Unreadable.Damaged }
     }
     for t in tracks { if end_of(t) > TWO_DAYS { fail .Damaged } }
-    File { pool, path: path.clone(), url, asset, tracks, kind, start, size }
+    File { pool, path: path.clone(), url, asset, tracks, others, kind, start, size }
 }
 
 pub fn File.close(move file: File) needs { Sys } {
@@ -371,15 +377,15 @@ priv fn promised(start: [u8]) -> Option<u64> {
     .Some(before + length)
 }
 
-/// The tracks that sound together in a player. An iPhone's spatial sound comes with the same in stereo, which stands in for it.
-priv fn audible(asset: Ref) -> Vec<Ref> needs { Sys } {
-    let all = items(Sys.tracks(asset, string("soun")))
-    let on: Vec<Ref> = []
-    for t in all {
+/// The tracks that sound together in a player, and those that are switched off, unless all are. An iPhone's spatial sound comes with the same
+/// in stereo, which stands in for it.
+priv fn audible(asset: Ref) -> (Vec<Ref>, Vec<Ref>) needs { Sys } {
+    let (on, off): (Vec<Ref>, Vec<Ref>) = ([], [])
+    for t in items(Sys.tracks(asset, string("soun"))) {
         let stereo = items(Sys.associated(t, string("fall")))
-        if Sys.is_enabled(t) { on.push(if stereo.is_empty() { t } else { stereo[0] }) }
+        if !Sys.is_enabled(t) { off.push(t) } else { on.push(if stereo.is_empty() { t } else { stereo[0] }) }
     }
-    if on.is_empty() { all } else { on }
+    if on.is_empty() { (off, []) } else { (on, off) }
 }
 
 fn stream_format(descriptions: [Ref]) -> Format needs { Sys } {

@@ -28,6 +28,19 @@ test "a straight and a curly apostrophe find each other, at the bytes of the tex
     }
 }
 
+test "a phrase without accents finds the words that have them, and one with an accent only itself" {
+    provide { Sys } {
+        // At the bytes of the text itself, whose letters are longer.
+        assert places("resume", "Le RÉSUMÉ, resume, résumé") == [(3, 11), (13, 19), (21, 29)]
+        for (typed, text) in [("lecon", "leçon"), ("dien", "điện"), ("lodz", "Łódź"), ("αθηνα", "Αθήνα"), ("ωδη", "ᾠδή")] { assert finds(typed, "", text) }
+        for (typed, text) in [("résumé", "resume"), ("resumé", "résumé"), ("łodz", "Łódź")] { assert !finds(typed, "", text) }
+        // Elsewhere a mark makes another letter.
+        for (typed, text) in [("か", "が"), ("ا", "أ"), ("и", "й"), ("가", "각")] { assert !finds(typed, "", text) }
+        // While an accent waits for its letter, too.
+        assert finds("resum", "´", "résumé")
+    }
+}
+
 test "letters in parts are put together, and no others are touched" {
     provide { Sys } {
         for (parts, whole) in [("\u{1109}\u{1161}\u{110c}\u{1175}\u{11ab} Café", "사진 Café"), ("사진 Cafe\u{301}", "사진 Café"), ("か\u{3099}", "が"), ("\u{627}\u{654}", "\u{623}"), ("\u{f9e4}", "\u{7406}"), ("\u{9c7}\u{9be}", "\u{9cb}")] {

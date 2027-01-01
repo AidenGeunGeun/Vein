@@ -29,6 +29,39 @@ priv const ENDS: u32 = 28
 /// The letters by which a text is searched, one for each of its own: [[same_letters]] counts on that.
 priv fn plain(text: str) -> str { std.text.lower(text).replace("’", "'") }
 
+/// The same for looking for `forms` in it. Whoever types no accent may have left it out.
+priv fn searched(text: str, forms: [str]) -> str {
+    let small = plain(text)
+    if forms.all({ f => unmarked(f) == f }) { unmarked(small) } else { small }
+}
+
+/// Latin and Greek letters without their marks. In other scripts a mark makes another letter: が is not か.
+priv fn unmarked(text: str) -> str {
+    let (out, copied, read) = (std.text.with_capacity(text.len()), 0u64, 0u64)
+    // With these bytes begin all that [[base]] changes.
+    while text.find_byte_from(read, { b => b >= 0xc3 && b < 0xd0 || b == 0xe1 }) is .Some(at) {
+        let d = std.text.decode_char(text, at)
+        let bare = base(d.c)
+        read = at + d.len
+        if bare != d.c {
+            out.push(text[copied..at])
+            out.push_char(bare)
+            copied = read
+        }
+    }
+    out.push(text[copied..text.len()])
+    out
+}
+
+priv fn base(c: std.text.Char) -> std.text.Char {
+    // Most of a Greek text are the letters from α to ω, which have no marks.
+    if c < 0xc0 || c >= 'α' && c <= 'ω' || c >= 0x400 && c < 0x1e00 || c >= 0x2000 { return c }
+    // These two do not come apart.
+    if c == 'ł' { return 'l' }
+    if c == 'đ' { return 'd' }
+    match std.text.decompose(c) { .Some(.Single(b)) | .Some(.Pair(b, _)) => base(b), .None => c }
+}
+
 /// What to look for where no recording has the phrase itself, so that the list does not go empty between two letters.
 fn Phrase.wider(p: Phrase) -> Option<Phrase> { if p.wide || p.ahead.is_empty() { .None } else { .Some(Phrase { wide: true, ..p.clone() }) } }
 
@@ -40,14 +73,14 @@ fn same(a: Option<Phrase>, b: Option<Phrase>) -> bool {
 }
 
 pub fn Phrase.stands_in(p: Phrase, text: str) -> bool {
-    let small = plain(text)
-    next_place(small, p.forms(), 0) is .Some(_)
+    let forms = p.forms()
+    next_place(searched(text, forms), forms, 0) is .Some(_)
 }
 
 /// Every place in `text` where the phrase stands: its first byte, and the one after its last.
 pub fn Phrase.places(p: Phrase, text: str) -> Vec<(u64, u64)> {
-    let small = plain(text)
     let forms = p.forms()
+    let small = searched(text, forms)
     let found: Vec<(u64, u64)> = []
     // As far as both have been read. Few letters take more or fewer bytes than their capitals, but some do.
     let (at, read) = (0u64, 0u64)

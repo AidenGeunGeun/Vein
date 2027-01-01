@@ -1,5 +1,5 @@
 /// Words that a person looks for, and where they stand in a text whose letters are [[composed]]. Capitals do not matter, and in longer Korean
-/// words neither do spaces, which the model sets as it likes: 중간고사 finds 중간 고사.
+/// words neither do spaces, which the model sets as it likes: 중간고사 finds 중간 고사. The apostrophes ' and ’ are one letter.
 namespace window
 
 /// `form` is what was typed, in small letters, and `ahead` what that can still become, which counts only once the phrase is `wide`. `turn`
@@ -8,8 +8,8 @@ pub struct Phrase { priv form: str, priv ahead: Vec<str> = [], priv wide: bool =
 
 /// Nothing to look for is no phrase, and neither is a letter alone. `marked` is what a keyboard still puts together after `typed`.
 pub fn Phrase.of(typed: str, marked: str = "") -> Option<Phrase> needs { Sys } {
-    let done = std.text.lower(composed(typed))
-    let open = std.text.lower(composed(marked))
+    let done = plain(composed(typed))
+    let open = plain(composed(marked))
     let ahead: Vec<str> = []
     if !open.is_empty() {
         let last = open.floor_char_boundary(open.len() - 1)
@@ -26,6 +26,9 @@ pub fn Phrase.of(typed: str, marked: str = "") -> Option<Phrase> needs { Sys } {
 /// How many ends a Korean syllable can have, with none.
 priv const ENDS: u32 = 28
 
+/// The letters by which a text is searched, one for each of its own: [[same_letters]] counts on that.
+priv fn plain(text: str) -> str { std.text.lower(text).replace("’", "'") }
+
 /// What to look for where no recording has the phrase itself, so that the list does not go empty between two letters.
 fn Phrase.wider(p: Phrase) -> Option<Phrase> { if p.wide || p.ahead.is_empty() { .None } else { .Some(Phrase { wide: true, ..p.clone() }) } }
 
@@ -37,13 +40,13 @@ fn same(a: Option<Phrase>, b: Option<Phrase>) -> bool {
 }
 
 pub fn Phrase.stands_in(p: Phrase, text: str) -> bool {
-    let small = std.text.lower(text)
+    let small = plain(text)
     next_place(small, p.forms(), 0) is .Some(_)
 }
 
 /// Every place in `text` where the phrase stands: its first byte, and the one after its last.
 pub fn Phrase.places(p: Phrase, text: str) -> Vec<(u64, u64)> {
-    let small = std.text.lower(text)
+    let small = plain(text)
     let forms = p.forms()
     let found: Vec<(u64, u64)> = []
     // As far as both have been read. Few letters take more or fewer bytes than their capitals, but some do.

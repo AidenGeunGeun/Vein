@@ -43,6 +43,10 @@ test "the faster of two tunings holds for one version of macOS, and Vein stops t
                 recall()
                 assert Readiness.tuned() is .Found { again: false, outdated: false, tuning, .. } && tuning.settings.layers == 34
             }
+            // With little memory it keeps the settings, but failures of the old version don't count in the new one.
+            let found: Tuned = .Found { tuning: vein.Tuning { gpu: .Some(30.0), both: .Some(100.0), settings: chips.M4_PRO } }
+            assert found.outdated(false) is .Found { again: false, outdated: false, .. }
+            assert Tuned.Not { tries: 3 }.outdated(false).due()
             // Settings that somebody kept are where the next tuning begins, also with another macOS.
             provide { Readiness.Live } { keep(.Found { tuning: vein.Tuning { gpu: .Some(100.0), both: .None, settings: chips.M4_PRO }, by_hand: true }) }
             std.sys.write_text(kept(), std.sys.Fs.read_text(kept())?.replace(Mac.this().macos, "another"))?

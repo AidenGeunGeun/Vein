@@ -177,3 +177,12 @@ test "a line that begins with a number in brackets is no new paragraph" {
     assert [p.at.seconds for p in all] == [10, 20]
     assert all[0].text == "See the paper.\n[1] Smith 2020"
 }
+
+test "a remark of a person that reads like Vein's own stays where something was said" {
+    let head = "---\nid: 7k2m9xqa\ndate: 2026-12-22 14:00:12\nlength: 0:00:40\nlanguage: en\nsource: \"/a.m4a\"\n"
+    for remark in [NO_SOUND, NO_SPEECH] {
+        assert spoken("$head---\n\n[0:00:01] Then came a film $remark\n\n[0:00:20] Next.\n")[0].text == "Then came a film $remark"
+    }
+    // Where nothing was said, it is Vein's own.
+    assert spoken("${head}speech: none\n---\n\n$NO_SPEECH\n").is_empty() && spoken("${head}sound: none\n---\n\n$NO_SOUND\n").is_empty()
+}

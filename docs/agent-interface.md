@@ -118,7 +118,8 @@ player. [Benchmarks](benchmarks.md#files-from-other-programs) say how each kind 
 - The date is the one on which the file says it was recorded: the name of a Zoom folder, or else `com.apple.quicktime.creationdate` or
   the creation date of an MPEG-4 file. Before 2001 a clock was not set, and after the last writing one was wrong; then, and where a
   file says nothing, it is the date of the last writing. A file is known again by its path and this date. If another one takes its place
-  with the same date, `vein transcribe --force` transcribes it.
+  with the same date, `vein transcribe --force` transcribes it. Without `--force`, `note` says so if the file was written after the
+  transcript was made, which can also have been a change of its tags.
 - A file from the Finder stays where it is, and deleting its transcript leaves it alone. One that another app hands over does not stay.
   Vein takes in its sound before it does anything else, keeps it in `Audio`, and moves it to the Trash with the transcript. The
   same sound handed over twice is known. The command does this with `--keep`.

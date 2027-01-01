@@ -507,7 +507,7 @@ fn named(progress: schedule.Progress, ids: [str]) -> Vec<Recording> needs { Desk
             if in_folder(r.source, id) { r.source = "" }
             if r.language == "auto" { r.language = "" }
             if r.state is .Waiting { r.note = "${r.note} $still".trim() }
-            if r.state is .Done { r.tell_original(library) }
+            if r.state is .Done { r.tell_original(library); r.tell_rewritten() }
             r
         } else { failed(id, unknown(id)) } for id in ids]
     } catch { std.sys.IoError { kind, path } => [failed(id, Problem.io(kind, path, "vein status")) for id in ids] }
@@ -523,6 +523,15 @@ priv fn Recording.tell_original(mut r: Recording, library: [Entry]) needs { wind
         Problem { code, message, .. } => if code == "no_original" { "No word times are available for this transcript." } else { message }
     }
     r.note = "${r.note} $why".trim()
+}
+
+/// Says where the sound may be another one than the transcript has. Vein asks macOS when the file was written and does not open it, so nobody is
+/// asked about its folder.
+priv fn Recording.tell_rewritten(mut r: Recording) needs { std.sys.Env, std.sys.Fs } {
+    let (.Some(sound), .Some(original)) = (file_at(r.source), original_file(r.id)) else { return }
+    if sound.modified.ns > original.modified.ns {
+        r.note = "${r.note} The file was written after this transcript was made, so it may hold another sound. Transcribing it again replaces the text and all corrections.".trim()
+    }
 }
 
 fn failed(id: str, why: Problem) -> Recording { Recording { id: id.clone(), state: .Failed, error: .Some(why.clone()) } }

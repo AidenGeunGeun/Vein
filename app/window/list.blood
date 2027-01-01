@@ -232,7 +232,7 @@ priv fn Glimpse.styled(g: Glimpse) -> Obj needs { Sys } {
     let styled = Sys.autorelease(Sys.new(Sys.styled_class()))
     for (text, weight, name) in [("${clock(g.at)}\u{2002}${g.before}", "Regular", QUIET), (g.words.clone(), "Medium", INK), (g.after.clone(), "Regular", QUIET)] {
         let style = pairs([(string("NSFont"), font(weight, SMALL)), (string("NSColor"), color(name)), (string("NSParagraphStyle"), line)])
-        Sys.append(styled, Sys.autorelease(Sys.init_styled(Sys.alloc(Sys.styled_class()), string(text), style)))
+        Sys.append(styled, Sys.autorelease(Sys.init_styled(Sys.alloc(Sys.styled_class()), string(text.replace("\r", "").replace("\n", " ")), style)))
     }
     styled
 }

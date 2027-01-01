@@ -125,35 +125,74 @@ priv const NO_SPEECH: str = "(no speech)"
 priv const NO_SOUND: str = "(no sound)"
 priv const UNKNOWN: str = "unknown language"
 
-const HEADER_END: str = "\n---\n"
+/// The byte after the closing line, including the spaces and the line ending that another program left there.
+fn body_start(text: str) -> Option<u64> {
+    let at: u64 = 0
+    while at < text.len() {
+        let line = text.find_from("\n---", at) ?? return .None
+        at = line + 4
+        at = text.skip_bytes(at, { c => c == ' ' || c == '\t' || c == '\r' })
+        if at < text.len() && text.byte(at) == '\n' { return .Some(at + 1) }
+    }
+    .None
+}
 
 /// The header at the start of `text`, unless it is not one of ours.
 fn About.read(text: str) -> Option<About> {
-    let end = text.find(HEADER_END) ?? return .None
-    let fields: Map<str, str> = Map.new()
-    for line in text[0..end].lines() {
-        let colon = line.find(": ") ?? continue
-        fields.insert(line[0..colon].clone(), line[colon + 2..line.len()].clone())
-    }
+    let end = body_start(text) ?? return .None
+    let fields = fields_in(text[0..end])
     // Other places take the date apart, and a person may have edited it.
-    if !shaped(fields.get("date") ?? "", "0000-00-00 00:00:00") { return .None }
+    let date = fields.get("date") ?? ""
+    // As js-yaml writes it again. Without a time zone YAML takes it for UTC, so the numbers are still ours.
+    if shaped(date, "0000-00-00T00:00:00.000Z") { date = "${date[0..10]} ${date[11..19]}" }
+    if !shaped(date, "0000-00-00 00:00:00") { return .None }
     try {
         .Some(About {
             id: fields.get("id")?
-            date: fields.get("date")?
+            date
             length: Time.parse(fields.get("length")?)?
             language: fields.get("language")?
-            source: std.json.decode<str>(fields.get("source")?)?
+            source: fields.get("source")?
             missing: spans_in(fields, "missing")
             gaps: spans_in(fields, "gaps")
-            ended: std.json.decode<record.End>(fields.get("ended") ?? "") ?? .Stopped
+            ended: std.json.decode<record.End>(std.json.encode(fields.get("ended") ?? "")) ?? .Stopped
             heard: if fields.contains("sound") { .NoSound }
                 else if (fields.get("speech") ?? "") == UNKNOWN { .Unknown }
                 else if fields.contains("speech") { .NoSpeech }
                 else { .Speech }
             sides: match (fields.get("sides") ?? "").split(" ")[0] { "apart" => .Apart, "together" => .Together, _ => .One }
         })
-    } catch { std.NotFound { .. } | std.Malformed { .. } | std.Overflow { .. } | std.json.Bad { .. } => .None }
+    } catch { std.NotFound { .. } | std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+/// The fields of a header. Vein writes each in one line, but it looks like YAML, and programs that write it again as that break long lines: what
+/// begins with a space belongs to the line before. A field that cannot be read is left out.
+priv fn fields_in(header: str) -> Map<str, str> {
+    let written: Map<str, str> = Map.new()
+    let name = ""
+    for line in header.lines() {
+        if line.starts_with(" ") { written.insert(name.clone(), "${written.get(name) ?? ""}\n${line.trim_start()}"); continue }
+        let colon = line.find(":") ?? continue
+        name = line[0..colon].clone()
+        written.insert(name.clone(), line[colon + 1..line.len()].trim().clone())
+    }
+    let fields: Map<str, str> = Map.new()
+    for (name, value) in written.entries() { if unquoted(value) is .Some(text) { fields.insert(name.clone(), text) } }
+    fields
+}
+
+/// The text that YAML writes as it is, in single quotes, in double quotes, or after `>-` if it is long. Every line break in it was a space.
+priv fn unquoted(value: str) -> Option<str> {
+    if value.starts_with(">-\n") { return .Some(value[3..value.len()].clone().replace("\n", " ")) }
+    // In double quotes a backslash at the end of a line stands for no space.
+    let quoted = value.starts_with("\"")
+    let whole = if quoted { value.replace("\\\\", "\\u005c").replace("\\\n", "") } else { value.clone() }
+    let text = std.text.join([line.trim() for line in whole.split("\n")], " ")
+    if text.starts_with("'") { return if text.len() > 1 && text.ends_with("'") { .Some(text[1..text.len() - 1].clone().replace("''", "'")) } else { .None } }
+    if !quoted { return .Some(text) }
+    // What is left is JSON but for three ways to write a letter.
+    text = text.replace("\\ ", " ").replace("\\_", "\\u00a0").replace("\\x", "\\u00")
+    try std.json.decode<str>(text)
 }
 
 priv fn spans_in(fields: Map<str, str>, name: str) -> Vec<Span> {
@@ -240,7 +279,7 @@ fn Paragraph.shown(p: Paragraph) -> window.Paragraph {
 
 /// The first one starts right after the header, whether it has a time or not. Lines without a time belong to the one before.
 priv fn starts_in(text: str) -> Vec<Start> {
-    let at = try { text.find(HEADER_END)? + HEADER_END.len() } catch { std.NotFound { .. } => 0 }
+    let at = body_start(text) ?? 0
     let starts = [Start { at, time: Time { seconds: 0 } }]
     while at < text.len() {
         let end = text.find_from("\n", at) ?? text.len()
@@ -253,9 +292,10 @@ priv fn starts_in(text: str) -> Vec<Start> {
     starts
 }
 
-/// The time in brackets with which a paragraph starts.
+/// The time in brackets with which a paragraph starts. A number alone is none: a person may have put a footnote there.
 priv fn time_of(line: str) -> Option<Time> {
     if !line.starts_with("[") { return .None }
     let end = line.find("]") ?? return .None
+    if !line[1..end].contains(":") { return .None }
     try { .Some(Time.parse(line[1..end])?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
 }

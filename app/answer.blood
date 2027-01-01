@@ -569,7 +569,10 @@ fn transcript(id: str) -> Entry needs { Desk, Readiness, record.Recorder, Machin
 priv const PAGE_ROOM: u64 = 20000
 
 /// The text as it stands in the file, below what a reader has to know first.
-priv fn read(e: Entry, from: Time, to: Option<Time>) -> Answer needs { window.Sys, Readiness, Machine } fails { std.sys.IoError } {
+priv fn read(e: Entry, from: Time, to: Option<Time>) -> Answer needs { window.Sys, Readiness, Machine } fails { std.sys.IoError, Problem } {
+    if from > e.about.length { fail Problem {
+        code: "past_end", message: "Nothing is said at ${from.text()}: this recording is ${e.about.length.text()} long.", next: "vein transcript ${e.about.id}"
+    } }
     let p = page(written(e.path)?, from, to, PAGE_ROOM)
     let notes = std.text.join([n.clone() for n in ["${e.about.warning()} ${wrong_text_note()}".trim(), e.about.sides.line()] if !n.is_empty()], "\n")
     let head = "# ${e.title()}\n${e.about.date}, ${e.about.length.text()}, ${e.path}${if notes.is_empty() { "" } else { "\n\n$notes" }}"

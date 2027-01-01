@@ -155,6 +155,7 @@ priv fn checked(move request: Request) -> Request needs { std.sys.Fs } fails { P
             .Transcribe { what: [if is_id(w) && !(std.sys.Fs.exists(w) ?? false) { w.clone() } else { std.sys.Fs.resolve(w) ?? w.clone() } for w in what], title, language, keep, force, wait }
         }
         .Search { words, .. } if words.is_empty() => fail bad_usage("search", "Name the words to look for")
+        .Transcript { from, to: .Some(to), .. } if to < from => fail bad_usage("transcript", "--to is before --from")
         .Open { id: .None, at: .Some(_) } => fail bad_usage("open", "--at needs the ID of a recording")
         .Source { system: false, mic: false, device: .None, .. } => fail bad_usage("source", "Name what the recording shall hear")
         .Tune { step: .None, layers, neural_seconds, slots, simdgroups, batch, multiply } if

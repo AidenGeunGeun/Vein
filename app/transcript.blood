@@ -37,7 +37,11 @@ impl cli.Value for Time {
     fn choices() -> Vec<str> { [] }
     fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
         let text = texts[texts.len() - 1].clone()
-        Time.parse(text) catch { _ => fail cli.ValueError { text, expected: "must be a time such as 1:02:35" } }
+        let expected = "must be a time such as 1:02:35"
+        let time = Time.parse(text) catch { _ => fail cli.ValueError { text, expected } }
+        // Only the first number can be of any size, as in 62:35.
+        if text.contains(":") && text.split(":")[1..].any({ part => (std.num.parse_u64(part) ?? 60) > 59 }) { fail cli.ValueError { text, expected } }
+        time
     }
 }
 

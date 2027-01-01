@@ -38,6 +38,9 @@ test "a name that Vein does not know leads to what was meant, and never to what 
     let typed: Vec<(str, str)> = [
         ("show 7k2m9xqa --from 34:10", "vein transcript 7k2m9xqa --from 34:10")
         ("read 7k2m9xqa --json", "vein transcript 7k2m9xqa")
+        ("transcript 7k2m9xqa --from 0:99", "vein --help")
+        ("transcript 7k2m9xqa --from 1:60:00", "vein --help")
+        ("transcript 7k2m9xqa --from 0:30 --to 0:10", "vein --help")
         ("ls", "vein list")
         ("find a&b c", "vein search 'a&b' c")
         ("retranscribe 7k2m9xqa", "vein --help")
@@ -61,6 +64,7 @@ test "a name that Vein does not know leads to what was meant, and never to what 
     ]
     provide { std.sys.Host } {
         // An ID stays one, and a file gets its whole path.
+        for from in ["34:10", "62:35", "3755"] { assert understood(["transcript", "7k2m9xqa", "--from", from.clone(), "--to", "1:02:35"])? is .Transcript { .. } }
         assert understood(["transcribe", "40rg626w", "lecture 5.wav"])? is .Transcribe { what, .. } && what[0] == "40rg626w" && what[1].starts_with("/")
         for (line, next) in typed {
             let args: Vec<str> = [w.clone() for w in line.split(" ")]
@@ -112,6 +116,25 @@ test "every error says what happened and names a command that leads on" {
                     let errors: Vec<Problem> = if told.error is .Some(p) { [p] } else { [i.error.clone() for i in told.items] }
                     assert errors.len() == count
                     for p in errors { assert !p.code.is_empty() && !p.message.is_empty() && (is_command(p.next) || request is .Transcribe { .. }) }
+                }
+            }
+        }
+    }
+}
+
+test "a transcript is read up to the end of its recording, and nothing is said after that" {
+    provide { std.sys.Host, window.Sys, audio.Sys, std.Unsafe } {
+        let home = std.r#test.TempDir.with_prefix("vein")?
+        defer home.close()?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home.path())
+            provide { Desk.Live, Readiness.Live, std.tasks.PoolTasks, record.Realtime, record.Memory, record.Sys, record.Devices.Live, record.Private, record.Files, record.Recorder.Live } {
+                std.sys.Fs.make_dir_all(library())?
+                std.sys.write_text(std.path.join(library(), "2026-12-22 Talk.md"), "---\nid: 7k2m9xqa\ndate: 2026-12-22 14:00:12\nlength: 0:00:40\nlanguage: en\nsource: \"/a.m4a\"\n---\n\n[0:00:01] Good morning.\n")?
+                for (from, there) in [(0u64, true), (30, true), (40, true), (41, false), (32_400, false)] {
+                    let (text, exit) = carry_out(schedule.Progress.new(), .Transcript { id: "7k2m9xqa", from: Time { seconds: from }, to: .None }).printed("vein")
+                    assert text.contains("Good morning.") == there && exit == if there { 0 } else { 1 }
+                    assert there || text.contains("\"past_end\"") && text.contains("0:00:40") && text.contains("\"next\":\"vein transcript 7k2m9xqa\"")
                 }
             }
         }

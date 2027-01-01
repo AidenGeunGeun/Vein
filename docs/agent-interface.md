@@ -108,8 +108,8 @@ Vein transcribes what a player would play of a file. AVFoundation reads it, as i
 player. [Benchmarks](benchmarks.md#files-from-other-programs) say how each kind of file fared.
 
 - What macOS opens, Vein opens; there is no list of endings, and one that lies does no harm. Every track that is switched on is
-  mixed in, for example the Mac's sound and the microphone in a screen recording. A track that is switched off stays out, unless
-  all are.
+  mixed in, for example the Mac's sound and the microphone in a screen recording. One that is switched off stays out, unless all are or
+  those that are switched on are silent from start to end.
 - The beginning of a file is read before it is queued, so one without sound, or of a kind that macOS does not know, fails at once:
   `unknown_kind`, `unreadable_sound` or `no_sound`. In the window it gets a row that says why.
 - A file that breaks off, or whose end cannot be read, is transcribed as far as it goes, and the rest stands under `missing:` and

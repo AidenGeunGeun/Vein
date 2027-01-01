@@ -230,3 +230,20 @@ test "a place is quiet only if nothing stands out there and the room could not h
     for i in 10 * RATE..11 * RATE { remark[i] *= 5.0 }
     assert !is_quiet(remark, word)
 }
+
+test "tracks that are switched off are heard only where those that are on are silent" {
+    provide { std.sys.Host, Sys, std.tasks.PoolTasks } {
+        // Silence that is on, then 0.25 and 0.125 that are off.
+        let path = "engine/audio/switched-off.m4a"
+        assert read(path)? == Vec.filled(RATE / 10, 0.375f32)
+        // Now 0.25 is on instead of the silence.
+        let bytes = std.sys.Fs.read(path)?
+        bytes[370] = 2
+        bytes[839] = 3
+        let dir = std.r#test.TempDir.with_prefix("vein-tracks")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let other = dir.join("switched.m4a")?
+        std.sys.Fs.write(other, bytes)?
+        assert read(other)? == Vec.filled(RATE / 10, 0.25f32)
+    }
+}

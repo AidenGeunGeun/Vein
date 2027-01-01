@@ -273,13 +273,13 @@ priv fn Track.open(device: Device, folder: str, lines: [Line]) -> Track needs { 
             _ => {}
         }
     }
+    // Only the last can have lost it: each one before was closed for good.
+    if !pieces.is_empty() { mend(pieces[pieces.len() - 1].path, rate) ?? () }
     // Where another device took over, both have sound for a moment. Then the later one counts.
     let next = std.u64.MAX
     for n in 0..pieces.len() {
         let i = pieces.len() - 1 - n
         let p = pieces[i].from
-        // After a power failure its header can be missing too, and Core Audio does not open it.
-        if (try std.sys.Fs.stat(pieces[i].path)) is .Ok(file) && file.len < HEAD { continue }
         pieces[i].until = std.num.min(p + (length(pieces[i].path)? * RATE.to_f64() / pieces[i].pace).round().to_u64(), next)
         // The file of one that took over just before Vein crashed may be empty.
         if pieces[i].until > p { next = p }

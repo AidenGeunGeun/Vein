@@ -76,9 +76,14 @@ fn Tuned.anew(t: Tuned) -> Tuned {
     .Not { by_hand: match t { .Found { tuning, by_hand: true, .. } => .Some(tuning.settings), .Not { by_hand, .. } => by_hand, _ => .None } }
 }
 
-/// The same in another version of Vein, which can be slower or faster.
-fn Tuned.outdated(t: Tuned) -> Tuned {
-    if t is .Found { tuning, by_hand, low_power, .. } { .Found { tuning, by_hand, again: true, low_power, outdated: true } } else { t.anew() }
+/// The same in another version of Vein, which can be slower or faster. Tuning loads all weights, too much for a small Mac on which nobody asked
+/// for it, so that one keeps what it has.
+fn Tuned.outdated(t: Tuned, roomy: bool) -> Tuned {
+    match t {
+        .Found { .. } if !roomy => t.clone()
+        .Found { tuning, by_hand, low_power, .. } => .Found { tuning, by_hand, again: true, low_power, outdated: true }
+        _ => t.anew()
+    }
 }
 
 /// What stays of a tuning that found `now`. Other apps can only make Vein slower, so of two tunings with one Vein the faster one is right.
@@ -232,7 +237,7 @@ fn recall() needs { Readiness, std.sys.Env, std.sys.Fs, std.sys.Process } {
     if form.needed().is_here() { Readiness.set_neural(.Closed); Readiness.set_last(form.last()) }
     let k: Kept = try { std.json.decode(std.sys.Fs.read_text(kept())?)? } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => return }
     let same_mac = k.macos == mac.macos && k.last == Readiness.last()
-    Readiness.set_tuned(if !same_mac { k.tuned.anew() } else if k.vein == version() { k.tuned } else { k.tuned.outdated() })
+    Readiness.set_tuned(if !same_mac { k.tuned.anew() } else if k.vein == version() { k.tuned } else { k.tuned.outdated(mac.memory >= ROOMY) })
 }
 
 priv fn model() -> Part { Part { root: "model", folders: ["model"], besides: 500_000_000 } }

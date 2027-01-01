@@ -71,7 +71,8 @@ that use an engine above or report no faster times.
 | 0.1.5 | 40 | 38.7 s | Critical | 1.3 GB |
 | 0.2.2 | 45 | 31.1 s | Warning | None |
 
-**Tuning after an update is the exception.** Loading all the weights to time the GPU alone took 4.96 GB and briefly caused critical pressure.
+**Tuning is the exception.** Loading all the weights to time the GPU alone took 4.96 GB and briefly caused critical pressure. Since 0.2.3
+a Mac with less than 16 GB tunes itself when Vein is installed and when macOS changes, but no longer after each update of Vein.
 
 On the 48 GB M4 Pro we forced each memory policy in turn with 36 layers on the Neural Engine and 1:02:39 of sound per device.
 With two devices, Vein transcribed the microphone and the Mac separately. The second reading is 23 seconds after transcription.

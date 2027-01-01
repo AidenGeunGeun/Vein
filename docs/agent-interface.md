@@ -168,7 +168,8 @@ player. [Benchmarks](benchmarks.md#files-from-other-programs) say how each kind 
   are those of the turns that still count, and the text is what is transcribed in them.
 - The tuning runs only while no recording waits, and a recording that comes ends it. The next start tunes once more, and the faster of the two
   stays, because other apps can only make Vein slower. `tuning.json` keeps it for this version of macOS. A new
-  version of Vein goes on with it until it has tuned itself, and then its own result counts. If Vein ends three times in
+  version of Vein goes on with it until it has tuned itself, and then its own result counts. With less than 16 GB of memory it keeps
+  the old result, because tuning takes more memory than a transcript; `vein tune` tunes there too. If Vein ends three times in
   the middle, it leaves the Neural Engine alone until somebody runs `vein tune`.
 - `vein tune` is for people: it prints a line of a Markdown table instead of JSON, and how far the download is on standard error. It
   returns when the tuning is done.

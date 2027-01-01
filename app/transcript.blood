@@ -289,9 +289,10 @@ priv fn starts_in(text: str) -> Vec<Start> {
     starts
 }
 
-/// The time in brackets with which a paragraph starts.
+/// The time in brackets with which a paragraph starts. A number alone is none: a person may have put a footnote there.
 priv fn time_of(line: str) -> Option<Time> {
     if !line.starts_with("[") { return .None }
     let end = line.find("]") ?? return .None
+    if !line[1..end].contains(":") { return .None }
     try { .Some(Time.parse(line[1..end])?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
 }

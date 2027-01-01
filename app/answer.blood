@@ -570,10 +570,12 @@ priv const PAGE_ROOM: u64 = 20000
 
 /// The text as it stands in the file, below what a reader has to know first.
 priv fn read(e: Entry, from: Time, to: Option<Time>) -> Answer needs { window.Sys, Readiness, Machine } fails { std.sys.IoError, Problem } {
-    if from > e.about.length { fail Problem {
+    let text = written(e.path)?
+    // A person can have written something there, and then `next` leads to it.
+    if from > e.about.length && !starts_in(text).any({ s => s.time >= from }) { fail Problem {
         code: "past_end", message: "Nothing is said at ${from.text()}: this recording is ${e.about.length.text()} long.", next: "vein transcript ${e.about.id}"
     } }
-    let p = page(written(e.path)?, from, to, PAGE_ROOM)
+    let p = page(text, from, to, PAGE_ROOM)
     let notes = std.text.join([n.clone() for n in ["${e.about.warning()} ${wrong_text_note()}".trim(), e.about.sides.line()] if !n.is_empty()], "\n")
     let head = "# ${e.title()}\n${e.about.date}, ${e.about.length.text()}, ${e.path}${if notes.is_empty() { "" } else { "\n\n$notes" }}"
     .Transcript {

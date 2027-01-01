@@ -185,7 +185,7 @@ player. [Benchmarks](benchmarks.md#files-from-other-programs) say how each kind 
 - One page has every command with its options, because agents given such a page did better than those that had to ask for help. Every line of it
   costs all of them, so add one only for what they turn out to miss. A test compares it with the parser. Only `tune` has a help of its own.
 - `vein transcript ID --from TIME` begins with whoever is still speaking then, which may be the paragraph before a remark.
-  A `TIME` past the end of the recording fails with `past_end`.
+  A `TIME` past the end of the recording fails with `past_end`, unless a paragraph that a person added stands there or later.
 - A transcript is Markdown, whole paragraphs, with the command for the next part as its last line. A page has 20,000 bytes, because
   agents cut long outputs at different lengths, and one that is cut unnoticed is a wrong answer.
 - Everything else is JSON, one recording on each line, so that `grep` and `head` work as well as `jq`. `next` and what else there is come before

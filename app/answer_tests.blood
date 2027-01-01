@@ -130,12 +130,17 @@ test "a transcript is read up to the end of its recording, and nothing is said a
             std.sys.Env.TestControl.set("HOME", home.path())
             provide { Desk.Live, Readiness.Live, std.tasks.PoolTasks, record.Realtime, record.Memory, record.Sys, record.Devices.Live, record.Private, record.Files, record.Recorder.Live } {
                 std.sys.Fs.make_dir_all(library())?
-                std.sys.write_text(std.path.join(library(), "2026-12-22 Talk.md"), "---\nid: 7k2m9xqa\ndate: 2026-12-22 14:00:12\nlength: 0:00:40\nlanguage: en\nsource: \"/a.m4a\"\n---\n\n[0:00:01] Good morning.\n")?
+                let path = std.path.join(library(), "2026-12-22 Talk.md")
+                std.sys.write_text(path, "---\nid: 7k2m9xqa\ndate: 2026-12-22 14:00:12\nlength: 0:00:40\nlanguage: en\nsource: \"/a.m4a\"\n---\n\n[0:00:01] Good morning.\n")?
                 for (from, there) in [(0u64, true), (30, true), (40, true), (41, false), (32_400, false)] {
                     let (text, exit) = carry_out(schedule.Progress.new(), .Transcript { id: "7k2m9xqa", from: Time { seconds: from }, to: .None }).printed("vein")
                     assert text.contains("Good morning.") == there && exit == if there { 0 } else { 1 }
                     assert there || text.contains("\"past_end\"") && text.contains("0:00:40") && text.contains("\"next\":\"vein transcript 7k2m9xqa\"")
                 }
+                // Unless a person wrote something there.
+                std.sys.write_text(path, "${std.sys.Fs.read_text(path)?}\n[9:00:00] Ask her about this.\n")?
+                let (text, exit) = carry_out(schedule.Progress.new(), .Transcript { id: "7k2m9xqa", from: Time { seconds: 32_400 }, to: .None }).printed("vein")
+                assert text.contains("Ask her about this.") && !text.contains("Good morning.") && exit == 0
             }
         }
     }

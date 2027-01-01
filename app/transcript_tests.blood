@@ -132,6 +132,45 @@ test "reading from a time begins with whoever is still speaking then" {
     assert page(text, at(31), .None, 1_000_000).text.starts_with("[0:00:30]")
 }
 
+test "line endings of Windows, and spaces at the end of lines, hide no header" {
+    for end in ["\r\n", " \n", "\t \r\n"] {
+        let text = lecture([Paragraph { at: at(3), text: "Hello" }], [], .Interrupted).replace("\n", end)
+        let .Some(about) = About.read(text) else { assert false; return }
+        assert about.id == "7k2m9xqa" && about.date == "2026-12-22 14:00:12" && about.ended is .Interrupted
+        let said = all_paragraphs(text)
+        assert said.len() == 1 && said[0].text == "Hello"
+    }
+}
+
+test "a plain absolute source path survives a header rewrite" {
+    let text = "---\nid: 7k2m9xqa\ndate: 2026-12-22 14:00:12\nlength: 0:00:04\nlanguage: en\nsource: /tmp/my talk.m4a\n---\n"
+    let .Some(about) = About.read(text) else { assert false; return }
+    assert about.source == "/tmp/my talk.m4a"
+    assert About.read(text.replace("/tmp/my talk.m4a", "\"unterminated")) is .None
+}
+
+test "a header that another program wrote again as YAML still says the same" {
+    let rest = "ended: Interrupted
+missing: 0:10:10-0:10:44, 0:11:10-0:11:44, 0:12:10-0:12:44, 0:13:10-0:13:44,
+  0:14:10-0:14:44
+tags:
+  - work
+"
+    let sides = "apart (\"Mic\" is what the microphone heard, everything else is what the Mac"
+    let headers: [(str, str); 3] = [
+        // PyYAML, which keeps to ASCII unless told otherwise.
+        ("date: 2026-12-22 14:00:12\nlength: 5542\nsides: $sides\n  played)\nsource: \"/Users/a/\\uAC15\\uC758 1\\uC8FC\\uCC28\\\n  \\ \\uB179\\uC74C/\\xC9l\\xE8ve\\_1.m4a\"\n", "/Users/a/강의 1주차 녹음/Élève\u{a0}1.m4a")
+        ("date: 2026-12-22 14:00:12\nlength: 5542\nsides: $sides\n  played)\nsource: '/Users/a/Aiden''s talk: a long name with many words in it so that it goes\n  over the eighty columns.m4a'\n", "/Users/a/Aiden's talk: a long name with many words in it so that it goes over the eighty columns.m4a")
+        // js-yaml 4.
+        ("date: 2026-12-22T14:00:12.000Z\nlength: '1:32:22'\nsides: >-\n  $sides\n  played)\nsource: >-\n  /Users/a/Aiden's talk: a long name with many words in it so that it goes over\n  the eighty columns.m4a\n", "/Users/a/Aiden's talk: a long name with many words in it so that it goes over the eighty columns.m4a")
+    ]
+    for (header, source) in headers {
+        let .Some(about) = About.read("---\nid: 7k2m9xqa\nlanguage: ko\n$header$rest---\n\n[0:00:01] 네\n") else { assert false; return }
+        assert about.source == source && about.date == "2026-12-22 14:00:12" && about.length.text() == "1:32:22"
+        assert about.sides is .Apart && about.ended is .Interrupted && about.missing.len() == 5
+    }
+}
+
 test "a line that begins with a number in brackets is no new paragraph" {
     let text = "---\nid: 7k2m9xqa\ndate: 2026-12-22 14:00:12\nlength: 0:00:40\nlanguage: en\nsource: \"/a.m4a\"\n---\n\n[0:00:10] See the paper.\n[1] Smith 2020\n\n[0:00:20] Next.\n"
     let all = spoken(text)

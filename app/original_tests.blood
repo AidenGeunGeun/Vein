@@ -69,7 +69,7 @@ test "any change of what a transcript says is known, and a new name is none" {
                 assert e.for_export()?.edited
             }
             // Also with nothing left.
-            std.sys.write_text(e.path, "${text[0..text.find(HEADER_END)? + HEADER_END.len()]}")?
+            std.sys.write_text(e.path, "${text[0..body_start(text) ?? 0]}")?
             assert e.for_export()?.edited
         }
     }

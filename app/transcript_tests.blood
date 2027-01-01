@@ -131,3 +131,11 @@ test "reading from a time begins with whoever is still speaking then" {
     assert page(text, at(10), .Some(at(13)), 1_000_000).text == "[0:00:10] Mic: 네."
     assert page(text, at(31), .None, 1_000_000).text.starts_with("[0:00:30]")
 }
+
+test "CRLF line endings keep the header out of the first paragraph" {
+    let text = lecture([Paragraph { at: at(3), text: "Hello" }]).replace("\n", "\r\n")
+    let .Some(about) = About.read(text) else { assert false; return }
+    assert about.id == "7k2m9xqa"
+    let said = all_paragraphs(text)
+    assert said.len() == 1 && said[0].text == "Hello"
+}

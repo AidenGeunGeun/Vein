@@ -133,12 +133,20 @@ This `verbatim` test counted Korean syllables and English words and used [cohere
 
 ### Unsupported languages
 
-**Vein can write nonsense without a warning.** The warning appears if at least one in ten parts reaches the decoder's text limit on
-the first pass. With `auto`, a Russian Zoom call hit it in 125 of 174 parts. Hebrew and Tamil never did in these tests. On a recording
-of ten parts or fewer, hitting the limit once can trigger a false warning.
+**Vein can still write nonsense without a warning.** It warns when the model is unsure of most of its words, or when at least one in ten
+parts reaches the decoder's text limit on the first pass. We cut FLEURS test clips, joined with 0.8 s of silence, into recordings and gave them to
+Vein 0.2.3 with `auto`:
 
-In [a Romanian test](https://github.com/AidenGeunGeun/Vein/issues/21) with `auto` on an M5 Pro, Vein 0.2.2 warned on just 5 of 20
-recordings of 12 s, but all four of 1 to 3 min.
+| Language | Warned, of 20 recordings of 12 s | Warned, of 3 of 2 min |
+|---|---:|---:|
+| Swedish | 16 | 3 |
+| Romanian | 15 | 3 |
+| Czech | 11 | 3 |
+| Russian | 10 | 3 |
+| Hindi | 8 | 1 |
+
+In languages that it knows it gave one false warning in 315 recordings, on a sentence that mixes Korean and English. Recordings with less than
+3 s of words only have the text limit to go by, and on ten parts or fewer, hitting that once can also trigger a false warning.
 
 ### Both sides of a call
 

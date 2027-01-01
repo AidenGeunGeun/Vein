@@ -37,6 +37,18 @@ test "a language is unknown when a tenth of the parts did not fit, also if their
     }
 }
 
+test "a language is unknown when the model is unsure of most of what it wrote, and wrote enough to tell" {
+    // The last is one bad place in a lecture.
+    for (parts, right) in [([(5u64, -0.45f32), (5, -0.45)], Heard.Unknown), ([(5, -0.03), (5, -0.03)], .Speech), ([(1, -0.45), (1, -0.45)], .Speech), ([(60, -0.03), (10, -0.8)], .Speech)] {
+        let said: Vec<vein.Said> = []
+        for (seconds, sure) in parts {
+            let end = seconds * audio.RATE
+            said.push(vein.Said { part: audio.Part { start: 0, end }, words: [vein.Word { text: "barragi", start: 0, end }], number: said.len(), sure })
+        }
+        assert Heard.of(said) == right
+    }
+}
+
 test "the gaps of a recording and its early end are named in the transcript, and known when it is transcribed again" {
     let gaps = spans([record.Gap { at: 70.4, seconds: 9.2, side: .None }, record.Gap { at: 79.8, seconds: 0.01, side: .None }, record.Gap { at: 100.0, seconds: 2.0, side: .None }])
     let text = lecture([Paragraph { at: at(0), text: "처음 이건" }, Paragraph { at: at(66), text: "말이" }, Paragraph { at: at(100), text: "끝" }], gaps, .Interrupted)

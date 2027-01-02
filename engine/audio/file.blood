@@ -181,7 +181,9 @@ pub fn File.read(file: File, mut samples: Vec<f32>, name: Option<str> = .None) -
     let begin = samples.len()
     for t in tracks { file.add(t, begin, mut samples, mut loss) }
     // A screen recording can have a silent track for the Mac, and that of the microphone switched off.
-    if name is .None && samples[begin..].all({ x => x == 0.0 }) { for t in file.others { file.add(t, begin, mut samples, mut loss) } }
+    if name is .None && samples[begin..].all({ x => x == 0.0 }) {
+        for t in file.others { if end_of(t) > TWO_DAYS { fail .Damaged }; file.add(t, begin, mut samples, mut loss) }
+    }
     let read = samples.len() - begin
     if read == 0 { fail empty(tracks) }
     let (more, broken) = file.rest()?

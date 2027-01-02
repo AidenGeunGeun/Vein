@@ -39,13 +39,13 @@ test "a language is unknown when a tenth of the parts did not fit, also if their
 
 test "a language is unknown when the model is unsure of most of what it wrote, and wrote enough to tell" {
     // The last is one bad place in a lecture.
-    for (parts, right) in [([(5u64, -0.45f32), (5, -0.45)], Heard.Unknown), ([(5, -0.03), (5, -0.03)], .Speech), ([(1, -0.45), (1, -0.45)], .Speech), ([(60, -0.03), (10, -0.8)], .Speech)] {
+    for (parts, right) in [([(5u64, -0.45f32), (5, -0.45)], true), ([(5, -0.03), (5, -0.03)], false), ([(1, -0.45), (1, -0.45)], false), ([(60, -0.03), (10, -0.8)], false)] {
         let said: Vec<vein.Said> = []
         for (seconds, sure) in parts {
             let end = seconds * audio.RATE
             said.push(vein.Said { part: audio.Part { start: 0, end }, words: [vein.Word { text: "barragi", start: 0, end }], number: said.len(), sure })
         }
-        assert Heard.of(said) == right
+        assert is_unsure(said) == right
     }
 }
 

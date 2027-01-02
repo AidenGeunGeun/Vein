@@ -80,8 +80,7 @@ fn Tuned.anew(t: Tuned) -> Tuned {
 /// for it, so that one keeps what it has.
 fn Tuned.outdated(t: Tuned, roomy: bool) -> Tuned {
     match t {
-        .Found { .. } if !roomy => t.clone()
-        .Found { tuning, by_hand, low_power, .. } => .Found { tuning, by_hand, again: true, low_power, outdated: true }
+        .Found { tuning, by_hand, low_power, .. } => .Found { tuning, by_hand, again: roomy, low_power, outdated: true }
         _ => t.anew()
     }
 }
